@@ -37,6 +37,7 @@
       ],
       "js": [
         "content/web-surfaces.generated.js",
+        "content/highlight-debug.js",
         "content/vocab.generated.js",
         "content/swap-highlight.js",
         "content/shim.js"
