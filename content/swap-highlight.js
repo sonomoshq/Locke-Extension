@@ -246,7 +246,7 @@
       for (const pair of pairs) {
         for (let at = v.indexOf(pair.from); at !== -1; at = v.indexOf(pair.from, at + pair.from.length)) {
           const rects = fieldRects(el, at, pair.from.length);
-          if (rects.length) hits.push({ rects, pair, font: getComputedStyle(el).font, at });
+          if (rects.length) hits.push({ rects, pair, font: getComputedStyle(el).font, at, el });
         }
       }
     }
@@ -317,7 +317,80 @@
     return layer;
   }
 
+  // ---- debug: why each box was drawn -------------------------------------
+  //
+  // `SONOMOS_DEBUG = true` in the page's console (the same switch shim.js
+  // reads) logs one line per red hit: what element it is in and every
+  // visibility signal we could have checked. Shapes only — never the value,
+  // never the placeholder (shim.js "WHAT MAY BE LOGGED").
+  const debugOn = () => globalThis.SONOMOS_DEBUG === true;
+
+  function describe(el) {
+    if (!el) return 'none';
+    const cls = typeof el.className === 'string' ? el.className.trim().split(/\s+/).slice(0, 3).join('.') : '';
+    return (el.tagName || '?').toLowerCase() + (el.id ? `#${el.id}` : '') + (cls ? `.${cls}` : '');
+  }
+
+  function probe(kind, el, rect, pair, i) {
+    const cs = getComputedStyle(el);
+    const c = clipOf(el);
+    const cx = rect.left + rect.width / 2, cy = rect.top + rect.height / 2;
+    const top = document.elementFromPoint(cx, cy);
+    let opacity = 1;
+    for (let a = el; a && a.nodeType === 1; a = a.parentElement) opacity *= Number(getComputedStyle(a).opacity) || 0;
+    return {
+      kind, i, len: pair.from.length, type: typeOf(pair.to) || 'none',
+      el: describe(el),
+      rect: `${Math.round(rect.left)},${Math.round(rect.top)} ${Math.round(rect.width)}x${Math.round(rect.height)}`,
+      checkVisibility: typeof el.checkVisibility === 'function'
+        ? el.checkVisibility({ opacityProperty: true, visibilityProperty: true, contentVisibilityAuto: true }) : 'n/a',
+      opacity: Math.round(opacity * 100) / 100,
+      visibility: cs.visibility, display: cs.display,
+      inClip: cx >= c.left && cx <= c.right && cy >= c.top && cy <= c.bottom,
+      hitTest: !top ? 'miss' : (top === el || el.contains(top) || top.contains(el)) ? 'self' : `covered-by:${describe(top)}`,
+      ariaHidden: !!el.closest('[aria-hidden="true"]'),
+    };
+  }
+
+  function debugHits(hits, fields) {
+    if (!debugOn()) return;
+    try {
+      const lines = [];
+      hits.forEach((h, i) => {
+        const r = rangeOf(h.node, h.start, h.pair.from.length).getClientRects()[0];
+        if (r) lines.push(probe('text', h.node.parentElement, r, h.pair, i));
+      });
+      fields.forEach((h, i) => {
+        if (h.el && h.rects[0]) lines.push(probe('field', h.el, h.rects[0], h.pair, i));
+      });
+      for (const f of lines) {
+        let out = '[sonomos] reason=highlight-hit';
+        for (const [k, v] of Object.entries(f)) out += ` ${k}=${/[\s"=]/.test(String(v)) ? JSON.stringify(String(v)) : v}`;
+        console.debug(out);
+      }
+    } catch { /* debug only */ }
+  }
+
   const sleep = (ms) => new Promise((res) => setTimeout(res, ms));
+
+  // Rule: a value already shown green is left alone (same rule as the
+  // desktop Proxy, highlight::claim). A chat often sends several requests
+  // per prompt; each used to re-run red over the last green. Claimed at the
+  // start so a request landing mid-show does not start a second red pass;
+  // released if nothing was drawn. In-memory only, values never stored
+  // beyond this page.
+  const GREEN_TTL_MS = 60_000;
+  const greenAt = new Map();
+  function claimGreen(pairs) {
+    const now = performance.now();
+    for (const [k, at] of greenAt) if (now - at > GREEN_TTL_MS) greenAt.delete(k);
+    return pairs.filter((p) => {
+      if (greenAt.has(p.from)) return false;
+      greenAt.set(p.from, now);
+      return true;
+    });
+  }
+  const releaseGreen = (pairs) => pairs.forEach((p) => greenAt.delete(p.from));
 
   async function waitForHits(pairs) {
     const until = performance.now() + FIND_WAIT_MS;
@@ -512,12 +585,14 @@
       // The guard's positions when it sent them; our own diff otherwise.
       let pairs = Array.isArray(guardSwaps) && guardSwaps.length ? resolveSwaps(origBytes, guardSwaps) : [];
       if (!pairs.length) pairs = diffBodies(origBytes, newBytes);
+      pairs = claimGreen(pairs);
       if (!pairs.length) return;
       ensureStyle();
       const hits = await waitForHits(pairs);
       let fields = [];
       try { fields = findFieldHits(pairs); } catch { /* cosmetic only */ }
-      if (!hits.length && !fields.length) return;
+      if (!hits.length && !fields.length) { releaseGreen(pairs); return; }
+      debugHits(hits, fields);
       if (hits.length) CSS.highlights.set(RED, new Highlight(...hits.map((h) => rangeOf(h.node, h.start, h.pair.from.length))));
       let badges = null, boxes = null;
       try {
