@@ -59,7 +59,7 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
-import { writeIfChanged } from './lib/manifest-splice.mjs';
+import { spliceValue, writeIfChanged } from './lib/manifest-splice.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -111,4 +111,45 @@ const changed = writeIfChanged(
 console.log(
   `generated ${fragments.length} infrastructure reason fragments → shared/vocab.generated.js` +
     (changed ? '' : ' (already current — not rewritten)')
+);
+
+// The red→green redaction timings, for content/swap-highlight.js. That runs
+// in the page's MAIN world as a classic script and cannot import a module, so
+// it gets a global from a generated classic script loaded just before it —
+// the same shape as content/web-surfaces.generated.js. One set of numbers
+// with the desktop Proxy (sonomos_vocab::HIGHLIGHT_*_MS).
+const pace = vocab.redaction_highlight_ms;
+for (const k of ['min_red', 'target', 'cap', 'linger']) {
+  if (!Number.isInteger(pace?.[k]) || pace[k] <= 0) {
+    throw new Error(
+      `shared/vocab.json: redaction_highlight_ms.${k} must be a positive integer (ms). ` +
+        'Re-run Locke scripts/sync-surfaces.sh rather than hand-writing it.'
+    );
+  }
+}
+// The labels the engine writes inside a placeholder ([Email#a7f2]), so the
+// page watcher greens only real tokens, not any bracketed text.
+const labels = [...new Set((vocab.pii_placeholder_labels || []).map((p) => p[1]))];
+if (!labels.length || !labels.every((l) => /^[A-Za-z]+$/.test(l))) {
+  throw new Error('shared/vocab.json: pii_placeholder_labels must be [key, CamelCaseLabel] pairs');
+}
+const paceChanged = writeIfChanged(
+  join(root, 'content/vocab.generated.js'),
+  banner +
+    `globalThis.SONOMOS_HIGHLIGHT_MS = Object.freeze(${JSON.stringify({ min_red: pace.min_red, target: pace.target, cap: pace.cap, linger: pace.linger })});\n` +
+    `globalThis.SONOMOS_PLACEHOLDER_LABELS = Object.freeze(${JSON.stringify(labels)});\n`
+);
+
+// Load it ahead of swap-highlight.js wherever that is injected.
+const manifestPath = join(root, 'manifest.json');
+const manifestText = readFileSync(manifestPath, 'utf8');
+const contentScripts = JSON.parse(manifestText).content_scripts || [];
+for (const cs of contentScripts) {
+  const at = (cs.js || []).indexOf('content/swap-highlight.js');
+  if (at !== -1 && !cs.js.includes('content/vocab.generated.js')) cs.js.splice(at, 0, 'content/vocab.generated.js');
+}
+const manifestChanged = writeIfChanged(manifestPath, spliceValue(manifestText, 'content_scripts', contentScripts));
+console.log(
+  `generated redaction highlight timings → content/vocab.generated.js` +
+    (paceChanged || manifestChanged ? '' : ' (already current — not rewritten)')
 );
