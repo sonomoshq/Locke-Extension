@@ -8,6 +8,13 @@ strict SemVer.
 
 ## [Unreleased]
 
+- **The first-install page shows how Locke works.** A three-step picture
+  (You type, Locke masks it on this computer, The AI receives a token)
+  and a line saying the AI's reply uses the same tokens and that Locke
+  blocks what it can't check. The page says "checking" instead of
+  "screening", and the popup's "Screening" row is now "Protection".
+  Copy and CSS only; no behaviour change.
+
 - **HONEST.md: Microsoft Copilot in the browser is listed as screened.** It
   said browser Copilot was "not verified" and that the Copilot Windows app
   wasn't screened, which contradicted the desktop app and the website. The
