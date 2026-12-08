@@ -8,6 +8,12 @@ strict SemVer.
 
 ## [Unreleased]
 
+- **HONEST.md: Microsoft Copilot in the browser is listed as screened.** It
+  said browser Copilot was "not verified" and that the Copilot Windows app
+  wasn't screened, which contradicted the desktop app and the website. The
+  WebSocket hook screens Copilot's outgoing frames; files and images
+  attached there are still not screened. Documentation only; no code change.
+
 ## [2.1.0] — 2026-11-23
 
 **Summary.** 2.1.0 makes the extension usable before the Locke desktop app

@@ -157,16 +157,18 @@ test('HONEST.md and README.md both name the mechanism by its catalog key', async
   );
 });
 
-test('HONEST.md names Microsoft Copilot as unverified and says it is planned', async () => {
-  // D-20: Copilot chats over a WebSocket. Outgoing frames are now held and
-  // screened, but nobody has checked that against the live site, so a
-  // reviewer reading the WebSocket bullet must still find the named product,
-  // the plain consequence and the planned sentence, with no date.
+test('HONEST.md names Microsoft Copilot as screened, with its attachment gap', async () => {
+  // D-20, closed: Copilot chats over a WebSocket, and outgoing frames are held
+  // and screened (Locke-Extension#59). Owner-confirmed 2026-12-08, matching the
+  // desktop app (Desktop-Frontend c852c8a) and the website. A reviewer reading
+  // the WebSocket bullet must still find the named product and the plain
+  // consequence for attachments, and no stale "not verified" or "not screened".
   const honest = await readFile(url('../HONEST.md'), 'utf8');
-  assert.match(honest, /\*\*Microsoft Copilot in the browser is not verified\.\*\*/);
+  assert.match(honest, /\*\*Microsoft Copilot in the browser is screened\.\*\*/);
   assert.doesNotMatch(honest, /which this extension does not hook/);
   // Matched as a whole parenthesised name in the prose (a doc check, not URL handling).
   assert.match(honest, /^.*\(copilot\.microsoft\.com\).*$/m);
-  assert.match(honest, /Windows is not screened by Locke either/);
-  assert.match(honest, /We plan to\s+verify browser Copilot end to end in a future release\./);
+  assert.match(honest, /Files and images you\s+attach there are uploaded separately and are not screened\./);
+  assert.doesNotMatch(honest, /Copilot in the browser is not verified/);
+  assert.doesNotMatch(honest, /Windows is not screened by Locke either/);
 });

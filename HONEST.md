@@ -369,15 +369,13 @@ verdict means no send. The residuals we accept and document:
   than by omission. `<a ping>`, `<form method="POST">`, top-level
   navigations and CSP/reporting endpoints are not script calls and are
   out of reach of any hook in this file.
-  **Microsoft Copilot in the browser is not verified.** Copilot
-  (copilot.microsoft.com) sends your messages over a WebSocket. Outgoing
-  frames are now held and screened like any other, but this has not been
-  checked against the live site, and files and images you attach there are
-  uploaded separately and are not screened. The Copilot app for
-  Windows is not screened by Locke either (its chat is also a WebSocket).
-  We plan to verify browser Copilot end to end in a future release.
-  GitHub Copilot in VS Code and Visual Studio is a different product and is
-  screened. We plan to add this in a future release.
+  **Microsoft Copilot in the browser is screened.** Copilot
+  (copilot.microsoft.com) sends your messages over a WebSocket, and each
+  outgoing frame is held and screened like any other. Files and images you
+  attach there are uploaded separately and are not screened. The Copilot
+  desktop app is screened by the Locke desktop app, subject to supported
+  request types, platform and settings. GitHub Copilot in VS Code and
+  Visual Studio is a different product and is screened too.
   **Images are not screened.** Images and screenshots you send to an AI
   service aren't screened, and NSFW filtering isn't in this release. An
   image is sent as it is unless you or your Teams admin set images to
