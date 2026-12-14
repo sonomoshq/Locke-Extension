@@ -126,7 +126,7 @@ equivalent registry value instead.
 
 ### Microsoft Edge
 
-**For zero-click Edge fleets, force-install the Chrome Web Store copy** (`jkpchenllbgfknebokdncegdddknnbpp;https://clients2.google.com/service/update2/crx` in Edge's `ExtensionInstallForcelist`; Edge documents this form). The extra consent tab is required only by the Edge Add-ons store policy, so the extension shows it only for the Edge Add-ons copy (id `lfmmhkkghindbnphkkfbhiinnanmmgjo`); the Chrome Web Store copy in Edge behaves exactly as in Chrome. Managed keys for that copy go under the Chrome id in Edge's `3rdparty` hive.
+**For zero-click Edge fleets, force-install the Chrome Web Store copy** (`jkpchenllbgfknebokdncegdddknnbpp;https://clients2.google.com/service/update2/crx` in Edge's `ExtensionInstallForcelist`; Edge documents this form). The extra consent tab is required only by the Edge Add-ons store policy, so the extension shows it only for the Edge Add-ons copy (id `lfmmhkkghindbnphkkfbhiinnanmmgjo`); the Chrome Web Store copy in Edge behaves exactly as in Chrome. Managed keys for that copy go under the Chrome id in Edge's `3rdparty` hive. Maintainers: if the Edge Add-ons listing is ever re-created under a new id, update `EDGE_ADDONS_ID` in `shared/data-consent.js` and `content/content-script.js`, or Edge Add-ons users silently lose the consent tab.
 
 Same shape as Chrome but under `Software\Policies\Microsoft\Edge` on
 Windows, `com.microsoft.Edge.plist` on macOS, or

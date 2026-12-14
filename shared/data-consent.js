@@ -30,6 +30,9 @@ export const isFirefox = () => typeof ext.runtime.getBrowserInfo === 'function';
 // or sideloaded build, and any unknown id behave exactly as Chrome does: no
 // extra consent. The id comes from the extension runtime, which a website
 // cannot influence.
+// If the Edge Add-ons listing is ever re-created under a NEW id, update this
+// constant (and the copy in content/content-script.js, pinned by test), or Edge
+// Add-ons users silently lose the required consent tab.
 export const EDGE_ADDONS_ID = 'lfmmhkkghindbnphkkfbhiinnanmmgjo';
 export const isEdgeAddonsCopy = () => ext.runtime?.id === EDGE_ADDONS_ID;
 export const requiresDataConsent = () => isFirefox() || isEdgeAddonsCopy();

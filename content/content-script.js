@@ -94,6 +94,9 @@
   const DATA_CONSENT_KEY = 'dataSharingConsent';
   const DATA_CONSENT_VERSION = 1;
   // The Edge Add-ons copy of the extension (see shared/data-consent.js).
+  // If the Edge Add-ons listing is ever re-created under a NEW id, this constant
+  // (and shared/data-consent.js) must be updated, or Edge Add-ons users silently
+  // lose the required consent tab.
   const EDGE_ADDONS_ID = 'lfmmhkkghindbnphkkfbhiinnanmmgjo';
   // ORG-RULE-BEGIN
   // The ONE definition of "the org granted consent". This block is a byte-identical
@@ -328,7 +331,8 @@
   async function readShimConfig() {
     const config = {
       ...SHIM_DEFAULTS,
-      ...(requiresConsent ? { dataSharingAllowed: false } : {}),
+      // Always explicit: the shim never derives consent from the user agent.
+      dataSharingAllowed: !requiresConsent,
       failOpenActive: false,
       failOpenUntilMs: 0,
       lockeNotSetUp: false

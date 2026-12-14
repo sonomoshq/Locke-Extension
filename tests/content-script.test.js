@@ -283,8 +283,8 @@ for (const dialect of ['chromium', 'firefox']) {
     assert.ok(pushed.length >= 1, 'the shim is pushed its config at document_start');
     assert.deepEqual(
       Object.keys(pushed[0].data.config).sort(),
-      ['allowedProviders', ...(dialect === 'firefox' ? ['dataSharingAllowed'] : []), 'debugLogging', 'enforceTimeoutMs', 'failOpenActive', 'failOpenUntilMs', 'lockeNotSetUp'],
-      'only shim settings, the consent boolean and the not-set-up boolean cross; private preferences stay isolated'
+      ['allowedProviders', 'dataSharingAllowed', 'debugLogging', 'enforceTimeoutMs', 'failOpenActive', 'failOpenUntilMs', 'lockeNotSetUp'],
+      'only shim settings, the (always explicit) consent boolean and the not-set-up boolean cross; private preferences stay isolated'
     );
     assert.equal(pushed[0].data.config.lockeNotSetUp, false, 'absent flag reads false: screen as usual');
     assert.equal(pushed[0].data.config.enforceTimeoutMs, 9000);

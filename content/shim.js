@@ -1110,7 +1110,15 @@
       window.postMessage({ type: 'SONOMOS_UNCHECKED', cause: String(cause).slice(0, 64) }, SAME_WINDOW);
     } catch { /* page gone — the send itself is unaffected */ }
   }
-  let dataSharingAllowed = !/(?:Firefox|Edg)\//.test(globalThis.navigator?.userAgent || '');
+  // Consent is decided by the content script (shared/data-consent.js rules,
+  // keyed on the extension copy) and always pushed here as an explicit boolean.
+  // The shim must not guess it from the user agent: Edge in particular runs
+  // both the Edge Add-ons copy (needs the extra consent) and the Chrome Web
+  // Store copy (does not), and a user agent cannot tell them apart. Only
+  // Firefox, where every copy needs consent, starts closed before the first
+  // push; the content script and worker still refuse every transfer until
+  // consent is real, so a not-yet-pushed value never opens anything.
+  let dataSharingAllowed = !/Firefox\//.test(globalThis.navigator?.userAgent || '');
   // LOCKE NOT SET UP: this browser has never reached the Locke desktop app
   // (and IT did not install the extension). Until it does, the extension
   // screens NOTHING — every hook below hands the request to the browser

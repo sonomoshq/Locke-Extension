@@ -2835,7 +2835,7 @@ test('audio: video and other unreadable files are held exactly as before, and a 
 
 test('pre-consent: a form carrying a file is in upload scope by its TYPE alone', async () => {
   let captures = 0;
-  const { sandbox } = makeWorld(() => { captures++; return allowVerdict; }, { navigator: { userAgent: 'Chrome/130.0 Edg/130.0' } });
+  const { sandbox } = makeWorld(() => { captures++; return allowVerdict; }, { navigator: { userAgent: 'Mozilla/5.0 Firefox/140.0' } });
   await assert.rejects(sandbox.fetch(S3_POST, { method: 'POST', body: s3PolicyForm(new Blob(['private'], { type: 'text/plain' })) }), /Data sharing/);
   assert.equal(captures, 0);
 });
@@ -4392,7 +4392,7 @@ test('consent refusal blocks with consent guidance, not a desktop outage', async
   assert.match(xhr.sonomosBlockMessage, /uninstall.*reload/i);
 });
 
-for (const userAgent of ['Mozilla/5.0 Firefox/140.0', 'Mozilla/5.0 Chrome/130.0 Edg/130.0']) {
+for (const [userAgent, pushFalse] of [['Mozilla/5.0 Firefox/140.0', false], ['Mozilla/5.0 Chrome/130.0 Edg/130.0', true]]) {
   test(`consent blocks ${userAgent} before body serialization and resumes/revokes in the existing tab`, async () => {
     let captures = 0, serializations = 0;
     class PrivateForm extends FormData {
@@ -4401,6 +4401,9 @@ for (const userAgent of ['Mozilla/5.0 Firefox/140.0', 'Mozilla/5.0 Chrome/130.0 
       [Symbol.iterator]() { serializations++; return super[Symbol.iterator](); }
     }
     const { sandbox, netCalls, deliver } = makeWorld(() => { captures++; return allowVerdict; }, { navigator: { userAgent } });
+    // Edge: the content script pushes an explicit false for the Edge Add-ons copy;
+    // the shim itself never guesses consent from an Edge user agent.
+    if (pushFalse) deliver({ type: 'SONOMOS_CONFIG', config: { dataSharingAllowed: false } });
     const body = new PrivateForm(); body.append('health', 'private');
     await assert.rejects(sandbox.fetch(AI_URL, { method: 'POST', body }), /Data sharing/);
     assert.equal(captures, 0);
@@ -4418,9 +4421,9 @@ for (const userAgent of ['Mozilla/5.0 Firefox/140.0', 'Mozilla/5.0 Chrome/130.0 
   });
 }
 
-test('Edge XHR does not copy headers or serialize a body before consent', async () => {
+test('pre-consent XHR does not copy headers or serialize a body before consent', async () => {
   let captures = 0;
-  const { sandbox, deliver } = makeXhrWorld(() => { captures++; return allowVerdict; }, { extraGlobals: { navigator: { userAgent: 'Chrome/130.0 Edg/130.0' } } });
+  const { sandbox, deliver } = makeXhrWorld(() => { captures++; return allowVerdict; }, { extraGlobals: { navigator: { userAgent: 'Mozilla/5.0 Firefox/140.0' } } });
   const xhr = new sandbox.XMLHttpRequest();
   xhr.open('POST', AI_URL, true);
   xhr.setRequestHeader('Authorization', 'private');
@@ -4439,7 +4442,7 @@ test('pre-consent upload classification reads header names without reading any v
   let reads = 0, deferredSends = 0;
   const headers = { 'x-goog-upload-command': 'upload' };
   Object.defineProperty(headers, 'authorization', { enumerable: true, get() { reads++; return 'secret'; } });
-  const { sandbox } = makeWorld(() => allowVerdict, { navigator: { userAgent: 'Chrome/130.0 Edg/130.0' }, fetchLater() { deferredSends++; } });
+  const { sandbox } = makeWorld(() => allowVerdict, { navigator: { userAgent: 'Mozilla/5.0 Firefox/140.0' }, fetchLater() { deferredSends++; } });
   await assert.rejects(sandbox.fetch('https://storage.example/upload', { method: 'POST', headers, body: 'private' }), /Data sharing/);
   assert.equal(reads, 0);
   assert.throws(() => sandbox.fetchLater('https://storage.example/upload', { method: 'POST', headers, body: 'private' }));
@@ -4448,7 +4451,7 @@ test('pre-consent upload classification reads header names without reading any v
 });
 
 test('pre-consent XHR object-write POST remains in scope without storing header values', () => {
-  const { sandbox } = makeXhrWorld(() => allowVerdict, { extraGlobals: { navigator: { userAgent: 'Chrome/130.0 Edg/130.0' } } });
+  const { sandbox } = makeXhrWorld(() => allowVerdict, { extraGlobals: { navigator: { userAgent: 'Mozilla/5.0 Firefox/140.0' } } });
   const xhr = new sandbox.XMLHttpRequest();
   xhr.open('POST', 'https://storage.example/upload', true);
   xhr.setRequestHeader('x-goog-upload-command', 'private-metadata');
@@ -4498,7 +4501,7 @@ test('pre-consent scope recognizes iterable HeadersInit without coercing header 
   let reads = 0, deferredSends = 0;
   const secret = { toString() { reads++; return 'private'; } };
   const headers = new Map([['x-goog-upload-command', secret], ['authorization', secret]]);
-  const { sandbox, netCalls } = makeWorld(() => allowVerdict, { navigator: { userAgent: 'Chrome/130.0 Edg/130.0' }, fetchLater() { deferredSends++; } });
+  const { sandbox, netCalls } = makeWorld(() => allowVerdict, { navigator: { userAgent: 'Mozilla/5.0 Firefox/140.0' }, fetchLater() { deferredSends++; } });
   await assert.rejects(sandbox.fetch('https://storage.example/upload', { method: 'POST', headers, body: 'private' }), /Data sharing/);
   assert.throws(() => sandbox.fetchLater('https://storage.example/upload', { method: 'POST', headers, body: 'private' }));
   assert.equal(reads, 0);
