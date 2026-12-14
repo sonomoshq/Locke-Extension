@@ -4918,6 +4918,19 @@
         // is only a default (see the fetch hook). `abandoned()` re-reads it.
         if (!configArrived) {
           await waitForFirstConfig();
+          // Consent turned out to be missing while we waited: treat the request
+          // exactly as send() does when it is missing up front (and as the fetch
+          // hook does) — only a capture path is refused, everything else is
+          // released untouched. Without this a plain site's XHR sent before the
+          // first config was blocked on a copy that needs consent, while the
+          // same request after the config went through.
+          if (s.aborted !== true && (!dataSharingAllowed || s.consentGeneration !== dataConsentGeneration) &&
+              coverageFor(s.url, scope) !== COVERAGE.CAPTURE_PATH) {
+            say('debug', 'not-in-scope', { action: 'send' });
+            releaseXhr(xhr);
+            origSend.call(xhr, frozen);
+            return;
+          }
           if (abandoned()) return;
           if (scope === SCOPE.AI && !isScreenedHost(s.url.hostname)) { // switched off or policy-excluded after all
             say('debug', 'not-in-scope', { action: 'send' });

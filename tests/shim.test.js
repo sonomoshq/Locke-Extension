@@ -4505,6 +4505,31 @@ test('before the first config, an upload-scope XHR waits for consent instead of 
   assert.equal(captures, 0);
 });
 
+test('before the first config, a plain-site XHR on a copy that then says "no consent" is released like fetch, not blocked', async () => {
+  let captures = 0;
+  const { sandbox, deliver } = makeXhrWorld(() => { captures++; return allowVerdict; }, { settleConfig: false, extraGlobals: { navigator: { userAgent: EDGE_ADDONS_UA } } });
+  const xhr = new sandbox.XMLHttpRequest();
+  xhr.open('POST', 'https://shop.example/api/cart', true);
+  xhr.send('{"item":1}');
+  await new Promise(resolve => setTimeout(resolve, 30));
+  deliver({ type: 'SONOMOS_CONFIG', config: { dataSharingAllowed: false } });
+  await waitFor(() => xhr.sent.length === 1 || xhr.sonomosBlockReason);
+  assert.equal(xhr.sonomosBlockReason, undefined, 'not blocked');
+  assert.equal(xhr.sent.length, 1, 'released untouched');
+  assert.equal(captures, 0, 'and nothing was captured');
+});
+
+test('before the first config, an AI capture-path XHR on a copy that then says "no consent" is still refused', async () => {
+  const { sandbox, deliver } = makeXhrWorld(() => allowVerdict, { settleConfig: false, extraGlobals: { navigator: { userAgent: EDGE_ADDONS_UA } } });
+  const xhr = new sandbox.XMLHttpRequest();
+  xhr.open('POST', AI_URL, true);
+  xhr.send('private health information');
+  await new Promise(resolve => setTimeout(resolve, 30));
+  deliver({ type: 'SONOMOS_CONFIG', config: { dataSharingAllowed: false } });
+  await waitFor(() => xhr.sonomosBlockReason === 'data-consent-required');
+  assert.equal(xhr.sent.length, 0);
+});
+
 test('revoke then regrant during body serialization cannot resurrect an old fetch', async () => {
   let release, captures = 0;
   class DeferredResponse extends Response {
