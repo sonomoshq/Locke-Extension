@@ -4530,6 +4530,33 @@ test('before the first config, an AI capture-path XHR on a copy that then says "
   assert.equal(xhr.sent.length, 0);
 });
 
+for (const [label, newUrl] of [['an AI capture path', AI_URL], ['another plain site', 'https://other.example/api']]) {
+  test(`re-opening the XHR to ${label} during the pre-config hold drops the old send (never sends the old body there)`, async () => {
+    const { sandbox, deliver } = makeXhrWorld(() => allowVerdict, { settleConfig: false, extraGlobals: { navigator: { userAgent: EDGE_ADDONS_UA } } });
+    const xhr = new sandbox.XMLHttpRequest();
+    xhr.open('POST', 'https://shop.example/api/cart', true);
+    xhr.send('SECRET-OLD-BODY');
+    await new Promise(resolve => setTimeout(resolve, 20));
+    xhr.open('POST', newUrl, true); // the page reuses the object inside the hold
+    deliver({ type: 'SONOMOS_CONFIG', config: { dataSharingAllowed: false } });
+    await new Promise(resolve => setTimeout(resolve, 40));
+    assert.deepEqual(xhr.sent, [], 'the superseded request is dropped, not released to the new target');
+  });
+}
+
+test('an XHR aborted during the pre-config hold gets no Locke refusal', async () => {
+  const { sandbox, deliver } = makeXhrWorld(() => allowVerdict, { settleConfig: false, extraGlobals: { navigator: { userAgent: EDGE_ADDONS_UA } } });
+  const xhr = new sandbox.XMLHttpRequest();
+  xhr.open('POST', AI_URL, true);
+  xhr.send('private');
+  await new Promise(resolve => setTimeout(resolve, 20));
+  xhr.abort();
+  deliver({ type: 'SONOMOS_CONFIG', config: { dataSharingAllowed: false } });
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.equal(xhr.sonomosBlockReason, undefined);
+  assert.deepEqual(xhr.sent, []);
+});
+
 test('revoke then regrant during body serialization cannot resurrect an old fetch', async () => {
   let release, captures = 0;
   class DeferredResponse extends Response {

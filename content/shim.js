@@ -4896,12 +4896,13 @@
           say('debug', 'superseded-while-held', { action: 'drop' });
           return true;
         }
-        if (!dataSharingAllowed || s.consentGeneration !== dataConsentGeneration) {
-          blockXhr(xhr, 'data-consent-required');
-          return true;
-        }
+        // Aborted before consent: a request the user cancelled gets no Locke refusal.
         if (s.aborted === true) {
           say('debug', 'aborted-while-held', { action: 'drop' });
+          return true;
+        }
+        if (!dataSharingAllowed || s.consentGeneration !== dataConsentGeneration) {
+          blockXhr(xhr, 'data-consent-required');
           return true;
         }
         return false;
@@ -4924,7 +4925,22 @@
           // released untouched. Without this a plain site's XHR sent before the
           // first config was blocked on a copy that needs consent, while the
           // same request after the config went through.
-          if (s.aborted !== true && (!dataSharingAllowed || s.consentGeneration !== dataConsentGeneration) &&
+          //
+          // ORDER MATTERS: a request the page replaced (open() again on the same
+          // object) or cancelled is not ours to release or refuse, and `s.url`
+          // here is the OLD request's. Only a request that is still this one
+          // may take this release path; anything else is dropped silently
+          // before any release decision, never sent to whatever the object now
+          // points at.
+          if (superseded()) {
+            say('debug', 'superseded-while-held', { action: 'drop' });
+            return;
+          }
+          if (s.aborted === true) {
+            say('debug', 'aborted-while-held', { action: 'drop' });
+            return;
+          }
+          if ((!dataSharingAllowed || s.consentGeneration !== dataConsentGeneration) &&
               coverageFor(s.url, scope) !== COVERAGE.CAPTURE_PATH) {
             say('debug', 'not-in-scope', { action: 'send' });
             releaseXhr(xhr);
