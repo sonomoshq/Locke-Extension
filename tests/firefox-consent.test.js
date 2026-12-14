@@ -255,8 +255,11 @@ test('manifest declares native request data and optional technical information w
   assert.deepEqual(manifest.host_permissions, ['http://127.0.0.1/*', 'https://www.google.com/*']);
 });
 
-test('Edge also requires explicit consent while Chrome retains its existing behavior', async () => {
+test('the Edge Add-ons copy requires explicit consent while every other Chromium copy retains Chrome behavior', async () => {
   const getBrowserInfo = browser.runtime.getBrowserInfo;
+  const originalId = browser.runtime.id;
+  browser.runtime.id = 'lfmmhkkghindbnphkkfbhiinnanmmgjo';
+  trusted.id = browser.runtime.id; // the worker only answers its own id
   const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   delete browser.runtime.getBrowserInfo;
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { userAgent: 'Mozilla/5.0 Chrome/130.0 Safari/537.36 Edg/130.0' } });
@@ -270,10 +273,22 @@ test('Edge also requires explicit consent while Chrome retains its existing beha
     assert.equal(fetches.length, 0);
     await deny();
     assert.equal((await deliver({ type: 'capture', requestB64: 'sensitive' })).code, 'data-consent-required');
-    navigator.userAgent = 'Mozilla/5.0 Chrome/130.0 Safari/537.36';
+    // The Chrome Web Store copy force-installed into Edge: same Edg/ UA, no consent.
+    await deny();
+    browser.runtime.id = 'jkpchenllbgfknebokdncegdddknnbpp';
     assert.equal((await nativeRequest({ type: 'capture', requestB64: 'sensitive' }, 100, 'timeout')).type, 'receipt');
+    for (const id of ['abcdefghijklmnopabcdefghijklmnop', undefined]) {
+      browser.runtime.id = id;
+      assert.equal((await nativeRequest({ type: 'capture', requestB64: 'sensitive' }, 100, 'timeout')).type, 'receipt', String(id));
+    }
+    // The Edge Add-ons id still needs consent even if the UA stops saying Edge: the copy decides.
+    browser.runtime.id = 'lfmmhkkghindbnphkkfbhiinnanmmgjo';
+    navigator.userAgent = 'Mozilla/5.0 Chrome/130.0 Safari/537.36';
+    await assert.rejects(nativeRequest({ type: 'capture', requestB64: 'sensitive' }, 100, 'timeout'), /data-consent-required/);
   } finally {
     browser.runtime.getBrowserInfo = getBrowserInfo;
+    browser.runtime.id = originalId;
+    trusted.id = originalId;
     Object.defineProperty(globalThis, 'navigator', originalNavigator);
   }
 });

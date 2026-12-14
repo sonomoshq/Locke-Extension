@@ -14,7 +14,10 @@ strict SemVer.
   consent tab is not opened and the consent page and popup say the
   organisation granted it. Anything else, including a failed or slow read,
   keeps today's explicit consent. Edge keeps the click flow (Edge Add-ons policy
-  has no enterprise exemption); Chrome is unchanged. The content script honours
+  has no enterprise exemption); Chrome is unchanged.
+  The Edge consent now follows the extension copy (Edge Add-ons id), not the
+  browser: the Chrome Web Store copy running in Edge, unpacked builds and unknown
+  ids behave like Chrome. The content script honours
   the same rule (one shared, test-pinned block), the managed read is cached
   (60 s, dropped on a managed change), the grant is tied to the disclosure
   version (`orgDataConsentVersion`), and on pre-140 Firefox the user can still

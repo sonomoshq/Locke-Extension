@@ -1,6 +1,5 @@
 // Copyright © 2026 Sonomos, Inc. All rights reserved.
 import { ext } from './browser.js';
-import { detectBrowser } from './browser-info.js';
 
 // A versioned, explicit choice, never inferred from installation, existing
 // settings, native-host approval, or a browser restart. The ONE exception is
@@ -24,10 +23,16 @@ export const ORG_VERSION_KEY = 'orgDataConsentVersion';
 // back as a click-made grant if the org policy is later removed.
 export const ORG_TECHNICAL_OPT_OUT_KEY = 'orgTechnicalOptOut';
 export const isFirefox = () => typeof ext.runtime.getBrowserInfo === 'function';
-// This runs in an extension-owned context; a website cannot override its UA.
-// Both Chromium stores share a package, so scope the added consent to Edge.
-export const requiresDataConsent = () => isFirefox() ||
-  detectBrowser(globalThis.navigator?.userAgent, globalThis.navigator) === 'edge';
+// The extra consent exists because Microsoft's Edge Add-ons store policy asks
+// for it, so it follows the COPY of the extension, not the browser: the
+// Edge Add-ons listing has its own store-assigned id. The Chrome Web Store
+// copy (even when an organisation force-installs it into Edge), an unpacked
+// or sideloaded build, and any unknown id behave exactly as Chrome does: no
+// extra consent. The id comes from the extension runtime, which a website
+// cannot influence.
+export const EDGE_ADDONS_ID = 'lfmmhkkghindbnphkkfbhiinnanmmgjo';
+export const isEdgeAddonsCopy = () => ext.runtime?.id === EDGE_ADDONS_ID;
+export const requiresDataConsent = () => isFirefox() || isEdgeAddonsCopy();
 
 // Mozilla Add-on Policies 6.2 allows enterprise-policy installs to bypass the
 // add-on's own consent; the Edge Add-ons developer policies (1.5.1, 1.5.3) say
@@ -36,8 +41,7 @@ export const requiresDataConsent = () => isFirefox() ||
 const ORG_CONSENT_BROWSERS = Object.freeze(['firefox']);
 export const orgConsentApplies = () =>
   (ORG_CONSENT_BROWSERS.includes('firefox') && isFirefox()) ||
-  (ORG_CONSENT_BROWSERS.includes('edge') &&
-    detectBrowser(globalThis.navigator?.userAgent, globalThis.navigator) === 'edge');
+  (ORG_CONSENT_BROWSERS.includes('edge') && isEdgeAddonsCopy());
 const MANAGED_READ_TIMEOUT_MS = 3000;
 // A good read is reused for a minute; a failed or empty one for ten seconds, so
 // a hung policy lookup costs one wait, not one wait per screened request.

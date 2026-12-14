@@ -43,8 +43,12 @@ globalThis.browser = {
   },
   tabs: { async create(o) { tabs.push(o); } }
 };
+const EDGE_ADDONS_ID = 'lfmmhkkghindbnphkkfbhiinnanmmgjo';
+const CHROME_STORE_ID = 'jkpchenllbgfknebokdncegdddknnbpp';
+// kinds: firefox | edge (the Edge Add-ons copy) | edge-chromecopy (Chrome Web Store copy in Edge) | chrome
 function setBrowser(kind) {
-  const ua = { firefox: FF_UA, edge: EDGE_UA, chrome: CHROME_UA }[kind];
+  const ua = { firefox: FF_UA, edge: EDGE_UA, 'edge-chromecopy': EDGE_UA, chrome: CHROME_UA }[kind];
+  runtime.id = kind === 'edge' ? EDGE_ADDONS_ID : kind === 'edge-chromecopy' ? CHROME_STORE_ID : 'desktop-connector@sonomos.ai';
   Object.defineProperty(globalThis, 'navigator', { value: { userAgent: ua }, configurable: true, writable: true });
   if (kind === 'firefox') runtime.getBrowserInfo = async () => ({ name: 'Firefox' });
   else delete runtime.getBrowserInfo;
@@ -235,6 +239,21 @@ test('Edge keeps the click flow: a managed grant is not even read there', async 
   assert.equal(tabs.length, 1);
 });
 
+test('the Chrome Web Store copy running in Edge needs no consent: nothing is read, nothing opens', async () => {
+  for (const kind of ['edge-chromecopy']) {
+    setBrowser(kind);
+    managedImpl = async () => ({ orgDataConsent: false });
+    assert.deepEqual(await readDataConsent(), { required: false, granted: true, technical: true });
+    assert.equal(managedCalls, 0);
+    await showDataConsentIfNeeded();
+    assert.equal(tabs.length, 0);
+  }
+  for (const id of ['abcdefghijklmnopabcdefghijklmnop', undefined, '']) {
+    setBrowser('edge-chromecopy'); runtime.id = id;
+    assert.equal((await readDataConsent()).required, false, `unknown/unpacked id ${String(id)}`);
+  }
+});
+
 test('Chrome is unaffected: no consent required, managed storage never consulted for consent', async () => {
   setBrowser('chrome');
   managedImpl = async () => ({ orgDataConsent: false });
@@ -420,6 +439,10 @@ test('Edge gets no managed-storage listener; Firefox gets exactly one more than 
   setBrowser('chrome');
   const beforeChrome = count();
   await import('../shared/data-consent.js?chrome-listeners');
+  setBrowser('edge-chromecopy');
+  const beforeCopy = count();
+  await import('../shared/data-consent.js?edgecopy-listeners');
+  assert.equal(count() - beforeCopy, 0);
   assert.equal(count() - beforeChrome, 0);
 });
 
@@ -448,4 +471,10 @@ test('older Firefox: an opt-out recorded under an earlier disclosure version sti
   assert.equal((await fresh()).technical, true, 'a recorded opt-IN is just the org default');
   store.local = { orgTechnicalOptOut: 'garbage' };
   assert.equal((await fresh()).technical, true);
+});
+
+test('the Edge Add-ons id is pinned identically in the worker module and the content script', () => {
+  const lit = path => readFileSync(new URL(path, import.meta.url), 'utf8').match(/EDGE_ADDONS_ID = '([a-p]{32})'/)?.[1];
+  assert.equal(lit('../shared/data-consent.js'), 'lfmmhkkghindbnphkkfbhiinnanmmgjo');
+  assert.equal(lit('../content/content-script.js'), lit('../shared/data-consent.js'));
 });

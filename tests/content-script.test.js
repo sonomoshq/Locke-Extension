@@ -55,7 +55,7 @@ const plain = (v) => JSON.parse(JSON.stringify(v));
 function makeWorld({ dialect = 'chromium', relay, local = {}, session = {}, managed = null, userAgent = '',
                     consentRecord = { version: 1, granted: true, technical: false },
                     location = { origin: 'https://chat.openai.com', href: 'https://chat.openai.com/' },
-                    documentOrigin = null } = {}) {
+                    documentOrigin = null, extensionId = undefined } = {}) {
   const posted = [];       // everything the content script posted to the page
   const listeners = [];    // its window message listeners
   const relayed = [];      // everything it handed the service worker
@@ -80,6 +80,7 @@ function makeWorld({ dialect = 'chromium', relay, local = {}, session = {}, mana
   // a torn-down context throws out of sendMessage itself.
   const chromeNs = {
     runtime: {
+      id: extensionId,
       lastError: null,
       getURL: (path) => `chrome-extension://abcdefghijklmnop/${path}`,
       sendMessage(message, callback) {
@@ -103,6 +104,7 @@ function makeWorld({ dialect = 'chromium', relay, local = {}, session = {}, mana
   // a type error, not a fallback.
   const browserNs = {
     runtime: {
+      id: extensionId,
       lastError: null,
       getURL: (path) => `moz-extension://0e2b6c1a-uuid/${path}`,
       sendMessage(message, options) {
@@ -730,8 +732,12 @@ test('content consent: Chrome with a `browser` namespace needs no consent', asyn
   assert.notEqual(world.configs().at(-1)?.data.config.dataSharingAllowed, false);
 });
 
-test('content consent: Edge still needs consent, whatever namespace it exposes', async () => {
-  const world = makeWorld({ dialect: 'chrome-with-browser', consentRecord: null,
+const EDGE_ADDONS_ID = 'lfmmhkkghindbnphkkfbhiinnanmmgjo';
+const CHROME_STORE_ID = 'jkpchenllbgfknebokdncegdddknnbpp';
+const EDGE_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Safari/537.36 Edg/153.0.0.0';
+
+test('content consent: the Edge Add-ons copy still needs consent, whatever namespace it exposes', async () => {
+  const world = makeWorld({ dialect: 'chrome-with-browser', consentRecord: null, extensionId: EDGE_ADDONS_ID,
     userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Safari/537.36 Edg/153.0.0.0' });
   world.fromPage(capture());
   await settle();
@@ -790,8 +796,19 @@ test('content consent: a local pause does not override an org grant, and a local
   assert.equal(faked.relayed.length, 0);
 });
 
+test('content consent: the Chrome Web Store copy running in Edge needs no consent and screens normally', async () => {
+  for (const extensionId of [CHROME_STORE_ID, 'abcdefghijklmnopabcdefghijklmnop', undefined]) {
+    const world = makeWorld({ dialect: 'chrome-with-browser', consentRecord: null, extensionId, userAgent: EDGE_UA });
+    await settle();
+    world.fromPage(capture());
+    await settle();
+    assert.equal(world.relayed.length, 1, String(extensionId));
+    assert.notEqual(world.configs().at(-1)?.data.config.dataSharingAllowed, false);
+  }
+});
+
 test('content consent: Edge and Chrome never take the org path', async () => {
-  const edge = makeWorld({ dialect: 'chrome-with-browser', consentRecord: null, managed: { orgDataConsent: true },
+  const edge = makeWorld({ dialect: 'chrome-with-browser', consentRecord: null, managed: { orgDataConsent: true }, extensionId: EDGE_ADDONS_ID,
     userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Safari/537.36 Edg/153.0.0.0' });
   await settle();
   edge.fromPage(capture());

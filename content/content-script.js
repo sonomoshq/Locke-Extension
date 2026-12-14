@@ -93,6 +93,8 @@
   // Keep these version/key literals pinned to shared/data-consent.js by test.
   const DATA_CONSENT_KEY = 'dataSharingConsent';
   const DATA_CONSENT_VERSION = 1;
+  // The Edge Add-ons copy of the extension (see shared/data-consent.js).
+  const EDGE_ADDONS_ID = 'lfmmhkkghindbnphkkfbhiinnanmmgjo';
   // ORG-RULE-BEGIN
   // The ONE definition of "the org granted consent". This block is a byte-identical
   // copy in content/content-script.js (a classic script cannot import);
@@ -128,7 +130,9 @@
   })();
   const userAgent = globalThis.navigator?.userAgent || '';
   const isFirefox = ownUrl ? ownUrl.startsWith('moz-extension:') : /Firefox\//.test(userAgent);
-  const requiresConsent = isFirefox || /Edg\//.test(userAgent);
+  // Edge needs the extra consent only for the Edge Add-ons copy (store policy),
+  // not for the Chrome Web Store copy running in Edge.
+  const requiresConsent = isFirefox || api?.runtime?.id === EDGE_ADDONS_ID;
   let dataSharingAllowed = !requiresConsent;
   let configGeneration = 0;
 

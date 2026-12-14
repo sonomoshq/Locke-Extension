@@ -83,7 +83,7 @@ Pick whichever your fleet management already supports.
 | Channel | Best for | Notes |
 |---|---|---|
 | Chrome Web Store | Most Chrome / Edge fleets | Simplest force-install. Requires a verified-publisher listing. |
-| Edge Add-ons | Edge-only fleets | Same `ExtensionInstallForcelist` mechanism. |
+| Edge Add-ons | Edge-only fleets that accept a one-time consent tab | Same `ExtensionInstallForcelist` mechanism. The Edge Add-ons copy shows the extra data-sharing consent tab to each user (Microsoft's store policy). |
 | Mozilla AMO | Firefox ESR fleets | Use `ExtensionSettings` + `install_url`. |
 | Self-hosted CRX/XPI | Fleets that cannot use stores | Talk to Sonomos first — see the paragraph below. |
 
@@ -125,6 +125,8 @@ ADMX has no element type for: set it through the JSON template or the
 equivalent registry value instead.
 
 ### Microsoft Edge
+
+**For zero-click Edge fleets, force-install the Chrome Web Store copy** (`jkpchenllbgfknebokdncegdddknnbpp;https://clients2.google.com/service/update2/crx` in Edge's `ExtensionInstallForcelist`; Edge documents this form). The extra consent tab is required only by the Edge Add-ons store policy, so the extension shows it only for the Edge Add-ons copy (id `lfmmhkkghindbnphkkfbhiinnanmmgjo`); the Chrome Web Store copy in Edge behaves exactly as in Chrome. Managed keys for that copy go under the Chrome id in Edge's `3rdparty` hive.
 
 Same shape as Chrome but under `Software\Policies\Microsoft\Edge` on
 Windows, `com.microsoft.Edge.plist` on macOS, or
@@ -169,7 +171,7 @@ control that does not exist.
 | `heartbeatSeconds` | integer, 10–600 | `30` | **Enforced** | How often the service worker probes the desktop app for health, and the base the failure backoff walks out from. Does not affect screening: an in-scope request is screened when it is sent, whatever this is. |
 | `debugLogging` | boolean | `false` | **Enforced** | Prints the capture path's *healthy* decisions (allow / redact / out-of-scope) to the browser console. Warnings for a **blocked or unscreened** send print regardless — that is the case a user needs explained, and it must not depend on a flag. Shape-only either way: host, path, byte counts, media types, decisions. Never bodies or header values. |
 | `enforceTimeoutMs` | integer, 1000–300000 | `200000` | **Enforced** | The fail-closed ceiling: how long the shim holds a request waiting for a verdict before **blocking** it. Must exceed worst-case screening time on the slowest machine in the fleet, or healthy sends start failing there. |
-| `orgDataConsent` | boolean | `false` | **Enforced, Firefox only** | The organisation grants, for its users, the data-sharing consent page, so a managed install needs no click. Counts only as an explicit `true` (a DWORD `1` from the Firefox registry also works) read from managed storage; anything else, including a failed read, leaves the normal consent flow in place. **Chrome** has no consent flow, so this is not needed there. **Microsoft Edge** keeps asking its users: Edge Add-ons policy has no enterprise-consent exemption (Mozilla's Add-on Policies 6.2 does). Tied to the disclosure version: absent `orgDataConsentVersion` means 1, and if a later release changes the disclosure the org must set `orgDataConsentVersion` to the new version, otherwise its users see the normal consent flow again. Set it only where the organisation may consent for its users. |
+| `orgDataConsent` | boolean | `false` | **Enforced, Firefox only** | The organisation grants, for its users, the data-sharing consent page, so a managed install needs no click. Counts only as an explicit `true` (a DWORD `1` from the Firefox registry also works) read from managed storage; anything else, including a failed read, leaves the normal consent flow in place. **Chrome** has no consent flow, so this is not needed there. **Microsoft Edge Add-ons copy** keeps asking its users: Edge Add-ons policy has no enterprise-consent exemption (Mozilla's Add-on Policies 6.2 does); for zero-click Edge, force-install the Chrome Web Store copy instead (see Microsoft Edge below). Tied to the disclosure version: absent `orgDataConsentVersion` means 1, and if a later release changes the disclosure the org must set `orgDataConsentVersion` to the new version, otherwise its users see the normal consent flow again. Set it only where the organisation may consent for its users. |
 | `orgTechnicalConsent` | boolean | `false` | **Enforced with `orgDataConsent`** | Also turns on the optional connection indicators (browser type, extension version and ID, disabled-site settings sent to the local desktop app). Default off. On Firefox 140+ the browser's own permission must also be granted (the user manages it in about:addons); on older Firefox it is the default and the user can switch it off on the consent page. |
 | `orgDataConsentVersion` | integer ≥ 1 | absent = `1` | **Enforced with `orgDataConsent`** | Which disclosure version the org consents to; see `orgDataConsent`. |
 | `telemetryEnabled` | boolean | `true` | **Accepted and inert** | Nothing reads it. `background/service-worker.js::handleTelemetry` writes its `console.debug` line unconditionally, so setting this to `false` suppresses nothing. Turning it *on* likewise buys nothing that is not already happening. |
