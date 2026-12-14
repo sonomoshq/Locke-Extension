@@ -175,6 +175,8 @@ control that does not exist.
 | `telemetryEnabled` | boolean | `true` | **Accepted and inert** | Nothing reads it. `background/service-worker.js::handleTelemetry` writes its `console.debug` line unconditionally, so setting this to `false` suppresses nothing. Turning it *on* likewise buys nothing that is not already happening. |
 | `lockedSettings` | string[] | `[]` | **Accepted and inert** | Nothing reads it, and there is nothing for it to lock: the popup renders connection and screening **status** only — it has no editable settings, so no field can be made read-only. `managed-schema.json` describes listed names as rendering "read-only in the popup with a 'managed by your organisation' hint"; that describes a UI this extension does not have. |
 
+**Org consent timing:** the extension caches the managed read for up to 60 s, so after an admin removes the policy consent keeps applying for up to 60 s (sooner where the browser fires a managed-storage change event). Firefox `policies.json` and GPO/registry changes need a Firefox restart to take effect at all.
+
 `[documented 2026-09-01]` The inert pair is stated here rather than
 quietly left to look live. They are still declared in
 `managed-schema.json` and still merged into the settings object, so a

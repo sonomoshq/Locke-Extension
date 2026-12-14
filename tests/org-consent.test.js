@@ -434,3 +434,18 @@ test('content-script org rule is byte-identical to shared/data-consent.js', () =
   };
   assert.equal(grab('../content/content-script.js'), grab('../shared/data-consent.js'));
 });
+
+test('older Firefox: an opt-out recorded under an earlier disclosure version still holds after a version bump', async () => {
+  managedImpl = async () => ({ orgDataConsent: true, orgDataConsentVersion: 5, orgTechnicalConsent: true });
+  builtin = false;
+  for (const version of [0, 1, 4]) {
+    store.local = { orgTechnicalOptOut: { version, optOut: true } };
+    const c = await fresh();
+    assert.equal(c.granted, true);
+    assert.equal(c.technical, false, `opt-out from v${version} survives`);
+  }
+  store.local = { orgTechnicalOptOut: { version: 0, optOut: false } };
+  assert.equal((await fresh()).technical, true, 'a recorded opt-IN is just the org default');
+  store.local = { orgTechnicalOptOut: 'garbage' };
+  assert.equal((await fresh()).technical, true);
+});

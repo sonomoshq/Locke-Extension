@@ -174,7 +174,10 @@ export async function readDataConsent() {
         if (builtin) technical = permissions.data_collection.includes(TECHNICAL_DATA);
         else {
           const out = (await ext.storage.local.get(ORG_TECHNICAL_OPT_OUT_KEY))?.[ORG_TECHNICAL_OPT_OUT_KEY];
-          technical = !(out?.version === DATA_CONSENT_VERSION && out.optOut === true);
+          // Any recorded opt-out counts, whatever version wrote it: a disclosure
+          // bump must never silently turn indicators back on for someone who
+          // switched them off (they only ever narrow what the org offered).
+          technical = !(out && typeof out === 'object' && out.optOut === true);
         }
       }
     } catch { technical = false; }
