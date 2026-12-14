@@ -8,6 +8,13 @@ strict SemVer.
 
 ## [Unreleased]
 
+- **Org-granted data-sharing consent (Firefox).** New managed keys
+  `orgDataConsent` and `orgTechnicalConsent`. When enterprise policy sets
+  `orgDataConsent` to true (read only from `storage.managed`), the Firefox
+  consent tab is not opened and the consent page and popup say the
+  organisation granted it. Anything else, including a failed or slow read,
+  keeps today's explicit consent. Edge keeps the click flow (Edge Add-ons policy
+  has no enterprise exemption); Chrome is unchanged.
 - **HONEST.md: Microsoft Copilot in the browser is listed as screened.** It
   said browser Copilot was "not verified" and that the Copilot Windows app
   wasn't screened, which contradicted the desktop app and the website. The

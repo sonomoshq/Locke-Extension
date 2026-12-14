@@ -158,7 +158,7 @@ profile, where `chrome.storage.managed` throws — is treated as "no
 policy" rather than as an error; a policy lookup must never be able to
 brick the extension.
 
-**Four keys are enforced. Two are accepted and then ignored.** Both
+**Six keys are enforced (two of them only with org consent). Two are accepted and then ignored.** Both
 groups are listed, because the second group is the dangerous one: an
 admin who sets an inert key and files the deployment as done has bought a
 control that does not exist.
@@ -169,6 +169,8 @@ control that does not exist.
 | `heartbeatSeconds` | integer, 10–600 | `30` | **Enforced** | How often the service worker probes the desktop app for health, and the base the failure backoff walks out from. Does not affect screening: an in-scope request is screened when it is sent, whatever this is. |
 | `debugLogging` | boolean | `false` | **Enforced** | Prints the capture path's *healthy* decisions (allow / redact / out-of-scope) to the browser console. Warnings for a **blocked or unscreened** send print regardless — that is the case a user needs explained, and it must not depend on a flag. Shape-only either way: host, path, byte counts, media types, decisions. Never bodies or header values. |
 | `enforceTimeoutMs` | integer, 1000–300000 | `200000` | **Enforced** | The fail-closed ceiling: how long the shim holds a request waiting for a verdict before **blocking** it. Must exceed worst-case screening time on the slowest machine in the fleet, or healthy sends start failing there. |
+| `orgDataConsent` | boolean | `false` | **Enforced, Firefox only** | The organisation grants, for its users, the data-sharing consent page, so a managed install needs no click. Counts only as an explicit `true` (a DWORD `1` from the Firefox registry also works) read from managed storage; anything else, including a failed read, leaves the normal consent flow in place. **Chrome** has no consent flow, so this is not needed there. **Microsoft Edge** keeps asking its users: Edge Add-ons policy has no enterprise-consent exemption (Mozilla's Add-on Policies 6.2 does). Set it only where the organisation may consent for its users. |
+| `orgTechnicalConsent` | boolean | `false` | **Enforced with `orgDataConsent`** | Also turns on the optional connection indicators (browser type, extension version and ID, disabled-site settings sent to the local desktop app). Default off. On Firefox with built-in data-collection permissions the browser's own permission must also be granted. |
 | `telemetryEnabled` | boolean | `true` | **Accepted and inert** | Nothing reads it. `background/service-worker.js::handleTelemetry` writes its `console.debug` line unconditionally, so setting this to `false` suppresses nothing. Turning it *on* likewise buys nothing that is not already happening. |
 | `lockedSettings` | string[] | `[]` | **Accepted and inert** | Nothing reads it, and there is nothing for it to lock: the popup renders connection and screening **status** only — it has no editable settings, so no field can be made read-only. `managed-schema.json` describes listed names as rendering "read-only in the popup with a 'managed by your organisation' hint"; that describes a UI this extension does not have. |
 

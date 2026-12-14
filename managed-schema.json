@@ -41,6 +41,16 @@
       "default": 200000,
       "description": "How long the page-side shim holds an outbound AI request waiting for the Locke desktop app's verdict before failing closed and blocking it. Must exceed worst-case screening time on the slowest machine it is deployed to, or healthy sends will be blocked."
     },
+    "orgDataConsent": {
+      "type": "boolean",
+      "default": false,
+      "description": "The organisation grants, on its users' behalf, the data-sharing consent the extension otherwise asks each user for: sending request data to the local Locke desktop app for screening. Honoured ONLY when delivered through managed storage (enterprise policy), ONLY on Firefox today (Mozilla Add-on Policies 6.2 allows enterprise-policy installs to bypass the consent step; Microsoft Edge Add-ons policy has no equivalent, so Edge keeps asking its users). Anything other than an explicit true leaves the normal consent flow in place. Does not grant the optional connection indicators; see orgTechnicalConsent. Set it only where the organisation has the authority to consent for its users."
+    },
+    "orgTechnicalConsent": {
+      "type": "boolean",
+      "default": false,
+      "description": "Only meaningful together with orgDataConsent=true. Also grants the optional connection indicators (browser type, extension version and ID, disabled-site settings sent to the local desktop app). Default false. On Firefox with built-in data collection permissions the browser's own technicalAndInteraction permission must also be granted, otherwise this has no effect."
+    },
     "lockedSettings": {
       "type": "array",
       "items": { "type": "string" },

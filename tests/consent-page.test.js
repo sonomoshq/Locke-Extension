@@ -155,3 +155,23 @@ test('a genuine consent-read failure remains an explicit error instead of retryi
     assert.doesNotMatch(element('consentStatus').textContent, /^Local screening is enabled/);
   } finally { getFails = false; }
 });
+
+test('org-granted consent: the page says so, hides every choice, and writes nothing', async () => {
+  globalThis.browser.storage.managed = { get: async () => ({ orgDataConsent: true }) };
+  const before = stored;
+  try {
+    await load();
+    assert.equal(element('consentStatus').textContent.startsWith('Data sharing consent was granted by your organization.'), true);
+    for (const id of ['technicalSection', 'impactSection', 'consentActions']) assert.equal(element(id).hidden, true, id);
+    assert.equal(stored, before, 'no local record is written for an org grant');
+  } finally { delete globalThis.browser.storage.managed; }
+});
+
+test('without an org grant the choices are shown as before', async () => {
+  globalThis.browser.storage.managed = { get: async () => ({ orgDataConsent: false }) };
+  try {
+    await load();
+    for (const id of ['technicalSection', 'impactSection', 'consentActions']) assert.equal(element(id).hidden, false, id);
+    assert.doesNotMatch(element('consentStatus').textContent, /organization/);
+  } finally { delete globalThis.browser.storage.managed; }
+});

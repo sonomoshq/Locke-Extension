@@ -2,7 +2,7 @@
 import { ext } from '../shared/browser.js';
 import { MSG, SCREENING_KEY, STATE_KEY, STATUS } from '../shared/constants.js';
 import { copyFor } from './copy.js';
-import { requiresDataConsent } from '../shared/data-consent.js';
+import { readDataConsent, requiresDataConsent } from '../shared/data-consent.js';
 
 const el = {
   statusBadge: document.getElementById('statusBadge'),
@@ -69,6 +69,12 @@ async function checkWorker() {
 
 const dataSharing = document.getElementById('dataSharingLink');
 if (dataSharing) dataSharing.hidden = !requiresDataConsent();
+// Where the org granted consent there is nothing for the user to toggle.
+if (dataSharing && requiresDataConsent()) {
+  readDataConsent().then(consent => {
+    if (consent.org === true) dataSharing.textContent = 'Data sharing: granted by your organization';
+  }).catch(() => {});
+}
 
 // ── Wire up ────────────────────────────────────────────────────
 

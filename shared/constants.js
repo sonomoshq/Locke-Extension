@@ -40,7 +40,10 @@ export const DEFAULTS = Object.freeze({
   // long conversation can finish). Rationale in content/shim.js, where the
   // value is also inlined as the default the shim holds until a config push
   // arrives.
-  enforceTimeoutMs: 200_000
+  enforceTimeoutMs: 200_000,
+  // Never read from here for consent — see MANAGED_KEYS.
+  orgDataConsent: false,
+  orgTechnicalConsent: false
 });
 
 // Property names that storage.managed is allowed to override. Anything
@@ -58,7 +61,15 @@ export const MANAGED_KEYS = Object.freeze([
   'heartbeatSeconds',
   'lockedSettings',
   'debugLogging',
-  'enforceTimeoutMs'
+  'enforceTimeoutMs',
+  // Org-granted data-sharing consent. Listed so a policy that sets it is not
+  // rejected and so the schema and this list agree, but it is NOT consumed via
+  // getSettings(): the consent gate (shared/data-consent.js) reads
+  // storage.managed directly and never a merged settings object, because the
+  // merge lets storage.local supply a value and a local value must never
+  // count as consent. The DEFAULTS entries below are false for that reason.
+  'orgDataConsent',
+  'orgTechnicalConsent'
 ]);
 
 // The subset of settings the page-world shim needs. content-script.js reads

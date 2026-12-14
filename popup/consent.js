@@ -7,6 +7,7 @@ const pause = document.getElementById('pauseConsent');
 const decline = document.getElementById('declineConsent');
 const technical = document.getElementById('technicalConsent');
 const status = document.getElementById('consentStatus');
+const managedHidden = ['technicalSection', 'impactSection', 'consentActions'].map(id => document.getElementById(id)).filter(Boolean);
 const controls = [allow, pause, decline, technical];
 let busy = false;
 let current = null;
@@ -18,6 +19,7 @@ function lock(value) {
   if (current?.unavailable) allow.disabled = true;
 }
 
+const ORG_GRANTED = 'Data sharing consent was granted by your organization.';
 const PAUSED = 'Data sharing is paused. If this browser has connected to the Locke desktop app before, requests Locke normally screens are held back; if it never has, nothing is held. To browse without Locke, uninstall or disable it in your browser’s extension settings, then reload affected tabs.';
 async function refresh() {
   const sequence = ++refreshSequence;
@@ -33,6 +35,13 @@ async function refresh() {
   } while (!consentIsCurrent(consent));
   current = consent;
   technical.checked = consent.technical;
+  // The org decides; this page has nothing to choose.
+  for (const part of managedHidden) part.hidden = consent.org === true;
+  if (consent.org === true) {
+    lock(false);
+    status.textContent = ORG_GRANTED + (consent.technical ? ' Connection indicators are on.' : ' Connection indicators are off.');
+    return;
+  }
   allow.textContent = consent.granted ? 'Save choices' : 'Allow local screening';
   if (!busy) {
     lock(false);

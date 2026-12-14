@@ -18,6 +18,7 @@ let permissionError = false;
 let builtin = true;
 let technical = false;
 let hang = false;
+let managedValue = {};
 let delayConnectedWrite = false;
 let releaseConnectedWrite;
 const broadcasts = [], badges = [];
@@ -75,7 +76,7 @@ globalThis.browser = {
     onAdded: event('permissions-added'), onRemoved: event('permissions-removed')
   },
   tabs: { async create(options) { tabs.push(options); } },
-  storage: { local: area('local'), session: area('session'), managed: { get: async () => ({}) }, onChanged: event('storage') },
+  storage: { local: area('local'), session: area('session'), managed: { get: async () => managedValue }, onChanged: event('storage') },
   alarms: { create: async () => {}, get: async () => ({}), onAlarm: event('alarm') },
   action: { setBadgeText: async value => { badges.push(value.text); }, setBadgeBackgroundColor: async () => {} }
 };
@@ -98,13 +99,34 @@ beforeEach(async () => {
   await flush();
   store.local = {}; store.session = {};
   ports.length = 0; sent.length = 0; fetches.length = 0; tabs.length = 0;
-  storageError = false; permissionError = false; builtin = true; technical = false; hang = false;
+  managedValue = {}; storageError = false; permissionError = false; builtin = true; technical = false; hang = false;
   delayConnectedWrite = false; releaseConnectedWrite = null; broadcasts.length = 0; badges.length = 0;
 });
 
 test('Firefox native boundary refuses all transfers before explicit consent', async () => {
   await assert.rejects(nativeRequest({ type: 'capture', requestB64: 'sensitive' }, 100, 'timeout'), /data-consent-required/);
   assert.equal(ports.length, 0);
+});
+
+test('org consent through managed policy opens the native boundary with no tab and no local record', async () => {
+  managedValue = { orgDataConsent: true };
+  await emit('installed', { reason: 'install' });
+  await flush();
+  assert.equal(tabs.length, 0);
+  assert.equal(store.local[CONSENT_KEY], undefined);
+  const result = await deliver({ type: 'capture', requestB64: 'sensitive' });
+  assert.equal(result.ok, true);
+  assert.ok(sent.some(p => p.type === 'capture'));
+  // no technical grant: the presence beacon stays silent
+  assert.equal(fetches.length, 0);
+});
+
+test('without the org grant the native boundary stays shut (managed present but false)', async () => {
+  managedValue = { orgDataConsent: false };
+  const result = await deliver({ type: 'capture', requestB64: 'sensitive' });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'data-consent-required');
+  assert.equal(sent.length, 0);
 });
 
 test('fresh install and upgrade show a focused single-page disclosure without egress', async () => {
