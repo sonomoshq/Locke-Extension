@@ -121,5 +121,9 @@ test('Firefox unchanged: blocked with no consent, relayed with an org grant from
 
 test('the content script always sends an explicit boolean dataSharingAllowed, and the shim has no Edge user-agent rule', async () => {
   assert.doesNotMatch(SHIM, /Edg\\?\//, 'the shim must not decide consent from an Edge user agent');
+  const initial = SHIM.split('\n').find(l => /^\s*let dataSharingAllowed =/.test(l));
+  assert.ok(initial, 'found the shim default');
+  assert.doesNotMatch(initial, /Edg|Edge|Chrome/, 'the default line itself must not mention Edge');
+  assert.match(initial, /Firefox/, 'only Firefox starts closed');
   assert.match(CS, /dataSharingAllowed: !requiresConsent/);
 });

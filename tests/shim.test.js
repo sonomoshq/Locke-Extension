@@ -4461,6 +4461,50 @@ test('pre-consent XHR object-write POST remains in scope without storing header 
   assert.ok(!JSON.stringify(xhr.__sonomos.headers).includes('private-metadata'));
 });
 
+// ── before the first config the consent value is only a default ──────────────
+//
+// The Edge Add-ons copy starts open in the shim (the shim does not guess consent
+// from the user agent) and is told `false` by the content script moments later.
+// Nothing may be captured, header-copied or posted for screening in between.
+const EDGE_ADDONS_UA = 'Mozilla/5.0 Chrome/130.0 Edg/130.0';
+
+test('before the first config, an upload-scope fetch waits for consent instead of posting a capture', async () => {
+  let captures = 0;
+  const { sandbox, deliver } = makeWorld(() => { captures++; return allowVerdict; }, { navigator: { userAgent: EDGE_ADDONS_UA } }, { settleConfig: false });
+  const pending = sandbox.fetch(S3_POST, { method: 'POST', body: s3PolicyForm(new Blob(['private'], { type: 'text/plain' })) });
+  pending.catch(() => {});
+  await new Promise(resolve => setTimeout(resolve, 30)); // the config is slow: the shim must be holding
+  assert.equal(captures, 0, 'no capture posted while consent is unknown');
+  deliver({ type: 'SONOMOS_CONFIG', config: { dataSharingAllowed: false } });
+  await assert.rejects(pending, /Data sharing/);
+  assert.equal(captures, 0);
+});
+
+test('before the first config, an AI fetch waits, and proceeds to screening once consent is true', async () => {
+  let captures = 0;
+  const { sandbox, deliver } = makeWorld(() => { captures++; return allowVerdict; }, { navigator: { userAgent: EDGE_ADDONS_UA } }, { settleConfig: false });
+  const pending = sandbox.fetch(AI_URL, CHAT_INIT);
+  assert.equal(captures, 0, 'nothing posted while the config is outstanding');
+  deliver({ type: 'SONOMOS_CONFIG', config: { dataSharingAllowed: true } });
+  await pending;
+  assert.equal(captures, 1);
+});
+
+test('before the first config, an upload-scope XHR waits for consent instead of capturing', async () => {
+  let captures = 0;
+  const { sandbox, deliver } = makeXhrWorld(() => { captures++; return allowVerdict; }, { settleConfig: false, extraGlobals: { navigator: { userAgent: EDGE_ADDONS_UA } } });
+  const xhr = new sandbox.XMLHttpRequest();
+  xhr.open('POST', 'https://storage.example/upload', true);
+  xhr.setRequestHeader('x-goog-upload-command', 'private-metadata');
+  xhr.send('private health data');
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(captures, 0, 'no capture posted while consent is unknown');
+  deliver({ type: 'SONOMOS_CONFIG', config: { dataSharingAllowed: false } });
+  await waitFor(() => xhr.sonomosBlockReason === 'data-consent-required');
+  assert.equal(xhr.sent.length, 0);
+  assert.equal(captures, 0);
+});
+
 test('revoke then regrant during body serialization cannot resurrect an old fetch', async () => {
   let release, captures = 0;
   class DeferredResponse extends Response {

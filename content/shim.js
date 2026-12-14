@@ -4467,11 +4467,19 @@
         // Bodied requests only: every host is in scope now, so waiting on a
         // bodyless one would put a page-start pause on every GET a page makes
         // while loading — for a request that is about to pass untouched.
-        if (scope === SCOPE.AI && !configArrived && hasFetchBody(frozen.input, frozen.init)) {
+        //
+        // The wait now covers EVERY in-scope bodied request, not only AI-host
+        // ones: until the first config lands the consent value is only a
+        // default, and a copy that needs consent (the Edge Add-ons copy) must
+        // not capture, header-copy or post a body before it knows. The body is
+        // already frozen privately above (that ordering is deliberate: the page
+        // cannot mutate it while we wait); nothing leaves this closure until
+        // the consent check below has run against the real value.
+        if (scope && !configArrived && hasFetchBody(frozen.input, frozen.init)) {
           await waitForFirstConfig();
           // Re-ask the WHOLE chokepoint, not just the disable set: the admin
           // allowlist arrives in the same config and is just as subtractive.
-          if (!isScreenedHost(url.hostname)) scope = null;
+          if (scope === SCOPE.AI && !isScreenedHost(url.hostname)) scope = null;
         }
         // Consent went away while we waited: refuse the old scope (capture
         // path), release everything the discovery gate added — same rule as
@@ -4906,10 +4914,12 @@
         // XHR cannot be deferred at all and is already refused, and an
         // out-of-scope or bodyless send has already gone out untouched, so
         // neither ever waits.
-        if (scope === SCOPE.AI && !configArrived) {
+        // Every scope waits, not just AI: until the first config lands consent
+        // is only a default (see the fetch hook). `abandoned()` re-reads it.
+        if (!configArrived) {
           await waitForFirstConfig();
           if (abandoned()) return;
-          if (!isScreenedHost(s.url.hostname)) { // switched off or policy-excluded after all
+          if (scope === SCOPE.AI && !isScreenedHost(s.url.hostname)) { // switched off or policy-excluded after all
             say('debug', 'not-in-scope', { action: 'send' });
             releaseXhr(xhr);
             origSend.call(xhr, frozen);
