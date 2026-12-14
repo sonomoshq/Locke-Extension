@@ -44,12 +44,17 @@
     "orgDataConsent": {
       "type": "boolean",
       "default": false,
-      "description": "The organisation grants, on its users' behalf, the data-sharing consent the extension otherwise asks each user for: sending request data to the local Locke desktop app for screening. Honoured ONLY when delivered through managed storage (enterprise policy), ONLY on Firefox today (Mozilla Add-on Policies 6.2 allows enterprise-policy installs to bypass the consent step; Microsoft Edge Add-ons policy has no equivalent, so Edge keeps asking its users). Anything other than an explicit true leaves the normal consent flow in place. Does not grant the optional connection indicators; see orgTechnicalConsent. Set it only where the organisation has the authority to consent for its users."
+      "description": "The organisation grants, on its users' behalf, the data-sharing consent the extension otherwise asks each user for: sending request data to the local Locke desktop app for screening. Honoured ONLY when delivered through managed storage (enterprise policy), ONLY on Firefox today (Mozilla Add-on Policies 6.2 allows enterprise-policy installs to bypass the consent step; Microsoft Edge Add-ons policy has no equivalent, so Edge keeps asking its users). Anything other than an explicit true leaves the normal consent flow in place. Does not grant the optional connection indicators; see orgTechnicalConsent. Tied to the disclosure version: see orgDataConsentVersion. Set it only where the organisation has the authority to consent for its users."
+    },
+    "orgDataConsentVersion": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Which version of the extension's data-sharing disclosure the organisation is consenting to. Optional: absent means version 1. When the extension ships a changed disclosure it raises its required version, and an org grant below it is no longer honoured (users see the normal consent flow) until the organisation sets this to the new version."
     },
     "orgTechnicalConsent": {
       "type": "boolean",
       "default": false,
-      "description": "Only meaningful together with orgDataConsent=true. Also grants the optional connection indicators (browser type, extension version and ID, disabled-site settings sent to the local desktop app). Default false. On Firefox with built-in data collection permissions the browser's own technicalAndInteraction permission must also be granted, otherwise this has no effect."
+      "description": "Only meaningful together with orgDataConsent=true. Also grants the optional connection indicators (browser type, extension version and ID, disabled-site settings sent to the local desktop app). Default false. On Firefox 140+ the browser's own technicalAndInteraction permission must also be granted, otherwise this has no effect. On older Firefox it is the default and the user can still turn the indicators off on the consent page."
     },
     "lockedSettings": {
       "type": "array",

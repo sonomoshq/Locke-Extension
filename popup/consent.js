@@ -1,13 +1,13 @@
 // Copyright © 2026 Sonomos, Inc. All rights reserved.
 import { ext } from '../shared/browser.js';
-import { consentIsCurrent, onDataConsentChanged, readDataConsent, saveDataConsent, TECHNICAL_DATA } from '../shared/data-consent.js';
+import { consentIsCurrent, onDataConsentChanged, readDataConsent, saveDataConsent, saveOrgTechnicalChoice, TECHNICAL_DATA } from '../shared/data-consent.js';
 
 const allow = document.getElementById('allowConsent');
 const pause = document.getElementById('pauseConsent');
 const decline = document.getElementById('declineConsent');
 const technical = document.getElementById('technicalConsent');
 const status = document.getElementById('consentStatus');
-const managedHidden = ['technicalSection', 'impactSection', 'consentActions'].map(id => document.getElementById(id)).filter(Boolean);
+const managedHidden = ['impactSection', 'pauseConsent', 'declineConsent'].map(id => document.getElementById(id)).filter(Boolean);
 const controls = [allow, pause, decline, technical];
 let busy = false;
 let current = null;
@@ -39,9 +39,20 @@ async function refresh() {
   for (const part of managedHidden) part.hidden = consent.org === true;
   if (consent.org === true) {
     lock(false);
-    status.textContent = ORG_GRANTED + (consent.technical ? ' Connection indicators are on.' : ' Connection indicators are off.');
+    // The org decides data sharing. The optional indicators stay the user's
+    // choice: on older Firefox they can switch the org's default off here; on
+    // Firefox 140+ the browser's own permission (about:addons) is the control.
+    const userCanToggle = consent.orgTechnicalOffered === true && !consent.builtin;
+    technical.disabled = !userCanToggle;
+    allow.hidden = !userCanToggle;
+    allow.disabled = !userCanToggle;
+    allow.textContent = 'Save choice';
+    status.textContent = ORG_GRANTED + (consent.technical ? ' Connection indicators are on.' : ' Connection indicators are off.') +
+      (userCanToggle ? '' : consent.orgTechnicalOffered && consent.builtin ? ' Manage them in your browser’s add-on permissions.' : '');
     return;
   }
+  for (const part of [allow, technical]) part.hidden = false;
+  technical.checked = consent.technical;
   allow.textContent = consent.granted ? 'Save choices' : 'Allow local screening';
   if (!busy) {
     lock(false);
@@ -52,6 +63,13 @@ async function refresh() {
 
 allow.addEventListener('click', async () => {
   if (busy || !current) return;
+  if (current.org === true) {
+    lock(true);
+    try { await saveOrgTechnicalChoice(technical.checked); await refresh(); }
+    catch { status.textContent = 'Locke could not save your choice. Reopen Data sharing and try again.'; }
+    finally { lock(false); }
+    return;
+  }
   // permissions.request MUST run directly in this user event, before awaiting
   // storage or other browser APIs. Refusal of the optional permission never
   // prevents enabling core screening.

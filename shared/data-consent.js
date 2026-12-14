@@ -18,6 +18,11 @@ export const DATA_CONSENT_REQUIRED = 'data-consent-required';
 export const TECHNICAL_DATA = 'technicalAndInteraction';
 export const ORG_CONSENT_KEY = 'orgDataConsent';
 export const ORG_TECHNICAL_KEY = 'orgTechnicalConsent';
+export const ORG_VERSION_KEY = 'orgDataConsentVersion';
+// Local, org-mode-only: the user turned the org's optional indicators off.
+// Deliberately a separate key from DATA_CONSENT_KEY so it can never be read
+// back as a click-made grant if the org policy is later removed.
+export const ORG_TECHNICAL_OPT_OUT_KEY = 'orgTechnicalOptOut';
 export const isFirefox = () => typeof ext.runtime.getBrowserInfo === 'function';
 // This runs in an extension-owned context; a website cannot override its UA.
 // Both Chromium stores share a package, so scope the added consent to Edge.
@@ -34,32 +39,76 @@ export const orgConsentApplies = () =>
   (ORG_CONSENT_BROWSERS.includes('edge') &&
     detectBrowser(globalThis.navigator?.userAgent, globalThis.navigator) === 'edge');
 const MANAGED_READ_TIMEOUT_MS = 3000;
+// A good read is reused for a minute; a failed or empty one for ten seconds, so
+// a hung policy lookup costs one wait, not one wait per screened request.
+const ORG_CACHE_TTL_MS = 60_000;
+const ORG_CACHE_FAILED_TTL_MS = 10_000;
 
+// ORG-RULE-BEGIN
+// The ONE definition of "the org granted consent". This block is a byte-identical
+// copy in content/content-script.js (a classic script cannot import);
+// tests/org-consent.test.js fails if the two differ.
+//
 // `true`, or the integer 1 (Firefox's registry reader delivers a DWORD as a
 // number and does not coerce it; Chromium coerces against the schema).
-const isGrant = value => value === true || value === 1;
-
-// Reads the org's grant. Never throws, never consults any writable area.
-async function readOrgConsent() {
+// `orgDataConsentVersion` ties the grant to the disclosure version: absent
+// means version 1, so after DATA_CONSENT_VERSION is bumped the org must
+// re-affirm with orgDataConsentVersion >= the new version, otherwise its users
+// fall back to the click flow.
+const isOrgGrant = value => value === true || value === 1;
+function orgGrantFrom(got) {
   const none = { granted: false, technical: false };
-  if (!orgConsentApplies()) return none;
+  if (!got || typeof got !== 'object') return none;
+  const own = key => Object.hasOwn(got, key) ? got[key] : undefined;
+  if (!isOrgGrant(own('orgDataConsent'))) return none;
+  const version = own('orgDataConsentVersion');
+  if (version === undefined ? DATA_CONSENT_VERSION > 1 : !(Number.isInteger(version) && version >= DATA_CONSENT_VERSION)) return none;
+  return { granted: true, technical: isOrgGrant(own('orgTechnicalConsent')) };
+}
+// ORG-RULE-END
+export { orgGrantFrom };
+
+let orgCache = null; // { value, at, ttl } — null while cold
+let orgInFlight = null;
+export function resetOrgConsentCache() { orgCache = null; orgInFlight = null; }
+
+async function lookupOrgConsent() {
+  const none = { granted: false, technical: false };
   let timer;
   try {
     const managed = ext.storage?.managed;
-    if (!managed || typeof managed.get !== 'function') return none;
+    if (!managed || typeof managed.get !== 'function') return { value: none, ok: false };
     const got = await Promise.race([
-      managed.get([ORG_CONSENT_KEY, ORG_TECHNICAL_KEY]),
+      managed.get([ORG_CONSENT_KEY, ORG_TECHNICAL_KEY, ORG_VERSION_KEY]),
       new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('managed-timeout')), MANAGED_READ_TIMEOUT_MS); })
     ]);
-    if (!got || typeof got !== 'object') return none;
-    const own = key => Object.hasOwn(got, key) ? got[key] : undefined;
-    const granted = isGrant(own(ORG_CONSENT_KEY));
-    return { granted, technical: granted && isGrant(own(ORG_TECHNICAL_KEY)) };
+    return { value: orgGrantFrom(got), ok: true };
   } catch {
-    return none;
+    return { value: none, ok: false };
   } finally {
     clearTimeout(timer);
   }
+}
+
+// Reads the org's grant. Never throws, never consults any writable area.
+// Cold or stale cache => one shared lookup that callers wait on (fail closed
+// if it fails or times out); a fresh cache answers instantly.
+async function readOrgConsent() {
+  if (!orgConsentApplies()) return { granted: false, technical: false };
+  const now = Date.now();
+  if (orgCache && now - orgCache.at < orgCache.ttl) return orgCache.value;
+  if (!orgInFlight) {
+    const started = generation;
+    const flight = lookupOrgConsent().then(({ value, ok }) => {
+      // A managed change during the lookup makes its answer unusable for caching.
+      if (orgInFlight === flight && started === generation) {
+        orgCache = { value, at: Date.now(), ttl: ok && value.granted ? ORG_CACHE_TTL_MS : ORG_CACHE_FAILED_TTL_MS };
+      }
+      return value;
+    }).finally(() => { if (orgInFlight === flight) orgInFlight = null; });
+    orgInFlight = flight;
+  }
+  return orgInFlight;
 }
 
 let generation = 0;
@@ -70,11 +119,20 @@ function invalidate() {
 }
 if (requiresDataConsent()) {
   ext.storage.onChanged.addListener((changes, area) => {
-    if (area === 'local' && changes[DATA_CONSENT_KEY]) invalidate();
-    // Chromium fires this when admin policy changes; Firefox reads managed
-    // storage once and needs a browser restart, so there is nothing to fire.
-    if (area === 'managed' && (changes[ORG_CONSENT_KEY] || changes[ORG_TECHNICAL_KEY])) invalidate();
+    if (area === 'local' && (changes[DATA_CONSENT_KEY] || changes[ORG_TECHNICAL_OPT_OUT_KEY])) invalidate();
   });
+  // Only where org consent applies: other browsers (Edge, Chrome) get no new
+  // listener. Chromium fires this when admin policy changes; Firefox reads
+  // managed storage once and needs a browser restart, so it never fires there
+  // and the cache TTL is what bounds staleness.
+  if (orgConsentApplies()) {
+    ext.storage.onChanged.addListener((changes, area) => {
+      if (area === 'managed' && (changes[ORG_CONSENT_KEY] || changes[ORG_TECHNICAL_KEY] || changes[ORG_VERSION_KEY])) {
+        orgCache = null; orgInFlight = null;
+        invalidate();
+      }
+    });
+  }
   // Browser-side changes take effect even while the consent page is closed.
   for (const event of [ext.permissions?.onAdded, ext.permissions?.onRemoved]) {
     event?.addListener(change => {
@@ -99,20 +157,29 @@ export async function readDataConsent() {
   if (org.granted) {
     // The org granted the required request-data transfer. The optional
     // connection indicators (technicalAndInteraction) stay OFF unless the org
-    // also says so, and, like Mozilla's built-in flow, never against the
-    // browser's own permission state: if Firefox has the built-in data
-    // collection permissions and technicalAndInteraction is not granted, the
-    // browser wins. The explicit local choice is not consulted at all, so a
-    // stale local "pause" cannot contradict the org and a local record cannot
-    // fake the org grant.
+    // also says so, and then stay under the user's control (Mozilla 6.2.2.3):
+    //  - Firefox with built-in data collection: the browser's own
+    //    technicalAndInteraction permission decides (the browser wins), and the
+    //    user can withdraw it in about:addons.
+    //  - Older Firefox: the org's value is the default-on, and the user can
+    //    still turn it off on the consent page (a local org-mode-only opt-out).
+    // The explicit local consent record is not consulted at all, so a stale
+    // local "pause" cannot contradict the org and a local record cannot fake
+    // the org grant.
     let technical = false, builtin = false;
     try {
       const permissions = await ext.permissions.getAll();
       builtin = Array.isArray(permissions.data_collection);
-      technical = org.technical && (!builtin || permissions.data_collection.includes(TECHNICAL_DATA));
-    } catch { /* technical stays off */ }
+      if (org.technical) {
+        if (builtin) technical = permissions.data_collection.includes(TECHNICAL_DATA);
+        else {
+          const out = (await ext.storage.local.get(ORG_TECHNICAL_OPT_OUT_KEY))?.[ORG_TECHNICAL_OPT_OUT_KEY];
+          technical = !(out?.version === DATA_CONSENT_VERSION && out.optOut === true);
+        }
+      }
+    } catch { technical = false; }
     if (current !== generation) return denied;
-    return { ...denied, decided: true, granted: true, org: true, builtin, technical };
+    return { ...denied, decided: true, granted: true, org: true, builtin, technical, orgTechnicalOffered: org.technical };
   }
   try {
     const stored = (await ext.storage.local.get(DATA_CONSENT_KEY))?.[DATA_CONSENT_KEY];
@@ -140,6 +207,13 @@ export async function saveDataConsent(granted, technical = false) {
     granted: granted === true,
     technical: granted === true && technical === true
   } });
+}
+
+// Org mode, pre-built-in Firefox only: the user may switch the org's optional
+// indicators off (or back on, never beyond what the org offered).
+export async function saveOrgTechnicalChoice(technical) {
+  if (!orgConsentApplies()) return;
+  await ext.storage.local.set({ [ORG_TECHNICAL_OPT_OUT_KEY]: { version: DATA_CONSENT_VERSION, optOut: technical !== true } });
 }
 
 export async function showDataConsentIfNeeded() {

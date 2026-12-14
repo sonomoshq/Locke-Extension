@@ -748,6 +748,63 @@ test('content consent version cannot be bypassed by managed settings', async () 
   assert.equal(world.configs().at(-1).data.config.dataSharingAllowed, false);
 });
 
+// ── org-granted consent through the content-script hop ──────────────────────
+//
+// The consent record lives in storage.local, but an org grant lives only in
+// storage.managed and leaves no local record. The page-side gate must honour it
+// or every screened request is answered data-consent-required.
+
+const FIREFOX_ORG = { dialect: 'firefox', consentRecord: null };
+for (const [name, managed, allowed] of [
+  ['true', { orgDataConsent: true }, true],
+  ['DWORD 1', { orgDataConsent: 1 }, true],
+  ['with a matching version', { orgDataConsent: true, orgDataConsentVersion: 1 }, true],
+  ['false', { orgDataConsent: false }, false],
+  ['string "true"', { orgDataConsent: 'true' }, false],
+  ['number 2', { orgDataConsent: 2 }, false],
+  ['too-old version', { orgDataConsent: true, orgDataConsentVersion: 0 }, false],
+  ['absent', {}, false],
+  ['no policy at all (managed.get throws)', null, false]
+]) {
+  test(`content consent (firefox): managed orgDataConsent ${name} ${allowed ? 'is relayed' : 'stays blocked'}`, async () => {
+    const world = makeWorld({ ...FIREFOX_ORG, managed });
+    await settle();
+    world.fromPage(capture());
+    await settle();
+    assert.equal(world.relayed.length, allowed ? 1 : 0);
+    assert.equal(world.configs().at(-1).data.config.dataSharingAllowed, allowed);
+    if (!allowed) assert.equal(world.verdicts().at(-1).data.verdict.code, 'data-consent-required');
+  });
+}
+
+test('content consent: a local pause does not override an org grant, and a local record cannot fake one', async () => {
+  const paused = makeWorld({ dialect: 'firefox', consentRecord: { version: 1, granted: false }, managed: { orgDataConsent: true } });
+  await settle();
+  paused.fromPage(capture());
+  await settle();
+  assert.equal(paused.relayed.length, 1);
+  const faked = makeWorld({ dialect: 'firefox', consentRecord: null, local: { orgDataConsent: true, settings: { orgDataConsent: true } }, managed: {} });
+  await settle();
+  faked.fromPage(capture());
+  await settle();
+  assert.equal(faked.relayed.length, 0);
+});
+
+test('content consent: Edge and Chrome never take the org path', async () => {
+  const edge = makeWorld({ dialect: 'chrome-with-browser', consentRecord: null, managed: { orgDataConsent: true },
+    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Safari/537.36 Edg/153.0.0.0' });
+  await settle();
+  edge.fromPage(capture());
+  await settle();
+  assert.equal(edge.relayed.length, 0, 'Edge keeps the click flow');
+  assert.equal(edge.verdicts().at(-1).data.verdict.code, 'data-consent-required');
+  const chrome = makeWorld({ dialect: 'chromium', consentRecord: null, managed: { orgDataConsent: false } });
+  await settle();
+  chrome.fromPage(capture());
+  await settle();
+  assert.equal(chrome.relayed.length, 1, 'Chrome never needed consent');
+});
+
 // ── the desktop app's fail-open window ─────────────────────────────
 //
 // Desktop-owned, read from storage.session. Active only while the stored

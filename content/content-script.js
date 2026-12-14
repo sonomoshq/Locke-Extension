@@ -93,6 +93,28 @@
   // Keep these version/key literals pinned to shared/data-consent.js by test.
   const DATA_CONSENT_KEY = 'dataSharingConsent';
   const DATA_CONSENT_VERSION = 1;
+  // ORG-RULE-BEGIN
+  // The ONE definition of "the org granted consent". This block is a byte-identical
+  // copy in content/content-script.js (a classic script cannot import);
+  // tests/org-consent.test.js fails if the two differ.
+  //
+  // `true`, or the integer 1 (Firefox's registry reader delivers a DWORD as a
+  // number and does not coerce it; Chromium coerces against the schema).
+  // `orgDataConsentVersion` ties the grant to the disclosure version: absent
+  // means version 1, so after DATA_CONSENT_VERSION is bumped the org must
+  // re-affirm with orgDataConsentVersion >= the new version, otherwise its users
+  // fall back to the click flow.
+  const isOrgGrant = value => value === true || value === 1;
+  function orgGrantFrom(got) {
+    const none = { granted: false, technical: false };
+    if (!got || typeof got !== 'object') return none;
+    const own = key => Object.hasOwn(got, key) ? got[key] : undefined;
+    if (!isOrgGrant(own('orgDataConsent'))) return none;
+    const version = own('orgDataConsentVersion');
+    if (version === undefined ? DATA_CONSENT_VERSION > 1 : !(Number.isInteger(version) && version >= DATA_CONSENT_VERSION)) return none;
+    return { granted: true, technical: isOrgGrant(own('orgTechnicalConsent')) };
+  }
+  // ORG-RULE-END
   // Which browser decides the consent requirement — the same answer
   // shared/data-consent.js's requiresDataConsent() gives. That one asks
   // `runtime.getBrowserInfo`, which content scripts don't get, so this asks
@@ -330,6 +352,15 @@
       const disabled = local?.[DISABLED_WEB_HOSTS_KEY];
       if (disabled && Array.isArray(disabled.hosts)) config.disabledWebHosts = disabled.hosts;
     } catch { /* nothing stored yet — defaults stand */ }
+    if (requiresConsent && isFirefox && config.dataSharingAllowed !== true) {
+      // Org-granted consent (Firefox only, same rule and same block as
+      // shared/data-consent.js). Only storage.managed counts; any failure
+      // leaves dataSharingAllowed as the local click record decided it.
+      try {
+        const got = await api.storage.managed.get(['orgDataConsent', 'orgTechnicalConsent', 'orgDataConsentVersion']);
+        if (orgGrantFrom(got).granted) config.dataSharingAllowed = true;
+      } catch { /* no policy: click flow */ }
+    }
     try {
       // storage.managed throws when no managed schema is configured for this
       // profile (the common case on a personal install). A policy lookup must

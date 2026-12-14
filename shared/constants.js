@@ -43,7 +43,8 @@ export const DEFAULTS = Object.freeze({
   enforceTimeoutMs: 200_000,
   // Never read from here for consent — see MANAGED_KEYS.
   orgDataConsent: false,
-  orgTechnicalConsent: false
+  orgTechnicalConsent: false,
+  orgDataConsentVersion: 0
 });
 
 // Property names that storage.managed is allowed to override. Anything
@@ -69,7 +70,8 @@ export const MANAGED_KEYS = Object.freeze([
   // merge lets storage.local supply a value and a local value must never
   // count as consent. The DEFAULTS entries below are false for that reason.
   'orgDataConsent',
-  'orgTechnicalConsent'
+  'orgTechnicalConsent',
+  'orgDataConsentVersion'
 ]);
 
 // The subset of settings the page-world shim needs. content-script.js reads

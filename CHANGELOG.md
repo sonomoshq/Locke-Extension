@@ -14,7 +14,11 @@ strict SemVer.
   consent tab is not opened and the consent page and popup say the
   organisation granted it. Anything else, including a failed or slow read,
   keeps today's explicit consent. Edge keeps the click flow (Edge Add-ons policy
-  has no enterprise exemption); Chrome is unchanged.
+  has no enterprise exemption); Chrome is unchanged. The content script honours
+  the same rule (one shared, test-pinned block), the managed read is cached
+  (60 s, dropped on a managed change), the grant is tied to the disclosure
+  version (`orgDataConsentVersion`), and on pre-140 Firefox the user can still
+  switch the optional indicators off.
 - **HONEST.md: Microsoft Copilot in the browser is listed as screened.** It
   said browser Copilot was "not verified" and that the Copilot Windows app
   wasn't screened, which contradicted the desktop app and the website. The

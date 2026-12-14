@@ -82,6 +82,7 @@ globalThis.browser = {
 };
 globalThis.fetch = async (...args) => { fetches.push(args); return { json: async () => ({}) }; };
 const { nativeRequest } = await import('../shared/native-client.js');
+const { resetOrgConsentCache } = await import('../shared/data-consent.js');
 await import('../background/service-worker.js');
 const trusted = { id: browser.runtime.id, tab: { id: 4 } };
 const deliver = message => new Promise(resolve => {
@@ -99,7 +100,7 @@ beforeEach(async () => {
   await flush();
   store.local = {}; store.session = {};
   ports.length = 0; sent.length = 0; fetches.length = 0; tabs.length = 0;
-  managedValue = {}; storageError = false; permissionError = false; builtin = true; technical = false; hang = false;
+  resetOrgConsentCache(); managedValue = {}; storageError = false; permissionError = false; builtin = true; technical = false; hang = false;
   delayConnectedWrite = false; releaseConnectedWrite = null; broadcasts.length = 0; badges.length = 0;
 });
 
@@ -110,6 +111,7 @@ test('Firefox native boundary refuses all transfers before explicit consent', as
 
 test('org consent through managed policy opens the native boundary with no tab and no local record', async () => {
   managedValue = { orgDataConsent: true };
+  resetOrgConsentCache();
   await emit('installed', { reason: 'install' });
   await flush();
   assert.equal(tabs.length, 0);
@@ -123,6 +125,7 @@ test('org consent through managed policy opens the native boundary with no tab a
 
 test('without the org grant the native boundary stays shut (managed present but false)', async () => {
   managedValue = { orgDataConsent: false };
+  resetOrgConsentCache();
   const result = await deliver({ type: 'capture', requestB64: 'sensitive' });
   assert.equal(result.ok, false);
   assert.equal(result.code, 'data-consent-required');
