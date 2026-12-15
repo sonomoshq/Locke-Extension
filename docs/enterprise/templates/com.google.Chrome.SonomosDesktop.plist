@@ -5,8 +5,14 @@
     Domain: com.google.Chrome
     Path:   /Library/Managed Preferences/com.google.Chrome.plist
 
-  Replace <EXTENSION_ID> with the actual 32-char Chrome extension ID.
-  See docs/enterprise/DEPLOYMENT.md, "Finding the extension ID".
+  READ FIRST: Locke has no desktop app for macOS, so the extension cannot
+  screen anything on a Mac. From the release after 2.1.0 it holds nothing
+  there and says Locke isn't available for Mac; 2.1.0 and earlier, when
+  IT-installed, BLOCK EVERY AI SITE on a Mac for good. Do not deploy this
+  to Macs today. It is kept for the day Locke ships for macOS.
+
+  jkpchenllbgfknebokdncegdddknnbpp is the Chrome Web Store ID of the Locke Extension.
+  See docs/enterprise/DEPLOYMENT.md, "The extension IDs".
 
   The 3rdparty settings block below maps 1:1 onto managed-schema.json at
   the repo root, which is authoritative for every key, type and bound.
@@ -17,12 +23,12 @@
 <dict>
   <key>ExtensionInstallForcelist</key>
   <array>
-    <string>&lt;EXTENSION_ID&gt;;https://clients2.google.com/service/update2/crx</string>
+    <string>jkpchenllbgfknebokdncegdddknnbpp;https://clients2.google.com/service/update2/crx</string>
   </array>
 
   <key>ExtensionSettings</key>
   <dict>
-    <key>&lt;EXTENSION_ID&gt;</key>
+    <key>jkpchenllbgfknebokdncegdddknnbpp</key>
     <dict>
       <key>installation_mode</key>
       <string>force_installed</string>
@@ -48,7 +54,7 @@
   <dict>
     <key>extensions</key>
     <dict>
-      <key>&lt;EXTENSION_ID&gt;</key>
+      <key>jkpchenllbgfknebokdncegdddknnbpp</key>
       <dict>
         <!--
           allowedProviders holds CATALOG PROVIDER IDS from

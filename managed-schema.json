@@ -41,6 +41,12 @@
       "default": 200000,
       "description": "How long the page-side shim holds an outbound AI request waiting for the Locke desktop app's verdict before failing closed and blocking it. Must exceed worst-case screening time on the slowest machine it is deployed to, or healthy sends will be blocked."
     },
+    "beforeLockeIsReady": {
+      "type": "string",
+      "enum": ["block", "pass"],
+      "default": "block",
+      "description": "What a managed install does until this browser profile first reaches the Locke desktop app. \"block\" (the default): AI traffic is held and blocked from the first request, so AI sites stop working until Locke is installed, set up and running. \"pass\": nothing is held and nothing is screened until Locke is first reached; the toolbar shows ! and the popup says Locke is not connected. Once the profile has reached Locke, it fails closed exactly as with \"block\". Has no effect on macOS, where Locke has no desktop app and the extension never holds traffic."
+    },
     "lockedSettings": {
       "type": "array",
       "items": { "type": "string" },

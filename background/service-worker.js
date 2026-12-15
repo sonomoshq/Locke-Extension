@@ -18,6 +18,7 @@ import {
   hostMatches,
   LOCKE_NOT_SET_UP,
   LOCKE_NOT_SET_UP_KEY,
+  BEFORE_READY_PASS,
   MANAGED_KEYS,
   MSG,
   NATIVE_CALL_TIMEOUT_MS,
@@ -161,7 +162,9 @@ function storeNotSetUp(value) {
   return pairingStep(async () => {
     // A stale "not set up" never outlives a connection: re-checked here,
     // after every earlier pairing write has landed.
-    if (value === true && await everConnected()) value = false;
+    // A Mac has no Locke to connect to, so an old paired record there (an
+    // update from before the record existed) does not hold it closed.
+    if (value === true && !(await isMac()) && await everConnected()) value = false;
     await writeNotSetUp(value === true);
     return value === true;
   });
@@ -203,6 +206,9 @@ function maybeShowNotConnectedTab(notSetUp) {
       if (got?.[WELCOME_PENDING_KEY] !== true) return;
       await ext.storage.local.remove(WELCOME_PENDING_KEY);
       await ext.storage.local.set({ [WELCOME_DONE_KEY]: true });
+      // IT installed it: the toolbar and popup say it, but no tab opens on
+      // a machine the person did not set up themselves.
+      if (notSetUp && await isManagedInstall()) return;
       if (notSetUp) await ext.tabs.create({ url: ext.runtime.getURL('popup/welcome.html'), active: true });
     } catch { /* cosmetic: the popup and toolbar still say it */ }
   })();
@@ -214,19 +220,23 @@ function maybeShowNotConnectedTab(notSetUp) {
 // manifest's own title. Cosmetic: never let it fail a check.
 async function setActionTitle(notSetUp) {
   try {
-    const title = notSetUp === true
-      ? 'Locke Extension — not connected. Install the Locke desktop app to start screening (click for the link).'
-      : (ext.runtime.getManifest?.()?.action?.default_title ?? 'Locke Extension');
+    const title = notSetUp !== true
+      ? (ext.runtime.getManifest?.()?.action?.default_title ?? 'Locke Extension')
+      : await isMac()
+        ? 'Locke Extension — not connected. Locke isn’t available for Mac yet, so nothing is screened here.'
+        : 'Locke Extension — not connected. Install the Locke desktop app to start screening (click for the link).';
     await ext.action.setTitle({ title });
   } catch { /* the badge and popup still say it */ }
 }
 
 // Not set up, before any data-sharing consent (Firefox/Edge): the extension
 // may not talk to the app yet, so it cannot have seen it. Decided from local
-// state only — nothing is sent anywhere to find out.
+// state only — nothing is sent anywhere to find out. On a Mac there is no
+// desktop app to wait for, so this is always "not set up" there.
 async function notSetUpWithoutProbe() {
+  if (await isMac()) return true;
   if (await everConnected()) return false;
-  if (await isManagedInstall()) return false;
+  if (await blocksBeforeLockeIsReady()) return false;
   return true;
 }
 
@@ -242,15 +252,41 @@ async function isManagedInstall() {
   } catch { return true; }
 }
 
+// Whether this install holds AI traffic before Locke has ever been reached.
+// A managed install does, unless IT set `beforeLockeIsReady: "pass"`
+// (managed-schema.json): then it behaves like a store install until this
+// profile first reaches Locke — nothing held, the toolbar `!` and the popup
+// say Locke isn't connected — and fails closed from then on, like any other.
+// Any failure to read counts as "block".
+async function blocksBeforeLockeIsReady() {
+  if (!(await isManagedInstall())) return false;
+  try {
+    return (await getManagedSettings()).beforeLockeIsReady !== BEFORE_READY_PASS;
+  } catch { return true; }
+}
+
+// Locke has no desktop engine for macOS (Locke docs/KNOWN-LIMITATIONS.md), so
+// a Mac never reaches it. Holding AI traffic there would block every AI site
+// for good, whoever installed the extension. Only consulted when the browser
+// says no native host is registered at all, so a Mac that one day has a host
+// is screened like any other machine. Any failure reads as "not a Mac".
+async function isMac() {
+  try {
+    return (await ext.runtime.getPlatformInfo?.())?.os === 'mac';
+  } catch { return false; }
+}
+
 // The relay code for a browser that could not start the native host. Only when
 // the browser says no host is registered at all, this profile has never
-// reached Locke, and IT did not install it, does that mean "the desktop app is
-// not set up here yet". A host that exited or disconnected may have crashed
-// mid-screen, so it stays 'no-bridge' (fail-closed).
+// reached Locke, and IT did not ask to block until it does, does that mean
+// "the desktop app is not set up here yet". A Mac with no host is always that.
+// A host that exited or disconnected may have crashed mid-screen, so it stays
+// 'no-bridge' (fail-closed).
 async function noBridgeCode(hostMissing) {
   if (!hostMissing) return 'no-bridge';
+  if (await isMac()) return LOCKE_NOT_SET_UP;
   if (await everConnected()) return 'no-bridge';
-  if (await isManagedInstall()) return 'no-bridge';
+  if (await blocksBeforeLockeIsReady()) return 'no-bridge';
   return LOCKE_NOT_SET_UP;
 }
 
@@ -679,7 +715,7 @@ function runCheck(reason = 'alarm') {
 
 async function consentRequiredState() {
   const notSetUp = await storeNotSetUp(await notSetUpWithoutProbe());
-  const state = { ...initialState(), error: DATA_CONSENT_REQUIRED, screening: SCREENING.UNAVAILABLE, notSetUp };
+  const state = { ...initialState(), error: DATA_CONSENT_REQUIRED, screening: SCREENING.UNAVAILABLE, notSetUp, mac: notSetUp && await isMac() };
   await setState(state);
   await ext.action.setBadgeText({ text: '!' });
   await ext.action.setBadgeBackgroundColor({ color: '#f59e0b' });
@@ -759,6 +795,8 @@ async function performCheck(_reason) {
       // the popup says the app is missing and links to it, and the shim lets
       // non-AI traffic through (LOCKE_NOT_SET_UP).
       notSetUp: await recordNotSetUp(result.status === STATUS.NO_BRIDGE && (await noBridgeCode(result.hostMissing === true)) === LOCKE_NOT_SET_UP),
+      // The popup says "not available for Mac yet" instead of "install it".
+      mac: result.status === STATUS.NO_BRIDGE && result.hostMissing === true && await isMac(),
       // `result.screening` is the host's own live probe answer for THIS check
       // (shared/health-client.js::screeningFromStatus) — 'unavailable', or
       // null. There is deliberately no positive: the probe establishes
@@ -1137,12 +1175,16 @@ async function captureViaHost(requestB64, provider, coverage) {
 try {
   ext.storage.onChanged.addListener((_changes, area) => {
     refreshDebugFlag();
-    // IT policy arrived (or changed): a managed install never passes traffic
-    // through, so re-decide now rather than at the next health check. Only
-    // ever clears the flag — a policy change cannot make a profile un-managed
-    // into pass-through here; the health check re-derives that.
+    // IT policy arrived (or changed): a managed install that blocks until
+    // Locke is ready never passes traffic through, so re-decide now rather
+    // than at the next health check. Only ever clears the flag — a policy
+    // change cannot turn pass-through ON here; the health check re-derives
+    // that (including `beforeLockeIsReady: "pass"` and a Mac).
     if (area === 'managed') {
-      void isManagedInstall().then((managed) => { if (managed) return recordNotSetUp(false); }).catch(() => {});
+      void (async () => {
+        if (await isMac()) return;
+        if (await blocksBeforeLockeIsReady()) return recordNotSetUp(false);
+      })().catch(() => {});
     }
   });
 } catch { /* storage events unavailable — the startup read still applies */ }

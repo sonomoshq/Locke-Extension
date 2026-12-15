@@ -8,6 +8,21 @@ strict SemVer.
 
 ## [Unreleased]
 
+- **IT can choose what happens before Locke is ready.** A new managed
+  setting, `beforeLockeIsReady`, takes `"block"` (the default, unchanged:
+  AI traffic is held and blocked until the browser reaches the Locke
+  desktop app) or `"pass"` (nothing is held or screened until then; the
+  toolbar shows `!` and the popup says Locke isn't connected). Once the
+  browser has reached Locke, both fail closed the same way.
+- **Macs no longer block forever.** Locke has no desktop app for macOS, so
+  on a Mac with no native host the extension now holds nothing, even when
+  IT installed it, and the popup says Locke isn't available for Mac yet.
+  Before, an IT-installed extension on a Mac blocked every AI site for
+  good.
+- **Enterprise guide and policy templates refreshed.** Real store IDs,
+  Brave, the new setting, Firefox private windows, toolbar pinning, and the
+  order to deploy in (desktop app first).
+
 - **HONEST.md: Microsoft Copilot in the browser is listed as screened.** It
   said browser Copilot was "not verified" and that the Copilot Windows app
   wasn't screened, which contradicted the desktop app and the website. The

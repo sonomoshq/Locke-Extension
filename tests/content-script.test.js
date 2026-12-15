@@ -52,7 +52,7 @@ const plain = (v) => JSON.parse(JSON.stringify(v));
 
 // `relay(message)` stands in for the service worker: return a promise, return
 // something that is not thenable, or throw synchronously.
-function makeWorld({ dialect = 'chromium', relay, local = {}, session = {}, managed = null, userAgent = '',
+function makeWorld({ dialect = 'chromium', relay, local = {}, session = {}, managed = null, userAgent = '', platform = 'Win32',
                     consentRecord = { version: 1, granted: true, technical: false },
                     location = { origin: 'https://chat.openai.com', href: 'https://chat.openai.com/' },
                     documentOrigin = null } = {}) {
@@ -160,7 +160,7 @@ function makeWorld({ dialect = 'chromium', relay, local = {}, session = {}, mana
 
   const sandbox = {
     location,
-    navigator: { userAgent },
+    navigator: { userAgent, platform },
     console: { log: record('log'), warn: record('warn'), debug: record('debug'), error: record('error') },
     addEventListener: (type, fn) => { if (type === 'message') listeners.push(fn); },
     postMessage: (data, targetOrigin) => {
@@ -307,6 +307,27 @@ for (const dialect of ['chromium', 'firefox']) {
     const unmanaged = makeWorld({ dialect, local: { lockeNotSetUp: true }, managed: null });
     await settle();
     assert.equal(unmanaged.configs().at(-1).data.config.lockeNotSetUp, true, 'no policy: the worker flag stands');
+  });
+
+  test(`content-script (${dialect}): beforeLockeIsReady "pass" leaves the worker's not-set-up flag standing`, async () => {
+    const pass = makeWorld({ dialect, local: { lockeNotSetUp: true }, managed: { beforeLockeIsReady: 'pass' } });
+    await settle();
+    assert.equal(pass.configs().at(-1).data.config.lockeNotSetUp, true, 'IT chose pass: nothing held until Locke is reached');
+    const block = makeWorld({ dialect, local: { lockeNotSetUp: true }, managed: { beforeLockeIsReady: 'block' } });
+    await settle();
+    assert.equal(block.configs().at(-1).data.config.lockeNotSetUp, false, 'block is the fail-closed default');
+    const typo = makeWorld({ dialect, local: { lockeNotSetUp: true }, managed: { beforeLockeIsReady: 'Pass ' } });
+    await settle();
+    assert.equal(typo.configs().at(-1).data.config.lockeNotSetUp, false, 'anything but "pass" blocks');
+  });
+
+  test(`content-script (${dialect}): on a Mac a policy never turns the not-set-up flag off`, async () => {
+    const mac = makeWorld({ dialect, platform: 'MacIntel', local: { lockeNotSetUp: true }, managed: { enforceTimeoutMs: 20000 } });
+    await settle();
+    assert.equal(mac.configs().at(-1).data.config.lockeNotSetUp, true, 'no Locke for Mac: the worker flag stands');
+    const macClear = makeWorld({ dialect, platform: 'MacIntel', local: { lockeNotSetUp: false }, managed: { enforceTimeoutMs: 20000 } });
+    await settle();
+    assert.equal(macClear.configs().at(-1).data.config.lockeNotSetUp, false, 'and never raises it on its own');
   });
 
   test(`content-script (${dialect}): an admin policy beats the local value`, async () => {

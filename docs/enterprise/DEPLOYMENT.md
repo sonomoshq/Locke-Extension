@@ -16,6 +16,44 @@ every existing install. The macOS template here is still called
 and renaming it is deferred rather than impossible. Everything else says
 Locke.
 
+## Before you start: deploy in this order
+
+The extension does no screening itself. It hands requests to the Locke
+desktop app on the same machine, and an IT-installed copy **blocks AI
+traffic until that app is reachable** (unless you choose otherwise, see
+`beforeLockeIsReady` below). So:
+
+1. **Deploy the Locke desktop app first** (Windows or Linux), and make
+   sure each person opens it once and gets past the start screen. Until
+   then the browser cannot reach it.
+   - The Windows installer is **per user**: install it as the signed-in
+     user, not as SYSTEM. In Intune, set *Install behavior* to **User**.
+     Most RMM tools run scripts as SYSTEM by default, which installs Locke
+     into the system profile where nobody sees it.
+2. **Then force-install the extension** with the policy files below.
+3. **Edge and Firefox only:** each person allows data sharing once per
+   browser profile (a page opens for it). Until they do, those browsers
+   cannot send anything to Locke.
+
+**Do not push the extension to Macs.** Locke has no desktop app for macOS.
+Since the next release the extension on a Mac holds nothing and says Locke
+isn't available for Mac, but it also screens nothing, so there is no point
+deploying it there. Earlier versions (2.1.0 and before) on a Mac block every
+AI site for good when IT installed them.
+
+## The extension IDs
+
+Install by ID, never by searching the store: a password manager from
+another company is also listed as "Locke" on the Chrome Web Store and AMO.
+
+| Store | ID | Update URL for policy |
+|---|---|---|
+| Chrome Web Store (Chrome, Brave, Vivaldi) | `jkpchenllbgfknebokdncegdddknnbpp` | `https://clients2.google.com/service/update2/crx` |
+| Microsoft Edge Add-ons | `lfmmhkkghindbnphkkfbhiinnanmmgjo` | `https://edge.microsoft.com/extensionwebstorebase/v1/crx` |
+| Firefox Add-ons (AMO) | `desktop-connector@sonomos.ai` | `https://addons.mozilla.org/firefox/downloads/latest/locke-extension/latest.xpi` |
+
+The templates in `templates/` already carry these.
+
 ## What this extension does that IT cares about
 
 - **Hold-and-enforce, fail-closed.** When a page makes a bodied
@@ -64,12 +102,18 @@ Locke.
   desktop app listens on port 18795 to receive it. What is true is
   narrower and still worth having — nothing leaves the machine.
 
-- **MAIN-world content scripts are scoped** to a fixed list of AI web
-  surfaces generated from `shared/ai-surfaces.json` (see
-  `manifest.json`'s `content_scripts.matches`). The extension does not
-  patch `fetch`/`XHR` on arbitrary websites, and
-  `scripts/store-build.mjs::validate` rejects a wildcard host match — in
-  any of its spellings — at build time.
+- **Content scripts run on every http/https page** (`manifest.json`
+  `content_scripts.matches` is `http://*/*` and `https://*/*`; never
+  `file://`, never `<all_urls>`). The extension no longer decides in the
+  browser which sites are AI sites: it holds each bodied request and the
+  desktop app's classifier decides whether it is AI traffic, screening it
+  only if it is. Requests to known AI services' prompt paths (the catalog
+  in `shared/ai-surfaces.json`) are always screened. See
+  `docs/store/LISTING.md` and `HONEST.md` for what is and is not covered.
+
+  `[corrected 2026-12-15]` This bullet used to say the content scripts
+  were scoped to a fixed list of AI web surfaces. That stopped being true
+  when classification moved to the desktop app.
 
 - **No network port to attack.** The browser launches the host binary
   directly through the OS-registered native-messaging manifest, so there
@@ -82,10 +126,14 @@ Pick whichever your fleet management already supports.
 
 | Channel | Best for | Notes |
 |---|---|---|
-| Chrome Web Store | Most Chrome / Edge fleets | Simplest force-install. Requires a verified-publisher listing. |
-| Edge Add-ons | Edge-only fleets | Same `ExtensionInstallForcelist` mechanism. |
-| Mozilla AMO | Firefox ESR fleets | Use `ExtensionSettings` + `install_url`. |
-| Self-hosted CRX/XPI | Fleets that cannot use stores | Talk to Sonomos first — see the paragraph below. |
+| Chrome Web Store | Chrome, Brave and Vivaldi fleets | Simplest force-install. |
+| Edge Add-ons | Edge fleets | Same `ExtensionSettings` / `ExtensionInstallForcelist` mechanism, Edge's own ID and update URL. |
+| Mozilla AMO | Firefox and Firefox ESR fleets | Use `ExtensionSettings` + `install_url`. |
+| Self-hosted CRX/XPI | Fleets that cannot use stores | Not supported — see the paragraph below. |
+
+**Not supported:** Opera (no enterprise policy to force-install an
+extension) and Safari (no Locke extension for Safari, and no Locke desktop
+app for macOS).
 
 **Self-hosting is not a supported path today, and the obstacle is not
 technical.** A self-hosted Chrome CRX needs a `key` and an `update_url`
@@ -103,38 +151,56 @@ Use the templates in `templates/` as starting points. Each one carries a
 comment block explaining which settings it sets and which it deliberately
 leaves out; read that before pasting.
 
-### Chrome / Chromium / Brave / Arc
+### Chrome / Chromium
 
 Linux: drop `templates/chrome-managed-policy.json` into
 `/etc/opt/chrome/policies/managed/sonomos.json`.
 
-macOS: convert and place at
-`/Library/Managed Preferences/com.google.Chrome.plist` (or use the
-provided `com.google.Chrome.SonomosDesktop.plist` directly via your
-MDM).
+macOS: not today. Locke has no desktop app for macOS (see "Before you
+start"). `com.google.Chrome.SonomosDesktop.plist` is kept for when it
+does.
 
-Windows: import the ADMX/ADML pair (`templates/Sonomos.admx` +
-`templates/en-US/Sonomos.adml`) into your Group Policy Central Store,
-then configure under *Computer Configuration → Administrative Templates
+Windows: force-install with Google's own Chrome ADMX ("Configure the list
+of force-installed apps and extensions", or *Extension management
+settings* with the JSON from `templates/chrome-managed-policy.json`), or
+the same values from Intune's settings catalog. Then, for the Locke
+settings, import the ADMX/ADML pair (`templates/Sonomos.admx` +
+`templates/en-US/Sonomos.adml`) into your Group Policy Central Store and
+configure them under *Computer Configuration → Administrative Templates
 → Google → Locke extension (Sonomos)*.
 
 The ADMX covers only the **scalar** settings — `heartbeatSeconds`,
-`debugLogging`, `enforceTimeoutMs`. `allowedProviders` is a list, which
+`debugLogging`, `enforceTimeoutMs`, `beforeLockeIsReady`. `allowedProviders` is a list, which
 Chrome reads from a single registry value holding JSON and which this
 ADMX has no element type for: set it through the JSON template or the
 equivalent registry value instead.
+
+### Brave and Vivaldi
+
+Both read the same Chromium policies as Chrome and install from the
+Chrome Web Store ID. Use `templates/brave-managed-policy.json`; only the
+location differs:
+
+- Brave, Windows: `HKLM\Software\Policies\BraveSoftware\Brave`
+- Brave, Linux: `/etc/brave/policies/managed/`
+- Brave, macOS: the `com.brave.Browser` preference domain via your MDM
+- Vivaldi reads Chrome's own policy locations on Windows and macOS
+  `[unverified by Sonomos: check chrome://policy in Vivaldi after deploying]`.
 
 ### Microsoft Edge
 
 Same shape as Chrome but under `Software\Policies\Microsoft\Edge` on
 Windows, `com.microsoft.Edge.plist` on macOS, or
 `/etc/opt/edge/policies/managed/` on Linux. Use
-`templates/edge-managed-policy.json`.
+`templates/edge-managed-policy.json`. The Microsoft 365 admin center's
+Edge management service can push the same `ExtensionSettings`.
 
 ### Firefox
 
 Drop `templates/firefox-policies.json` at the path matching your OS
-(see the comment block in the file). Managed-storage values for the
+(see the comment block in the file). It sets `private_browsing: true`:
+without it, Firefox private windows are not screened unless each person
+allows the extension there themselves. Managed-storage values for the
 extension itself live in a *separate* file —
 `templates/firefox-managed-storage.json` — at a different path.
 This is a Firefox quirk, not a Sonomos design.
@@ -158,7 +224,7 @@ profile, where `chrome.storage.managed` throws — is treated as "no
 policy" rather than as an error; a policy lookup must never be able to
 brick the extension.
 
-**Four keys are enforced. Two are accepted and then ignored.** Both
+**Five keys are enforced. Two are accepted and then ignored.** Both
 groups are listed, because the second group is the dangerous one: an
 admin who sets an inert key and files the deployment as done has bought a
 control that does not exist.
@@ -169,6 +235,7 @@ control that does not exist.
 | `heartbeatSeconds` | integer, 10–600 | `30` | **Enforced** | How often the service worker probes the desktop app for health, and the base the failure backoff walks out from. Does not affect screening: an in-scope request is screened when it is sent, whatever this is. |
 | `debugLogging` | boolean | `false` | **Enforced** | Prints the capture path's *healthy* decisions (allow / redact / out-of-scope) to the browser console. Warnings for a **blocked or unscreened** send print regardless — that is the case a user needs explained, and it must not depend on a flag. Shape-only either way: host, path, byte counts, media types, decisions. Never bodies or header values. |
 | `enforceTimeoutMs` | integer, 1000–300000 | `200000` | **Enforced** | The fail-closed ceiling: how long the shim holds a request waiting for a verdict before **blocking** it. Must exceed worst-case screening time on the slowest machine in the fleet, or healthy sends start failing there. |
+| `beforeLockeIsReady` | `"block"` or `"pass"` | `"block"` | **Enforced** | What the extension does until this browser profile first reaches the Locke desktop app. See below; `"pass"` has a security cost. |
 | `telemetryEnabled` | boolean | `true` | **Accepted and inert** | Nothing reads it. `background/service-worker.js::handleTelemetry` writes its `console.debug` line unconditionally, so setting this to `false` suppresses nothing. Turning it *on* likewise buys nothing that is not already happening. |
 | `lockedSettings` | string[] | `[]` | **Accepted and inert** | Nothing reads it, and there is nothing for it to lock: the popup renders connection and screening **status** only — it has no editable settings, so no field can be made read-only. `managed-schema.json` describes listed names as rendering "read-only in the popup with a 'managed by your organisation' hint"; that describes a UI this extension does not have. |
 
@@ -187,6 +254,36 @@ are not accepted at all: `daemonUrl` (removed when the extension stopped
 talking to an HTTP daemon — there is no URL left for a policy to
 mis-point), `failMode` and `keystrokeGuardEnabled` (both removed in
 2.0.0). A policy that still sets them is silently ignored.
+
+### `beforeLockeIsReady`: block or pass until Locke is ready
+
+An IT-installed extension normally **blocks** AI traffic from the very first
+request, before the desktop app has been installed or opened. That is the
+safe default and it is what `"block"` (or leaving the key unset) gives you:
+nothing reaches an AI service unscreened, but AI sites stop working on
+every machine where Locke is not running yet.
+
+`"pass"` trades that for availability during rollout. Until this browser
+profile has reached the Locke desktop app **once**, the extension holds
+nothing and screens nothing, AI sites included. The toolbar shows an amber
+`!`, its tooltip says Locke is not connected, and the popup says nothing is
+being screened. No welcome tab opens on a managed install. The moment the
+profile reaches Locke, it fails closed exactly as with `"block"`: from then
+on a missing or stopped desktop app blocks AI traffic, it never goes back
+to passing it through.
+
+Say the cost out loud before you set it: **with `"pass"`, everything people
+send to AI services before Locke is running leaves the machine
+unexamined.** Choose it where keeping AI tools working during the rollout
+matters more than screening those first days, and someone has accepted that
+in writing.
+
+Any value other than the exact string `"pass"` means `"block"`. The key
+has no effect on macOS, where the extension never holds traffic (there is
+no Locke desktop app for macOS).
+
+Where it lives: `background/service-worker.js::blocksBeforeLockeIsReady`
+and `noBridgeCode`, and `content/content-script.js::readShimConfig`.
 
 ### `allowedProviders`, and what narrowing it costs
 
@@ -347,8 +444,8 @@ commit.
 
 ## Finding the extension ID
 
-Substitute `<EXTENSION_ID>` (and `<EDGE_EXTENSION_ID>`) in the
-templates with the real value:
+The templates already carry the real IDs (see "The extension IDs" at the
+top). For reference, here is where each comes from:
 
 - **Chrome Web Store install**: the ID is in the listing URL,
   `chrome.google.com/webstore/detail/<name>/<EXTENSION_ID>`, and on

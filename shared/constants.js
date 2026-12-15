@@ -40,7 +40,12 @@ export const DEFAULTS = Object.freeze({
   // long conversation can finish). Rationale in content/shim.js, where the
   // value is also inlined as the default the shim holds until a config push
   // arrives.
-  enforceTimeoutMs: 200_000
+  enforceTimeoutMs: 200_000,
+  // Managed installs only: block AI traffic until this profile first reaches
+  // Locke (the default), or `pass` it through until then. Read straight from
+  // storage.managed by the worker and the content script, never from a local
+  // value, so a user cannot switch a fleet's posture.
+  beforeLockeIsReady: 'block'
 });
 
 // Property names that storage.managed is allowed to override. Anything
@@ -58,8 +63,14 @@ export const MANAGED_KEYS = Object.freeze([
   'heartbeatSeconds',
   'lockedSettings',
   'debugLogging',
-  'enforceTimeoutMs'
+  'enforceTimeoutMs',
+  'beforeLockeIsReady'
 ]);
+
+// `beforeLockeIsReady` (managed-schema.json): what a managed install does
+// until this browser profile first reaches the Locke desktop app. Unset or
+// anything else means "block", the fail-closed default.
+export const BEFORE_READY_PASS = 'pass';
 
 // The subset of settings the page-world shim needs. content-script.js reads
 // exactly these and posts them across as PAGE_MSG.CONFIG — nothing else about

@@ -299,6 +299,15 @@
   // Firefox the Chrome-compat namespace is callback-only, so awaiting
   // `chrome.storage.local.get(…)` there yields undefined and every profile
   // would silently fall back to SHIM_DEFAULTS — including an admin policy.
+  // The same answer the worker gets from runtime.getPlatformInfo, which a
+  // content script cannot call. This isolated world's navigator is not the
+  // page's to redefine.
+  function onMac() {
+    const nav = globalThis.navigator;
+    const platform = nav?.userAgentData?.platform || nav?.platform || '';
+    return /^mac/i.test(platform);
+  }
+
   async function readShimConfig() {
     const config = {
       ...SHIM_DEFAULTS,
@@ -337,13 +346,16 @@
       Object.assign(config, pick(await api.storage.managed.get(SHIM_SETTING_KEYS)));
     } catch { /* no policy */ }
     try {
-      // Any IT policy at all makes this a managed install, and a managed
-      // install never passes traffic through — decided here, from the policy
-      // itself, so a policy pushed after the worker raised `lockeNotSetUp`
-      // takes effect on the very next push instead of at the next health
-      // check. (The worker clears its flag on the same change.)
+      // An IT policy makes this a managed install, and a managed install
+      // never passes traffic through unless IT chose `beforeLockeIsReady:
+      // "pass"` — decided here, from the policy itself, so a policy pushed
+      // after the worker raised `lockeNotSetUp` takes effect on the very next
+      // push instead of at the next health check. (The worker clears its flag
+      // on the same change.) Not on a Mac: Locke has no desktop app there, so
+      // the worker's flag stands (background/service-worker.js isMac).
       const policy = await api.storage.managed.get(null);
-      if (policy && typeof policy === 'object' && Object.keys(policy).length > 0) config.lockeNotSetUp = false;
+      if (policy && typeof policy === 'object' && Object.keys(policy).length > 0 &&
+          policy.beforeLockeIsReady !== 'pass' && !onMac()) config.lockeNotSetUp = false;
     } catch { /* no policy */ }
     return config;
   }

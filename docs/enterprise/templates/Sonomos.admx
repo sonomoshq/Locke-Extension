@@ -11,13 +11,14 @@
         \\<domain>\SYSVOL\<domain>\Policies\PolicyDefinitions\)
     2. Copy en-US/Sonomos.adml to %SystemRoot%\PolicyDefinitions\en-US\
 
-  Replace <EXTENSION_ID> in this file with the actual 32-char Chrome
-  extension ID before deploying.
+  The key paths carry jkpchenllbgfknebokdncegdddknnbpp, the Chrome Web Store ID of the
+  Locke Extension. These policies write Chrome's registry hive only; for
+  Edge use edge-managed-policy.json, for Brave brave-managed-policy.json.
 
   WHAT THIS FILE COVERS, AND WHAT IT DOES NOT [2026-09-01]
 
-  It covers the three SCALAR managed settings the extension enforces:
-  heartbeatSeconds, debugLogging and enforceTimeoutMs. Their authoritative
+  It covers the four SCALAR managed settings the extension enforces:
+  heartbeatSeconds, debugLogging, enforceTimeoutMs and beforeLockeIsReady. Their authoritative
   descriptions, types and bounds are in managed-schema.json at the repo
   root; the strings in the .adml restate them for the GPO editor and are
   not the source of truth.
@@ -61,7 +62,7 @@
             displayName="$(string.Heartbeat)"
             explainText="$(string.Heartbeat_Explain)"
             presentation="$(presentation.Heartbeat)"
-            key="Software\Policies\Google\Chrome\3rdparty\extensions\&lt;EXTENSION_ID&gt;\policy">
+            key="Software\Policies\Google\Chrome\3rdparty\extensions\jkpchenllbgfknebokdncegdddknnbpp\policy">
       <parentCategory ref="SonomosDesktop"/>
       <supportedOn ref="windows:SUPPORTED_WindowsVista"/>
       <elements>
@@ -74,7 +75,7 @@
             class="Both"
             displayName="$(string.DebugLogging)"
             explainText="$(string.DebugLogging_Explain)"
-            key="Software\Policies\Google\Chrome\3rdparty\extensions\&lt;EXTENSION_ID&gt;\policy"
+            key="Software\Policies\Google\Chrome\3rdparty\extensions\jkpchenllbgfknebokdncegdddknnbpp\policy"
             valueName="debugLogging">
       <parentCategory ref="SonomosDesktop"/>
       <supportedOn ref="windows:SUPPORTED_WindowsVista"/>
@@ -87,12 +88,28 @@
             displayName="$(string.EnforceTimeout)"
             explainText="$(string.EnforceTimeout_Explain)"
             presentation="$(presentation.EnforceTimeout)"
-            key="Software\Policies\Google\Chrome\3rdparty\extensions\&lt;EXTENSION_ID&gt;\policy">
+            key="Software\Policies\Google\Chrome\3rdparty\extensions\jkpchenllbgfknebokdncegdddknnbpp\policy">
       <parentCategory ref="SonomosDesktop"/>
       <supportedOn ref="windows:SUPPORTED_WindowsVista"/>
       <elements>
         <decimal id="EnforceTimeout_Decimal" valueName="enforceTimeoutMs"
                  minValue="1000" maxValue="300000" required="true"/>
+      </elements>
+    </policy>
+
+    <policy name="BeforeLockeIsReady"
+            class="Both"
+            displayName="$(string.BeforeReady)"
+            explainText="$(string.BeforeReady_Explain)"
+            presentation="$(presentation.BeforeReady)"
+            key="Software\Policies\Google\Chrome\3rdparty\extensions\jkpchenllbgfknebokdncegdddknnbpp\policy">
+      <parentCategory ref="SonomosDesktop"/>
+      <supportedOn ref="windows:SUPPORTED_WindowsVista"/>
+      <elements>
+        <enum id="BeforeReady_Enum" valueName="beforeLockeIsReady" required="true">
+          <item displayName="$(string.BeforeReady_Block)"><value><string>block</string></value></item>
+          <item displayName="$(string.BeforeReady_Pass)"><value><string>pass</string></value></item>
+        </enum>
       </elements>
     </policy>
   </policies>

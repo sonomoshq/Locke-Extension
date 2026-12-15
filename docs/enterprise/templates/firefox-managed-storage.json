@@ -49,6 +49,7 @@
     "allowedProviders": [],
     "heartbeatSeconds": 30,
     "debugLogging": false,
-    "enforceTimeoutMs": 200000
+    "enforceTimeoutMs": 200000,
+    "beforeLockeIsReady": "block"
   }
 }
