@@ -862,15 +862,32 @@ function sendPresenceBeacon() {
   }
   postPresenceBeacon();
 }
-function postPresenceBeacon() {
+// For a short while after a fresh install the beacon also says
+// `justInstalled: true`, so the desktop app can come back in front of the
+// browser: the person installed the extension and carries on in Locke instead
+// of being left on the store page. A yes, never a time or an identifier, and
+// absent from every other beacon.
+const INSTALLED_AT_KEY = 'freshInstallAt';
+const JUST_INSTALLED_MS = 20 * 60 * 1000;
+async function justInstalled() {
+  try {
+    const at = (await ext.storage.local.get(INSTALLED_AT_KEY))?.[INSTALLED_AT_KEY];
+    return Number.isFinite(at) && Date.now() - at < JUST_INSTALLED_MS;
+  } catch {
+    return false;
+  }
+}
+async function postPresenceBeacon() {
+  const body = {
+    browser: detectBrowser(navigator.userAgent, navigator),
+    version: ext.runtime.getManifest().version
+  };
+  if (await justInstalled()) body.justInstalled = true;
   try {
     fetch(PRESENCE_URL, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({
-        browser: detectBrowser(navigator.userAgent, navigator),
-        version: ext.runtime.getManifest().version
-      })
+      body: JSON.stringify(body)
     }).catch(() => {});
   } catch {
     /* fetch unavailable or throwing synchronously — presence is best-effort */
@@ -1192,6 +1209,15 @@ async function settlePairingOnInstall(reason) {
 
 ext.runtime.onInstalled.addListener(async (details) => {
   await settlePairingOnInstall(details?.reason);
+  if (details?.reason === 'install') {
+    // Set once: Chromium repeats `install` on every launch for an unpacked
+    // --load-extension build, and uninstalling clears storage anyway.
+    try {
+      if (!Number.isFinite((await ext.storage.local.get(INSTALLED_AT_KEY))?.[INSTALLED_AT_KEY])) {
+        await ext.storage.local.set({ [INSTALLED_AT_KEY]: Date.now() });
+      }
+    } catch { /* the app just won't come forward */ }
+  }
   if (details?.reason === 'install' && !requiresDataConsent()) {
     try {
       const done = (await ext.storage.local.get(WELCOME_DONE_KEY))?.[WELCOME_DONE_KEY] === true;

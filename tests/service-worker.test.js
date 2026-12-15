@@ -608,7 +608,9 @@ test('service-worker: the loopback beacon carries { browser, version } and nothi
 
     // The heartbeat is the one thing that may. onStartup is one of its three
     // callers (install, startup, alarm) and the least entangled to drive.
+    delete store.local.freshInstallAt; // an earlier install test's; see the just-installed test below
     await registered.startup();
+    await new Promise((resolve) => setImmediate(resolve));
     assert.equal(calls.length, 1, 'exactly one call, and it is the presence beacon');
 
     const [{ url, init }] = calls;
@@ -1728,3 +1730,29 @@ for (const code of ['host-panic', 'bridge-protocol-mismatch']) {
     assert.equal(store.session.screeningState.blockedSends ?? 0, 0);
   });
 }
+
+// Just after a fresh install, and only then, the beacon also says so, so the
+// desktop app can come back in front of the browser. A plain yes: never a time,
+// never an identifier.
+test('service-worker: a fresh install says justInstalled for a while, and only then', async () => {
+  delete store.local.freshInstallAt;
+  const realNow = Date.now;
+  try {
+    const keysOf = (calls) => calls.filter((c) => c.url === PRESENCE_URL).map((c) => JSON.parse(c.init.body));
+    let sent = keysOf(await beaconsDuring(async () => { await registered.installed({ reason: 'install' }).catch(() => {}); for (let i = 0; i < 6; i++) await flush(); }));
+    assert.ok(sent.length >= 1);
+    assert.deepEqual(Object.keys(sent[0]).sort(), ['browser', 'justInstalled', 'version']);
+    assert.equal(sent[0].justInstalled, true);
+    // A repeated `install` (unpacked reloads) does not restart the window.
+    const first = store.local.freshInstallAt;
+    await registered.installed({ reason: 'install' }).catch(() => {});
+    assert.equal(store.local.freshInstallAt, first);
+    // Twenty minutes on, the beacon is back to its two fields.
+    Date.now = () => first + 20 * 60 * 1000;
+    sent = keysOf(await beaconsDuring(async () => { await registered.startup(); await flush(); await flush(); }));
+    assert.deepEqual(Object.keys(sent[0]).sort(), ['browser', 'version']);
+  } finally {
+    Date.now = realNow;
+    delete store.local.freshInstallAt;
+  }
+});

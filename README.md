@@ -301,7 +301,8 @@ See [SECURITY.md](SECURITY.md). TL;DR:
   daemon for request content and no screening URL for a policy to redirect.
   The single `host_permissions` entry
   is loopback (`http://127.0.0.1/*`) and supports the
-  `{ browser, version }` presence beacon and Chromium registration requests
+  `{ browser, version }` presence beacon (plus `justInstalled: true` for 20
+  minutes after a fresh install) and Chromium registration requests
   containing `{ id, browser, version }` — see
   [docs/security/PERMISSIONS.md](docs/security/PERMISSIONS.md).
 - **Content scripts are scoped** to the AI web-surface host list (not `<all_urls>`);

@@ -109,10 +109,13 @@ listener on port
 health check's, which backs off to 5 minutes when the desktop app is
 down — the service worker POSTs `/heartbeat` with `{ "browser":
 "<id>", "version": "<manifest version>" }` so the app can show
-install/connected state per browser. The two were one tick until the
+install/connected state per browser. For 20 minutes after a fresh install
+it also carries `"justInstalled": true` (a plain yes, never a time or an
+identifier; absent from every other beacon), so the app can come back in
+front of the browser once the extension is installed. The two were one tick until the
 backoff was found silencing "I am installed" for up to five minutes
 against a listener that calls a heartbeat stale at 45 seconds. The heartbeat
-JSON contains exactly those two fields, not page content; the browser also
+JSON contains exactly those fields, not page content; the browser also
 sends its extension Origin header. The call is fire-and-forget: the app not
 running is the normal case and every failure is swallowed
 (`sendPresenceBeacon` in `background/service-worker.js`).
