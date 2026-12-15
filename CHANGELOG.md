@@ -8,6 +8,13 @@ strict SemVer.
 
 ## [Unreleased]
 
+- **After a fresh install, Locke comes back in front of the browser.** For
+  20 minutes after install the presence beacon to the desktop app also says
+  `justInstalled: true`, and Locke (Desktop-Frontend) brings its window back,
+  so the person isn't left on the store page. It works however the extension
+  was installed, not only from a store page Locke opened. The first-install
+  page no longer says signing in is required.
+
 - **The first-install page shows how Locke works.** A three-step picture
   (You type, Locke masks it on this computer, The AI receives a token)
   and a line saying the AI's reply uses the same tokens and that Locke

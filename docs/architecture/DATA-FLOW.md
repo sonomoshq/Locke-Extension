@@ -114,7 +114,7 @@ extension — the extension only applies the result. The failure posture is
 The screening copy travels through `runtime.connectNative` to
 `ai.sonomos.desktop` on the same device. There is no configured remote
 extension analytics or screening endpoint. Separately, the service worker
-uses loopback HTTP at `127.0.0.1:18795` for `/heartbeat` (`browser`, `version`)
+uses loopback HTTP at `127.0.0.1:18795` for `/heartbeat` (`browser`, `version`, and `justInstalled: true` for 20 minutes after a fresh install)
 and Chromium `/register-extension` (`id`, `browser`, `version`). The browser
 adds the extension Origin header. Neither JSON body contains page content.
 
