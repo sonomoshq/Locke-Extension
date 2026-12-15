@@ -378,6 +378,15 @@ export function noteFor(state) {
 
 // Everything the popup renders, from one state object.
 export function copyFor(state) {
+  // A Mac: there is no Locke desktop app to install yet, so nothing is held
+  // and nothing is screened (content/shim.js `lockeNotSetUp`). Say so instead
+  // of pointing at a download that does not exist for this computer.
+  if (state?.notSetUp === true && state?.mac === true) return {
+    view: 'setup', badge: 'Not connected', screening: SCREENING.UNAVAILABLE,
+    screeningLabel: 'Off',
+    detail: 'Locke isn’t available for Mac yet, so nothing in this browser is being screened. Every website — AI sites included — works normally, without Locke’s protection.',
+    note: null
+  };
   // Firefox/Edge before data sharing is allowed, on a browser that has never
   // reached the desktop app: nothing is screening and nothing is held
   // (content/shim.js `lockeNotSetUp`), so lead with the missing app.

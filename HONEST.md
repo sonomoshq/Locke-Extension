@@ -151,7 +151,14 @@ verdict means no send. The residuals we accept and document:
     for good and everything above applies — a missing host is then an
     outage and blocks. Installs that predate this rule (updated from an
     earlier version), and admin- or policy-managed installs, are never in
-    this state and keep the full fail-closed posture from the first request.
+    this state and keep the full fail-closed posture from the first request
+    — unless IT set the managed key `beforeLockeIsReady` to `"pass"`, which
+    puts a managed install in this state too until the profile first reaches
+    Locke (no welcome tab opens on a managed install). **On macOS** there is
+    no Locke desktop app, so a Mac with no native host registered is always
+    in this state, managed or not and paired record or not: the popup says
+    Locke isn't available for Mac yet. Before this, a managed Mac blocked
+    every AI site for good.
   - *Latency on every bodied request.* Each one now makes a native-messaging
     round trip and a classification before it leaves, on every site.
   - *What cannot be held cannot be classified, so off a capture path it is

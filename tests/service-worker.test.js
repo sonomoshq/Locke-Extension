@@ -283,6 +283,37 @@ test('service-worker: a missing host on a profile that never reached Locke reads
       assert.equal((await deliver(captureMsg, TRUSTED)).code, 'no-bridge', 'unknown install type counts as managed');
     } finally { delete chrome.management; }
 
+    // IT chose to let traffic through until Locke is reached.
+    chrome.storage.managed.get = async () => ({ beforeLockeIsReady: 'pass' });
+    try {
+      assert.equal((await deliver(captureMsg, TRUSTED)).code, 'locke-not-set-up', 'policy says pass');
+      chrome.storage.managed.get = async () => ({ beforeLockeIsReady: 'block' });
+      assert.equal((await deliver(captureMsg, TRUSTED)).code, 'no-bridge', 'policy says block');
+      chrome.storage.managed.get = async () => ({ beforeLockeIsReady: 'pass' });
+      store.local.everConnectedToLocke = true;
+      assert.equal((await deliver(captureMsg, TRUSTED)).code, 'no-bridge', 'pass ends once Locke was reached');
+      delete store.local.everConnectedToLocke;
+    } finally { chrome.storage.managed.get = managedGet; }
+
+    // A Mac has no Locke to wait for: never held, whoever installed it.
+    chrome.runtime.getPlatformInfo = async () => ({ os: 'mac' });
+    chrome.management = { getSelf: async () => ({ installType: 'admin' }) };
+    try {
+      assert.equal((await deliver(captureMsg, TRUSTED)).code, 'locke-not-set-up', 'admin install on a Mac');
+      store.local.everConnectedToLocke = true;
+      assert.equal((await deliver(captureMsg, TRUSTED)).code, 'locke-not-set-up', 'old paired record on a Mac');
+      delete store.local.everConnectedToLocke;
+      // A Mac host that exists but crashed is still an outage.
+      nativeHandler = () => { throw new Error('Native host has exited.'); };
+      assert.equal((await deliver(captureMsg, TRUSTED)).code, 'no-bridge', 'Mac with a host');
+      nativeHandler = missing;
+    } finally { delete chrome.runtime.getPlatformInfo; delete chrome.management; }
+    chrome.runtime.getPlatformInfo = async () => { throw new Error('unavailable'); };
+    chrome.management = { getSelf: async () => ({ installType: 'admin' }) };
+    try {
+      assert.equal((await deliver(captureMsg, TRUSTED)).code, 'no-bridge', 'unknown platform keeps blocking');
+    } finally { delete chrome.runtime.getPlatformInfo; delete chrome.management; }
+
     // A live host that failed is never "not set up", paired or not.
     nativeHandler = () => { throw new Error('Error when communicating with the native messaging host.'); };
     assert.equal((await deliver(captureMsg, TRUSTED)).code, 'bridge-error');
@@ -387,6 +418,17 @@ test('service-worker: a fresh install with no app opens the "not connected" tab 
       await settle();
     } finally { chrome.storage.managed.get = managedGet; }
     assert.equal(opened.length, 1, 'no tab on a managed install');
+
+    // IT chose pass-until-ready: pages pass through, but still no tab.
+    for (const k of keys) delete store.local[k];
+    chrome.storage.managed.get = async () => ({ beforeLockeIsReady: 'pass' });
+    try {
+      await registered.installed({ reason: 'install' }).catch(() => {});
+      await settle();
+      await deliver(captureMsg, TRUSTED);
+      await settle(); await settle();
+    } finally { chrome.storage.managed.get = managedGet; }
+    assert.equal(opened.length, 1, 'no tab on a managed pass-until-ready install');
   } finally {
     chrome.tabs = savedTabs;
     if (savedGetURL === undefined) delete chrome.runtime.getURL;

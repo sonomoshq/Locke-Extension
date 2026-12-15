@@ -50,3 +50,18 @@ test('popup and consent page link to the fixed downloads page', () => {
   assert.match(popup, /id="getAppLink"[^>]*href="https:\/\/sonomos\.ai\/downloads\/"[^>]*hidden/);
   assert.match(consent, /href="https:\/\/sonomos\.ai\/downloads\/"/);
 });
+
+test('popup: a Mac says Locke is not available there, with no download link', () => {
+  for (const state of [
+    { status: 'no-bridge', notSetUp: true, mac: true, screening: 'unavailable' },
+    { error: 'data-consent-required', notSetUp: true, mac: true, screening: 'unavailable' }
+  ]) {
+    const copy = copyFor(state);
+    assert.equal(copy.badge, 'Not connected');
+    assert.equal(copy.screeningLabel, 'Off');
+    assert.notEqual(copy.getApp, true, 'there is nothing to download for a Mac');
+    assert.match(copy.detail, /isn’t available for Mac yet/);
+    assert.match(copy.detail, /AI sites included/);
+    assert.doesNotMatch(copy.detail, /held back/);
+  }
+});

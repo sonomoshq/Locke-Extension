@@ -27,10 +27,18 @@
     "   Windows: HKLM\\Software\\Mozilla\\ManagedStorage\\desktop-connector@sonomos.ai",
     "See firefox-managed-storage.json in this directory for that file.",
     "",
-    "The install_url below points at the AMO slug this add-on has been",
-    "listed under in docs/store/LISTING.md (`locke-extension`). No release",
-    "has been published to AMO yet, so that URL does not resolve today;",
-    "confirm it against the live listing before you deploy this."
+    "The install_url below points at the live AMO listing",
+    "(addons.mozilla.org/firefox/addon/locke-extension). Install by id:",
+    "another company's password manager is also called 'Locke' on AMO.",
+    "",
+    "private_browsing: true screens private windows too; without it they",
+    "are unscreened unless each person allows the add-on there.",
+    "updates_disabled: false keeps updates on and stops people turning",
+    "them off (Firefox 152+).",
+    "",
+    "DEPLOY THE LOCKE DESKTOP APP FIRST, and do not deploy to Macs. Each",
+    "person also allows data sharing once per profile before anything",
+    "reaches the app."
   ],
 
   "policies": {
@@ -38,7 +46,9 @@
       "desktop-connector@sonomos.ai": {
         "installation_mode": "force_installed",
         "install_url": "https://addons.mozilla.org/firefox/downloads/latest/locke-extension/latest.xpi",
-        "default_area": "navbar"
+        "default_area": "navbar",
+        "private_browsing": true,
+        "updates_disabled": false
       }
     },
 

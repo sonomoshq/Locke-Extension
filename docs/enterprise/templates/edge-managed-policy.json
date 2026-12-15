@@ -8,28 +8,33 @@
     "Linux:   /etc/opt/edge/policies/managed/sonomos.json",
     "macOS:   /Library/Managed Preferences/com.microsoft.Edge.plist",
     "Windows: HKLM\\Software\\Policies\\Microsoft\\Edge\\3rdparty\\extensions\\",
-    "         <EDGE_EXTENSION_ID>\\policy",
+    "         lfmmhkkghindbnphkkfbhiinnanmmgjo\\policy",
     "",
-    "Edge extension IDs are different from Chrome IDs even for the same",
-    "extension package. If sourcing from the Edge Add-ons store, the ID is",
-    "on the listing page. See docs/enterprise/DEPLOYMENT.md."
+    "lfmmhkkghindbnphkkfbhiinnanmmgjo is the Edge Add-ons ID of the Locke Extension (it",
+    "differs from the Chrome Web Store ID). See docs/enterprise/DEPLOYMENT.md.",
+    "",
+    "DEPLOY THE LOCKE DESKTOP APP FIRST. With beforeLockeIsReady at its",
+    "default (block), this extension blocks AI traffic until the browser",
+    "reaches the app. On Edge each person also allows data sharing once per",
+    "profile before anything reaches the app. Do not deploy to Macs."
   ],
 
   "ExtensionInstallForcelist": [
-    "<EDGE_EXTENSION_ID>;https://edge.microsoft.com/extensionwebstorebase/v1/crx"
+    "lfmmhkkghindbnphkkfbhiinnanmmgjo;https://edge.microsoft.com/extensionwebstorebase/v1/crx"
   ],
 
   "ExtensionSettings": {
-    "<EDGE_EXTENSION_ID>": {
+    "lfmmhkkghindbnphkkfbhiinnanmmgjo": {
       "installation_mode": "force_installed",
       "update_url": "https://edge.microsoft.com/extensionwebstorebase/v1/crx",
+      "toolbar_state": "force_shown",
       "runtime_allowed_hosts": ["*://127.0.0.1/*"]
     }
   },
 
   "3rdparty": {
     "extensions": {
-      "<EDGE_EXTENSION_ID>": {
+      "lfmmhkkghindbnphkkfbhiinnanmmgjo": {
         "_comment_about_settings": [
           "Identical to the Chrome template's settings block - same keys,",
           "same meanings, same code reading them. chrome-managed-policy.json",
@@ -60,7 +65,15 @@
 
         "debugLogging": false,
 
-        "enforceTimeoutMs": 200000
+        "enforceTimeoutMs": 200000,
+
+        "_comment_about_beforeLockeIsReady": [
+          "\"block\" (default) or \"pass\" until this profile first reaches",
+          "the Locke desktop app. See chrome-managed-policy.json and",
+          "DEPLOYMENT.md for what \"pass\" costs."
+        ],
+
+        "beforeLockeIsReady": "block"
       }
     }
   }

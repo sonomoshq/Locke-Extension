@@ -40,6 +40,17 @@ Shape-only either way: host, path, byte counts, media types and decisions. Reque
       <string id="EnforceTimeout_Explain">How long the page-side shim HOLDS an outbound AI request while it waits for the Locke desktop app's verdict. Allowed range 1000-300000 ms; default 200000.
 
 This is a fail-closed ceiling, not a hint. When it expires the request is BLOCKED, not sent: the extension never lets a body out unexamined because screening was slow. Set it above worst-case screening time on the slowest machine in the fleet, or healthy sends will start failing on those machines and users will see the page's own network-error handling.</string>
+
+      <string id="BeforeReady">Before Locke is ready: block or pass AI traffic</string>
+      <string id="BeforeReady_Explain">What the extension does until this browser profile first reaches the Locke desktop app. Default: Block.
+
+Block: AI traffic is held and blocked from the first request, so AI sites stop working on a machine until Locke is installed, opened and running there. Nothing reaches an AI service unscreened.
+
+Pass: until the profile first reaches Locke, nothing is held and nothing is screened, AI sites included. The toolbar shows an amber ! and the popup says Locke is not connected. Everything sent to AI services in that time leaves the machine unexamined. Once the profile has reached Locke, it blocks exactly as with Block.
+
+No effect on macOS, where Locke has no desktop app and the extension never holds traffic.</string>
+      <string id="BeforeReady_Block">Block (default)</string>
+      <string id="BeforeReady_Pass">Pass until Locke is reached (unscreened)</string>
     </stringTable>
 
     <presentationTable>
@@ -49,6 +60,10 @@ This is a fail-closed ceiling, not a hint. When it expires the request is BLOCKE
 
       <presentation id="EnforceTimeout">
         <decimalTextBox refId="EnforceTimeout_Decimal" defaultValue="200000" spinStep="1000">Milliseconds to hold a request before blocking it (1000-300000):</decimalTextBox>
+      </presentation>
+
+      <presentation id="BeforeReady">
+        <dropdownList refId="BeforeReady_Enum" noSort="true" defaultItem="0">Before Locke is ready:</dropdownList>
       </presentation>
     </presentationTable>
   </resources>
