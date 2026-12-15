@@ -15,12 +15,14 @@ strict SemVer.
   was installed, not only from a store page Locke opened. The first-install
   page no longer says signing in is required.
 
-- **The first-install page shows how Locke works.** A three-step picture
-  (You type, Locke masks it on this computer, The AI receives a token)
-  and a line saying the AI's reply uses the same tokens and that Locke
-  blocks what it can't check. The page says "checking" instead of
-  "screening", and the popup's "Screening" row is now "Protection".
-  Copy and CSS only; no behaviour change.
+- **Less to read: no sign-in, works with the Locke app, then forget it.**
+  The popup's subtitle says "No sign-in. Works with the Locke app." Once
+  connected it says you can forget about the extension. The first-install
+  page is cut to two steps (install the app and open it; the extension
+  connects on its own) and one line saying nothing is checked until then.
+  The not-connected lines no longer say to sign in. The popup's
+  "Screening" row is now "Protection". Copy and CSS only; no behaviour
+  change.
 
 - **HONEST.md: Microsoft Copilot in the browser is listed as screened.** It
   said browser Copilot was "not verified" and that the Copilot Windows app
