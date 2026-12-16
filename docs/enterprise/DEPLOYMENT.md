@@ -141,6 +141,28 @@ extension itself live in a *separate* file —
 `templates/firefox-managed-storage.json` — at a different path.
 This is a Firefox quirk, not a Sonomos design.
 
+### Private windows, guest windows and the native host (Windows)
+
+The Locke Windows installer writes these itself for a per-machine install with
+`BROWSER_EXTENSION=1`. If you manage the browsers with your own policy, set the
+same values. Names, types and minimum versions are from each vendor's own policy
+reference (checked 2026-12-16):
+
+| Browser | Policy | Value |
+|---|---|---|
+| Chrome 38+ | `BrowserGuestModeEnabled` (REG_DWORD under `HKLM\Software\Policies\Google\Chrome`) | `0`: guest windows never run extensions |
+| Edge 77+ | `BrowserGuestModeEnabled` (REG_DWORD under `HKLM\Software\Policies\Microsoft\Edge`) | `0` |
+| Edge 139+ | `MandatoryExtensionsForInPrivateNavigation` (list of REG_SZ under `HKLM\Software\Policies\Microsoft\Edge\MandatoryExtensionsForInPrivateNavigation`, value names `1`, `2`, ...) | the extension id. InPrivate is blocked until the member has allowed the extension there |
+| Firefox 136+ / ESR 128.8+ | `ExtensionSettings` -> `desktop-connector@sonomos.ai` -> `private_browsing` | `true`: the force-installed extension runs in private windows |
+| Chrome | none on Windows | Chrome's `MandatoryExtensionsForIncognitoNavigation` is ChromeOS-only (since 114), so Chrome on Windows has no policy that makes incognito run the extension |
+
+The native-messaging host `ai.sonomos.desktop` is registered for the whole machine
+(`HKLM\Software\Google\Chrome\NativeMessagingHosts`, `...\Microsoft\Edge\...`,
+`...\Mozilla\NativeMessagingHosts`) with its manifest inside the install folder. Chrome
+and Edge ignore per-user hosts when `NativeMessagingUserLevelHosts` is `0` (the
+Locke team-lock service sets that while a PC is locked). Firefox has no such policy and
+reads a user's own `HKCU` entry first, so Firefox cannot be locked to the machine host.
+
 ## Available managed settings
 
 `managed-schema.json` at the repository root is authoritative for every
