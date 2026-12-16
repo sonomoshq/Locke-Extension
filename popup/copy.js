@@ -193,7 +193,7 @@ function detailFor(view, screening, recentFailure) {
     // no claim about the desktop app, and no claim about protection either
     // way — screening does not run through this popup, so its silence is not
     // evidence about anything.
-    return 'Checking with the Locke desktop app. Nothing has answered yet, so this popup can’t tell you whether screening is running — that answer is a moment away. Screening itself doesn’t depend on this window: an in-scope request is held for a verdict and blocked if none comes back.';
+    return 'Checking for the Locke desktop app. Nothing has answered yet.';
   }
   if (view === 'error') {
     return `Locke hit a problem, so ${SCREENED_REQUESTS} are being held back. Open the Locke desktop app for details.`;
@@ -249,7 +249,7 @@ function detailFor(view, screening, recentFailure) {
     // "Recent" is the 10-minute SCREENING_EVIDENCE_TTL_MS, so the claim stays
     // true for as long as it is shown. A policy `block` counts as a screen
     // here, correctly: the screener looked and refused.
-    return 'Locke screened a recent request, so screening is confirmed active. Open the Locke desktop app to watch it work.';
+    return 'Locke screened a recent request, so screening is confirmed active. You can forget about this extension now: the Locke desktop app does the work.';
   }
   if (recentFailure?.code === 'sent-paused') {
     return `Protection is paused in Locke, so a recent request to one of ${COVERED_SITES} was sent without being screened. Resume protection in the Locke desktop app.`;
@@ -296,7 +296,7 @@ function detailFor(view, screening, recentFailure) {
   // itself. Standing advice that is always true beats a conditional keyed on
   // a signal we do not have — and it is cheap here, in the one branch where
   // the alternative is an instruction that will not work.
-  return `Connected to the Locke desktop app. Screening is confirmed the first time you send something it screens, on one of ${COVERED_SITES}. If a page is already blocking requests, it was open before Locke was last reloaded or updated — reload that page to restore screening on it.`;
+  return `Connected to the Locke desktop app. You can forget about this extension now. Screening is confirmed the first time you send something it screens, on one of ${COVERED_SITES}. If a page blocks requests, it was open before Locke was last reloaded or updated, so reload that page.`;
 }
 
 const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
@@ -384,7 +384,7 @@ export function copyFor(state) {
   if (state?.error === 'data-consent-required' && state?.notSetUp === true) return {
     view: 'setup', badge: 'Not connected', screening: SCREENING.UNAVAILABLE,
     screeningLabel: 'Off',
-    detail: 'Locke isn’t screening anything in this browser yet. To turn it on, install the free Locke desktop app for Windows or Linux, sign in, then open Data sharing below and allow it. Until then, every website — AI sites included — works normally, without Locke’s protection.',
+    detail: 'Locke isn’t screening anything in this browser yet. To turn it on, install the free Locke desktop app for Windows or Linux and open it (no sign-in needed), then open Data sharing below and allow it. Until then, every website, AI sites included, works as usual.',
     note: null,
     getApp: true
   };
@@ -402,7 +402,7 @@ export function copyFor(state) {
   if (state?.status === STATUS.NO_BRIDGE && state?.notSetUp === true) return {
     view: 'setup', badge: 'Not connected', screening: SCREENING.UNAVAILABLE,
     screeningLabel: 'Off',
-    detail: 'Locke isn’t connected, so nothing in this browser is being screened. The extension needs the free Locke desktop app for Windows or Linux, which does the screening on your computer. Install it and sign in to turn Locke on. Until then, every website — AI sites included — works normally, without Locke’s protection.',
+    detail: 'Locke isn’t connected, so nothing in this browser is being screened. It needs the free Locke desktop app for Windows or Linux. Install it and open it, no sign-in needed. Until then, every website, AI sites included, works as usual.',
     note: null,
     getApp: true
   };
