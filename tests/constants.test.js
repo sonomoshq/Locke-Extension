@@ -144,10 +144,11 @@ test('constants: MSG / BRIDGE_MSG / PAGE_MSG are frozen', () => {
 });
 
 test('constants: BRIDGE_MSG matches the native messaging protocol', () => {
-  // The native messaging host knows exactly these three types.
+  // A current native messaging host knows exactly these four types.
+  // `extension-live` is the newest; older hosts know the first three.
   assert.deepEqual(
     new Set(Object.values(BRIDGE_MSG)),
-    new Set(['hello', 'status', 'capture'])
+    new Set(['hello', 'status', 'capture', 'extension-live'])
   );
 });
 

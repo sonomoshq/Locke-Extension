@@ -530,8 +530,17 @@ export const MSG = Object.freeze({
   UNCHECKED: 'uncheckedSend',
   // screen/navigation.html → service worker: a top-level navigation whose URL
   // carries a prompt (background/navigation-screen.js). Carries `url`.
-  SCREEN_NAVIGATION: 'screenNavigation'
+  SCREEN_NAVIGATION: 'screenNavigation',
+  // content/private-notice.js → service worker: "I am the top frame of a
+  // screened AI site; should I tell the member that private windows are not
+  // covered?" The worker decides (and counts: once per browser session per
+  // site). Carries nothing from the page.
+  PRIVATE_NOTICE: 'privateNotice'
 });
+
+// storage.session: the sites the private-window notice was already shown on in
+// this browser session. Cleared when the browser closes, which is the point.
+export const PRIVATE_NOTICE_SHOWN_KEY = 'privateNoticeShown';
 
 // The catalog's say in a capture decision, carried on every capture as
 // `coverage` for the guard's discovery gate (content/shim.js coverageFor):
@@ -549,12 +558,43 @@ export const COVERAGE = Object.freeze({
 });
 export const COVERAGE_WORDS = new Set(Object.values(COVERAGE));
 
-// Native-messaging host message `type`s. The host knows exactly these three.
+// Native-messaging host message `type`s. A current host knows exactly these
+// four. `extension-live` is the newest; an older host does not know it, and the
+// extension must keep working against one (shared/extension-live.js).
 export const BRIDGE_MSG = Object.freeze({
   HELLO: 'hello',
   STATUS: 'status',
-  CAPTURE: 'capture'
+  CAPTURE: 'capture',
+  EXTENSION_LIVE: 'extension-live'
 });
+
+// ── "this extension is running, here, now" ──────────────────────────
+//
+// On a team-locked PC the proxy hands a browser's AI traffic to this extension
+// only while the extension in THAT browser is running and is allowed in
+// private windows. The extension says so to the native host, which writes a
+// small record the proxy reads (shared/extension-live.js has the whole story).
+//
+// The message: { type, v, browser, private_allowed }. `browser` is exactly one
+// of 'chrome' | 'edge' | 'firefox'. The host answers { type: ACK, v: 1 }.
+export const EXTENSION_LIVE_VERSION = 1;
+export const EXTENSION_LIVE_ACK = 'extension-live-ack';
+// Its own alarm: the health alarm backs off when Locke is down, and this one
+// must not (same reason PRESENCE_ALARM is separate). 0.5 min is the MV3 floor;
+// the contract with the host is "at least every 30 s".
+export const EXTENSION_LIVE_ALARM = 'sonomos-extension-live';
+export const EXTENSION_LIVE_PERIOD_MINUTES = 0.5;
+// Reconnect back-off for the one long-lived port: 2 s, 4 s, 8 s ... capped at
+// 60 s. It restarts from 2 s the moment a port gets an ack.
+export const EXTENSION_LIVE_RECONNECT_BASE_MS = 2_000;
+export const EXTENSION_LIVE_RECONNECT_MAX_MS = 60_000;
+// A host that answers with anything but an ack (an old host: an error or an
+// unknown reply), or that dies three times in a row without ever acking, is
+// treated as "does not understand this". We stop trying quickly and try again
+// every five minutes, so an old host costs one short-lived process per five
+// minutes and no reconnect storm.
+export const EXTENSION_LIVE_NO_ACK_STRIKES = 3;
+export const EXTENSION_LIVE_UNSUPPORTED_RETRY_MS = 300_000;
 
 // Page-world (shim) ↔ content-script protocol. Tagged with a unique prefix so
 // we never confuse Sonomos messages with anything else a page might post.

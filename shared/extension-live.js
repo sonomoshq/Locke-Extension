@@ -1,0 +1,243 @@
+// Copyright © 2026 Sonomos, Inc. All rights reserved.
+//
+// "This extension is running in this browser, right now" — said to the native
+// host over ONE long-lived native-messaging port.
+//
+// WHY. On a team-locked PC the Locke proxy leaves a real browser's AI traffic
+// alone (hands it to this extension) only while the extension in that very
+// browser is alive and is allowed in private windows. The native host turns
+// what we say here into a small record file the proxy reads. Without it the
+// proxy screens the traffic itself, or blocks it.
+//
+// THE MESSAGE (exactly these four keys, nothing else):
+//
+//   { "type": "extension-live", "v": 1,
+//     "browser": "chrome" | "edge" | "firefox",
+//     "private_allowed": <extension.isAllowedIncognitoAccess()> }
+//
+// It never carries or changes screening settings, page data or a request.
+// The host answers { "type": "extension-live-ack", "v": 1 }.
+//
+// WHEN. As soon as the port opens (start-up, and every reconnect); again on
+// every trigger that could change `private_allowed` (the caller wires those:
+// permission changes, the popup opening, a consent change); and at least every
+// 30 s from an alarm. The port itself keeps a Chromium service worker awake
+// while the host lives; the alarm is what wakes a worker that did go to sleep
+// and brings the port back. Both together keep the beat while the browser is
+// open.
+//
+// OLD HOSTS. A host from before this message either answers with an error,
+// answers something we do not know, or exits. None of that may hurt:
+//   * a non-ack reply closes the port and we try again in five minutes;
+//   * a port that dies without ever acking counts as a strike, the delay
+//     doubles (2 s, 4 s, 8 s, ..., 60 s) and after three strikes in a row we
+//     also wait five minutes;
+//   * an ack resets all of it.
+// So an old host costs at most one short-lived host process every five minutes.
+//
+// WHAT IT IS NOT. It is not a security boundary. The record the host writes is
+// a file the member's own account can write; this closes the no-effort paths
+// (open a private window the extension is not allowed in, repoint Firefox's
+// host), not a member who forges Locke's own files.
+//
+// Everything outside the logic (the port, the clock, the consent gate, the
+// incognito read) is injected, so tests drive it without a browser.
+
+import {
+  BRIDGE_MSG,
+  EXTENSION_LIVE_ACK,
+  EXTENSION_LIVE_NO_ACK_STRIKES,
+  EXTENSION_LIVE_RECONNECT_BASE_MS,
+  EXTENSION_LIVE_RECONNECT_MAX_MS,
+  EXTENSION_LIVE_UNSUPPORTED_RETRY_MS,
+  EXTENSION_LIVE_VERSION
+} from './constants.js';
+
+export function createExtensionLive({
+  connect,              // () => native port (ext.runtime.connectNative(host))
+  readPrivateAllowed,   // async () => true | false | null (null: could not read)
+  browser,              // () => 'chrome' | 'edge' | 'firefox'
+  mayTalk = async () => true, // async () => boolean — the data-consent gate
+  lastError = () => null,     // () => the browser's native-port error, if any
+  now = Date.now,
+  setTimer = setTimeout,
+  clearTimer = clearTimeout
+}) {
+  let port = null;
+  let handlers = null;      // the listeners on `port`, kept to remove them
+  let acked = false;        // has THIS port been acked?
+  let strikes = 0;          // ports in a row that ended without an ack
+  let nextAttemptAt = 0;    // not before this (ms since epoch)
+  let retryTimer = null;
+  let privateAllowed = null;
+  let teamLocked = null;    // what the last ack said, if it said anything
+  let chain = Promise.resolve();
+
+  // The wire message. `private_allowed` is true ONLY for a definite yes: a
+  // failed or odd read is "no", which is the direction that keeps the proxy
+  // from handing traffic to an extension that may not be in private windows.
+  function build() {
+    return {
+      type: BRIDGE_MSG.EXTENSION_LIVE,
+      v: EXTENSION_LIVE_VERSION,
+      browser: browser(),
+      private_allowed: privateAllowed === true
+    };
+  }
+
+  function dropPort() {
+    const p = port;
+    const h = handlers;
+    port = null;
+    handlers = null;
+    acked = false;
+    if (!p) return;
+    try { p.onMessage.removeListener(h.onMessage); } catch { /* gone */ }
+    try { p.onDisconnect.removeListener(h.onDisconnect); } catch { /* gone */ }
+    try { p.disconnect(); } catch { /* already disconnected */ }
+  }
+
+  function clearRetry() {
+    if (retryTimer !== null) { clearTimer(retryTimer); retryTimer = null; }
+  }
+
+  // Wait `delay` ms before the next attempt. Short waits get a timer (the
+  // worker is awake: it holds the port or just lost it); long ones are left to
+  // the 30 s alarm, so a sleeping worker is not kept awake for nothing.
+  function backOff(delay) {
+    nextAttemptAt = now() + delay;
+    clearRetry();
+    if (delay <= EXTENSION_LIVE_RECONNECT_MAX_MS) {
+      retryTimer = setTimer(() => {
+        retryTimer = null;
+        // A timer may fire a millisecond before the wall clock agrees.
+        nextAttemptAt = Math.min(nextAttemptAt, now());
+        void announce();
+      }, delay);
+      try { retryTimer?.unref?.(); } catch { /* not a Node timer */ }
+    }
+  }
+
+  function endedWithoutAck() {
+    strikes += 1;
+    if (strikes >= EXTENSION_LIVE_NO_ACK_STRIKES) backOff(EXTENSION_LIVE_UNSUPPORTED_RETRY_MS);
+    else backOff(Math.min(EXTENSION_LIVE_RECONNECT_MAX_MS, EXTENSION_LIVE_RECONNECT_BASE_MS * 2 ** (strikes - 1)));
+  }
+
+  function post() {
+    try {
+      port.postMessage(build());
+      return true;
+    } catch {
+      // A port whose host already left throws on use. Same as a disconnect.
+      const wasAcked = acked;
+      dropPort();
+      if (wasAcked) { strikes = 0; backOff(EXTENSION_LIVE_RECONNECT_BASE_MS); }
+      else endedWithoutAck();
+      return false;
+    }
+  }
+
+  function open() {
+    if (now() < nextAttemptAt) return false;
+    let p;
+    try {
+      p = connect();
+    } catch {
+      endedWithoutAck();
+      return false;
+    }
+    if (!p) { endedWithoutAck(); return false; }
+    const mine = {
+      onMessage(message) {
+        if (p !== port) return;
+        if (message && message.type === EXTENSION_LIVE_ACK) {
+          acked = true;
+          strikes = 0;
+          nextAttemptAt = 0;
+          if (typeof message.team_locked === 'boolean') teamLocked = message.team_locked;
+          return;
+        }
+        // An error, or a reply we do not know: an old host. Leave quietly.
+        if (!acked) {
+          dropPort();
+          strikes = EXTENSION_LIVE_NO_ACK_STRIKES;
+          backOff(EXTENSION_LIVE_UNSUPPORTED_RETRY_MS);
+        }
+      },
+      onDisconnect() {
+        // Chromium shows lastError only inside this callback; Firefox keeps it
+        // on the port. Touch it so neither browser logs an unchecked error.
+        try { void (lastError() || p.error); } catch { /* nothing to read */ }
+        if (p !== port) return;
+        const wasAcked = acked;
+        dropPort();
+        if (wasAcked) { strikes = 0; backOff(EXTENSION_LIVE_RECONNECT_BASE_MS); }
+        else endedWithoutAck();
+      }
+    };
+    port = p;
+    handlers = mine;
+    acked = false;
+    try {
+      p.onMessage.addListener(mine.onMessage);
+      p.onDisconnect.addListener(mine.onDisconnect);
+    } catch {
+      dropPort();
+      endedWithoutAck();
+      return false;
+    }
+    return post();
+  }
+
+  async function run() {
+    try {
+      privateAllowed = await readPrivateAllowed();
+    } catch {
+      privateAllowed = null;
+    }
+    let allowed = false;
+    try { allowed = (await mayTalk()) === true; } catch { allowed = false; }
+    if (!allowed) {
+      // Consent is missing or withdrawn: say nothing, hold nothing open. Any
+      // back-off from earlier failures is forgotten, so the moment consent
+      // arrives the port opens at once.
+      clearRetry();
+      dropPort();
+      strikes = 0;
+      nextAttemptAt = 0;
+      return false;
+    }
+    if (port) return post();
+    return open();
+  }
+
+  // One run at a time, in the order asked. Triggers arrive in bursts (the
+  // worker wakes, the alarm fires, a permission changes) and two overlapping
+  // runs would each open a port.
+  function announce() {
+    const next = chain.then(run, run);
+    chain = next.catch(() => {});
+    return next.catch(() => false);
+  }
+
+  function stop() {
+    clearRetry();
+    dropPort();
+    nextAttemptAt = 0;
+  }
+
+  // Re-read the incognito answer without talking to the host (the popup and the
+  // member notice want the current value, not the last-sent one).
+  async function refresh() {
+    try { privateAllowed = await readPrivateAllowed(); } catch { privateAllowed = null; }
+    return privateAllowed;
+  }
+
+  return {
+    announce,
+    stop,
+    refresh,
+    state: () => ({ privateAllowed, teamLocked, connected: port !== null, acked })
+  };
+}

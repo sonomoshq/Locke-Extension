@@ -50,7 +50,8 @@ separate path that this extension does not feed; the two are independent, and
 this repository is only the browser half.
 
 **Once installed, it is almost invisible.** It works silently: no prompts, no
-notifications, no injected page UI. The page-visible behaviour is the screening
+notifications, and no injected page UI except one small, dismissible notice on a
+team-locked PC when private windows are not covered (see `HONEST.md`). The page-visible behaviour is the screening
 round-trip itself — an in-scope request waits for its verdict, and a blocked one
 fails the way a network error would. When healthy it is quiet — the toolbar badge is *empty* on a
 healthy connection and only shows a glyph when the desktop app is unreachable, so it

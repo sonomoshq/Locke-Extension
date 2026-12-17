@@ -37,6 +37,9 @@ so an outage or a fail-open send marks it without waiting for the
 next beat) and the loopback presence beacon to the Locke desktop app. The default
 cadence is 30 s with exponential backoff on failure, exposed via
 `chrome.storage.managed` for admins who want it tighter or looser.
+A second alarm, every 30 s and never backed off, carries the "extension
+live" message below (it can be re-created if a sleeping worker lost it).
+No new permission was added for it.
 
 **Could we do without it?** Not without using a more aggressive
 mechanism (a persistent worker, polled via `setInterval`) which MV3
@@ -54,6 +57,20 @@ it is still data handling and must be disclosed. The
 `ai.sonomos.desktop` host name is pinned across the manifest
 templates, the host, `shared/constants.js`, and
 `tests/constants.test.js`.
+
+It also keeps **one long-lived port** to the same host, over which the
+extension says `{ "type": "extension-live", "v": 1, "browser": "chrome" |
+"edge" | "firefox", "private_allowed": true | false }`: as soon as the port
+opens, whenever the private-window setting could have changed, and at
+least every 30 s. It carries no request, no page data and no settings. On a
+team-locked Windows PC the host turns it into a small file the Locke proxy
+reads, to decide whether to leave a browser's AI traffic to this extension.
+Where a store policy asks for consent first (Firefox, the Edge Add-ons
+copy) it is sent only with the optional "technical" part of that consent,
+like the presence beacon. An older host that does not know the message is
+tolerated: it is asked again no more than every five minutes. That file is
+one the member's own account can write, so this closes the easy paths (a
+private window the extension is not allowed in), not a determined member.
 
 **Could we do without it?** No — this is the entire point of the
 extension. Removing it would mean the extension has nothing to do.
@@ -238,6 +255,16 @@ nothing else on `window` is read), round-trips it through the service
 worker, and answers the shim with the verdict. Must match the shim's
 host list exactly.
 
+### Isolated-world `private-notice.js` — top frame, `document_idle`
+**Why:** on a team-locked PC where the extension is not allowed in
+private windows, shows the member one small notice on a screened AI site
+(once per browser session per site) saying private windows are not covered
+yet and how to allow Locke there. It runs only in the top frame, only on
+hosts in the generated catalog, sends one fixed question to the service
+worker (which decides), and draws only the worker's answer from fixed text
+in a closed shadow root. It reads nothing from the page and uses no network.
+This is the one place the extension draws in a page.
+
 ## What we deliberately don't have
 
 | Permission | Why not |
@@ -249,7 +276,7 @@ host list exactly.
 | `history` / `bookmarks` / `downloads` | No use case. |
 | `debugger` | Massive privilege; never needed. |
 | `clipboardRead` / `clipboardWrite` | The screening flow is page-bound; clipboard is out of scope. |
-| `notifications` | All user-facing UI is the toolbar badge and the popup. |
+| `notifications` | User-facing UI is the toolbar badge, the popup, and the one in-page private-window notice above. |
 | `geolocation` / `unlimitedStorage` / `system.cpu` | No use case. |
 | `<all_urls>` host permission | Unnecessary for the supported-host scope; not requested. |
 

@@ -8,6 +8,25 @@ strict SemVer.
 
 ## [Unreleased]
 
+- **On a team-locked PC the extension tells Locke it is running, and whether
+  it may run in private windows.** It keeps one connection open to the Locke
+  helper and says so when it starts, when the private-window setting could
+  have changed, and at least every 30 seconds (`extension-live`; browser
+  name and a yes/no, nothing else). Locke's proxy uses it to decide whether
+  to leave a browser's AI traffic to the extension. An older helper that does
+  not know the message is left alone and asked again at most every five
+  minutes. On Firefox and the Edge Add-ons copy it needs the optional
+  "technical" consent (`orgTechnicalConsent` for an organisation). No new
+  permission. Plainly: the file the helper writes can be edited by the
+  member; this closes the easy paths, not a determined member.
+
+- **A small notice about private windows.** On a team-locked PC, if the
+  extension is not allowed in private windows, a screened AI site shows one
+  dismissible notice (once per browser session per site) saying private
+  windows are not covered yet and how to allow Locke there (Chrome: Allow in
+  Incognito; Edge: Allow in InPrivate; Firefox: Run in Private Windows). This
+  is the one thing the extension draws in a page; README and HONEST.md say so.
+
 - **A page can no longer switch the extension off for its own tab.** The
   extension used to take its settings, and the screening verdicts, from
   `window.postMessage`, which any script in the page can call. Someone with

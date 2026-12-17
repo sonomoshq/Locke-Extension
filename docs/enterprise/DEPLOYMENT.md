@@ -163,6 +163,30 @@ and Edge ignore per-user hosts when `NativeMessagingUserLevelHosts` is `0` (the
 Locke team-lock service sets that while a PC is locked). Firefox has no such policy and
 reads a user's own `HKCU` entry first, so Firefox cannot be locked to the machine host.
 
+### What the extension says to the native host on a locked PC
+
+While a PC is team-locked, the Locke proxy leaves a browser's AI traffic to the
+extension only if the extension in that browser is running right now and is
+allowed in private windows. The extension keeps one connection open to the
+native host and sends `{"type":"extension-live","v":1,"browser":"chrome|edge|firefox","private_allowed":true|false}`
+when it starts, whenever the private-window setting could have changed, and at
+least every 30 seconds. The host writes the answer to a file for the proxy.
+
+- No permission was added for this. The `alarms` and `nativeMessaging`
+  permissions were already there.
+- Chrome and Edge give the extension no policy that turns private windows on
+  (see the table above), so on Chrome the member has to tick "Allow in
+  Incognito" once. Until then the extension shows the member one small notice
+  on a screened AI site (once per browser session per site) with the two steps.
+  Edge says "Allow in InPrivate"; Firefox says "Run in Private Windows" (the
+  `private_browsing` policy above sets it for a force-installed Firefox).
+- On Firefox and the Edge Add-ons copy nothing is sent without the technical
+  part of consent: set `orgTechnicalConsent` (next section).
+- An older native host that does not know the message is left alone. It is
+  asked again at most every five minutes.
+- The file the host writes can be written by the member. This closes the easy
+  paths, not a member who forges Locke's own files.
+
 ## Available managed settings
 
 `managed-schema.json` at the repository root is authoritative for every
@@ -194,7 +218,7 @@ control that does not exist.
 | `debugLogging` | boolean | `false` | **Enforced** | Prints the capture path's *healthy* decisions (allow / redact / out-of-scope) to the browser console. Warnings for a **blocked or unscreened** send print regardless — that is the case a user needs explained, and it must not depend on a flag. Shape-only either way: host, path, byte counts, media types, decisions. Never bodies or header values. |
 | `enforceTimeoutMs` | integer, 1000–300000 | `200000` | **Enforced** | The fail-closed ceiling: how long the shim holds a request waiting for a verdict before **blocking** it. Must exceed worst-case screening time on the slowest machine in the fleet, or healthy sends start failing there. |
 | `orgDataConsent` | boolean | `false` | **Enforced, Firefox only** | The organisation grants, for its users, the data-sharing consent page, so a managed install needs no click. Counts only as an explicit `true` (a DWORD `1` from the Firefox registry also works) read from managed storage; anything else, including a failed read, leaves the normal consent flow in place. **Chrome** has no consent flow, so this is not needed there. **Microsoft Edge Add-ons copy** keeps asking its users: Edge Add-ons policy has no enterprise-consent exemption (Mozilla's Add-on Policies 6.2 does); for zero-click Edge, force-install the Chrome Web Store copy instead (see Microsoft Edge below). Tied to the disclosure version: absent `orgDataConsentVersion` means 1, and if a later release changes the disclosure the org must set `orgDataConsentVersion` to the new version, otherwise its users see the normal consent flow again. Set it only where the organisation may consent for its users. |
-| `orgTechnicalConsent` | boolean | `false` | **Enforced with `orgDataConsent`** | Also turns on the optional connection indicators (browser type, extension version and ID, disabled-site settings sent to the local desktop app). Default off. On Firefox 140+ the browser's own permission must also be granted (the user manages it in about:addons); on older Firefox it is the default and the user can switch it off on the consent page. |
+| `orgTechnicalConsent` | boolean | `false` | **Enforced with `orgDataConsent`** | Also turns on the optional connection indicators (browser type, extension version and ID, disabled-site settings sent to the local desktop app, and the "extension live" message below). Default off. **On a team-locked Firefox PC, set it: without it the extension never says it is running, and the proxy never leaves that browser's AI traffic to the extension.** On Firefox 140+ the browser's own permission must also be granted (the user manages it in about:addons); on older Firefox it is the default and the user can switch it off on the consent page. |
 | `orgDataConsentVersion` | integer ≥ 1 | absent = `1` | **Enforced with `orgDataConsent`** | Which disclosure version the org consents to; see `orgDataConsent`. |
 | `telemetryEnabled` | boolean | `true` | **Accepted and inert** | Nothing reads it. `background/service-worker.js::handleTelemetry` writes its `console.debug` line unconditionally, so setting this to `false` suppresses nothing. Turning it *on* likewise buys nothing that is not already happening. |
 | `lockedSettings` | string[] | `[]` | **Accepted and inert** | Nothing reads it, and there is nothing for it to lock: the popup renders connection and screening **status** only — it has no editable settings, so no field can be made read-only. `managed-schema.json` describes listed names as rendering "read-only in the popup with a 'managed by your organisation' hint"; that describes a UI this extension does not have. |

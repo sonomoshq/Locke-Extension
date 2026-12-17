@@ -377,6 +377,30 @@ verdict means no send. The residuals we accept and document:
     around private copies of everything.
   - `SONOMOS_DEBUG = true` in the page still turns on the shim's debug log
     lines. It changes no decision.
+- **On a team-locked PC the extension tells Locke it is running, and
+  whether it may run in private windows. The member can still forge that.**
+  `[added 2026-12-16]` The extension keeps one open connection to the Locke
+  helper (the native host) and says, at least every 30 seconds: "I am running
+  in Chrome / Edge / Firefox, and I am (or am not) allowed in private
+  windows." The message has no page data and no settings. On Windows the
+  helper writes it to a small file, and the Locke proxy reads that file to
+  decide whether to leave a browser's AI traffic to this extension. No file,
+  an old file, or "not allowed in private windows" means the proxy does not
+  leave it to us. What this does not do: **that file is one the member's own
+  account can write.** It stops the easy ways round (opening a private window
+  the extension is not allowed in, or pointing Firefox at a fake helper). It
+  does not stop a member who forges Locke's own files. Two more limits.
+  On Firefox and the Edge Add-ons copy, nothing is sent until the optional
+  "technical" part of consent is given (an organisation sets
+  `orgTechnicalConsent`); without it the proxy never hands that browser's
+  traffic to us. And this extension cannot make Chrome or Edge run in
+  private windows: only the member can, in the browser's own extension
+  settings. So when the PC looks team-locked (the helper says so, or the
+  extension was installed by an administrator) and the extension is not
+  allowed there, it shows one small notice on a screened AI site, once per
+  browser session per site, with the two steps to allow it. That notice is
+  the one thing the extension draws in a page. A page can hide or imitate it;
+  nothing is screened differently if it does.
 - **Capture coverage is `fetch`, `XMLHttpRequest` and outgoing
   `WebSocket` frames.** Each frame a page passes to `WebSocket.send()` is
   held and screened like a fetch body (Grok web sends every prompt that
@@ -862,9 +886,10 @@ verdict means no send. The residuals we accept and document:
   `false` return and nothing else. On all of them the same sentence
   goes to the page's console at `warn`, unconditionally. What we do
   **not** do is draw anything in the page: this extension hooks four
-  APIs and writes nothing into the document, which is what makes its
-  footprint auditable — and a banner injected into someone else's page
-  is one the page can remove, restyle or forge. The residual is real
+  APIs and writes nothing into the document for a block, which is what makes
+  its footprint auditable — and a banner injected into someone else's page
+  is one the page can remove, restyle or forge. (One exception, below: the
+  private-window notice, which is a hint and not a block.) The residual is real
   and we state it plainly: a site that catches its own failure and
   renders "Something went wrong" will show you that, not us, and short
   of the console or the popup there is nothing on the page that says
@@ -1057,7 +1082,7 @@ evolves. Re-rated each quarterly review.
 | Least privilege | 9 | loopback-only `host_permissions` and a `connect-src` CSP pinned to one origin; the capture path is native messaging, not the network; no off-machine egress. `[re-rated 2026-09-01, was 10]` — the old cell claimed "no host permissions" (there is one, loopback) and credited a "CI-tripwired host name" check that was withdrawn on 2026-08-31 when the native-messaging host left this repository. What replaces it is stronger than either: `quality.yml::payload-audit` fails the build on any non-loopback endpoint anywhere in the shipped payload, not just in the manifest |
 | Capture scoping | 8 | content scripts pinned to the AI web-surface list, not `<all_urls>`; generated from a single catalog; cross-origin attachment uploads now screened by initiator without widening that catalog or asking for a host permission. Still short of 9: only recognisable upload shapes are covered, and **no navigation-borne prompt is screened on any surface** — an address-bar query, a default-search-engine query, a `?q=` link or a `<form>` submit reaches the provider unscreened, deferred to 1.x; see the residuals above |
 | Transport isolation | 9 | native messaging → the same-user native host → `0600` UDS; no HTTP daemon, no URL a policy can redirect |
-| Page-page defenses | 9 | extension-page CSP, `frame-ancestors 'none'`; no injected page UI |
+| Page-page defenses | 9 | extension-page CSP, `frame-ancestors 'none'`; no injected page UI except the one dismissible private-window notice on a team-locked PC `[changed 2026-12-16]` |
 | Supply chain | 6 | **Re-rated 2026-09-01, was 5; was 9 before 2026-08-21 on "sigstore, SLSA L3, SBOM, SHA-pin, version-pin".** Still unexercised: `release.yml` carries the cosign and `attest-build-provenance` steps and runs when a person dispatches it on `main`, but **no release has been published through it**, so no artifact is signed or attested and no SBOM is bound to a version. That is what keeps this out of the 8s. What earned the point: the SHA-pinning claim and the determinism claim stopped being assertions. `quality.yml::actions-pinned` fails the run if any `uses:` is not a 40-character SHA (51 references, all pinned), and `quality.yml::reproducible-build` fails unless two builds are byte-identical — and PolyForm Strict permits a noncommercial reviewer to rebuild and check that themselves. Also real and load-bearing: **zero JS dependencies in what ships** — `dependencies` and `devDependencies` are both empty in the root `package.json`, checkable by opening the file, and `ci.yml::lint-js` fails the build if either fills up. One qualification, stated rather than left for a reader to find: since 2026-09-01 `tests/smoke/package.json` declares a single pinned devDependency (Puppeteer) for the opt-in in-browser harness. It is nested, gitignored once installed, never staged into a zip (`scripts/store-build.mjs` copies only `background/`, `content/`, `popup/`, `shared/` and `icons/`), and a developer who never runs `npm run smoke` never installs it — but "this repository contains no third-party JS at all" is no longer the right sentence; "nothing third-party ships" is. It goes up again the day a release actually publishes. Note what this rating cannot cover: the native messaging host is installed by the desktop app rather than shipped from here, and its Rust dependency graph is not published in this repository, so nobody reading this repository can audit it |
 | CI enforcement | 4 | `[added 2026-09-01]` Eight of the nine workflows now have real triggers — lint, tests, SAST, secret scanning, SCA, SBOM, Scorecard, and seven `quality.yml` jobs — where previously all were manual-dispatch-only. The ninth, `release.yml`, stays `workflow_dispatch`-only on purpose: publishing to three stores is the one thing that should never happen as a side effect of a merge. Two reasons this is a 4 and not higher: **no run has completed in this repository**, so nothing here has actually been checked by any of them; and **branch protection is not configured**, so a failing job does not block a merge — and while a merge no longer publishes (`release.yml` became dispatch-only on 2026-09-01), the release dispatch does not read those checks either, so a red `main` can still be released from. The wiring is done; the enforcement is not |
 | ISMS / process | 7 | scaffolding present, first review unrun |

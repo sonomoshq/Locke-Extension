@@ -1,8 +1,9 @@
 // Copyright © 2026 Sonomos, Inc. All rights reserved.
 import { ext } from '../shared/browser.js';
 import { nativeRequest } from '../shared/native-client.js';
-import { consentIsCurrent, DATA_CONSENT_REQUIRED, isFirefox, requiresDataConsent, onDataConsentChanged, readDataConsent, showDataConsentIfNeeded } from '../shared/data-consent.js';
-import { detectBrowser } from '../shared/browser-info.js';
+import { consentIsCurrent, DATA_CONSENT_REQUIRED, isEdgeAddonsCopy, isFirefox, requiresDataConsent, onDataConsentChanged, readDataConsent, showDataConsentIfNeeded } from '../shared/data-consent.js';
+import { detectBrowser, liveBrowserName } from '../shared/browser-info.js';
+import { createExtensionLive } from '../shared/extension-live.js';
 import { checkHealth, classifyLastError, isHostMissing } from '../shared/health-client.js';
 import { WEB_HOSTS } from '../shared/web-surfaces.generated.js';
 import { installNavigationRules, screenNavigation } from './navigation-screen.js';
@@ -15,14 +16,18 @@ import {
   DEFAULTS,
   DISABLED_WEB_HOSTS_KEY,
   EVER_CONNECTED_KEY,
+  EXTENSION_LIVE_ALARM,
+  EXTENSION_LIVE_PERIOD_MINUTES,
   hostMatches,
   LOCKE_NOT_SET_UP,
   LOCKE_NOT_SET_UP_KEY,
   MANAGED_KEYS,
   MSG,
   NATIVE_CALL_TIMEOUT_MS,
+  NATIVE_HOST,
   PRESENCE_INTERVAL_SECONDS,
   PRESENCE_URL,
+  PRIVATE_NOTICE_SHOWN_KEY,
   REGISTRATION_MIN_INTERVAL_MS,
   REGISTRATION_URL,
   SCREENING,
@@ -988,6 +993,133 @@ async function ensurePresenceAlarm() {
   }
 }
 
+// ── "This extension is running here, now" (team-locked PCs) ─────────
+//
+// One long-lived native-messaging port to the host, over which we say
+// `{ type: 'extension-live', v: 1, browser, private_allowed }`. The logic, the
+// back-off and the old-host handling live in shared/extension-live.js; this is
+// the wiring: what the browser answers, when to speak, and who may be told.
+//
+// `private_allowed` is `extension.isAllowedIncognitoAccess()`. Chrome and Edge
+// call it "Allow in Incognito" / "Allow in InPrivate", Firefox "Run in Private
+// Windows". A read that fails is "not allowed": the safe direction for the
+// proxy, which only hands traffic to an extension that is allowed there.
+async function readPrivateAllowed() {
+  try {
+    if (typeof ext.extension?.isAllowedIncognitoAccess !== 'function') return null;
+    return (await ext.extension.isAllowedIncognitoAccess()) === true;
+  } catch {
+    return null;
+  }
+}
+
+// The same gate the presence beacon uses. Where a store policy asks for the
+// member's (or the organisation's) consent first (Firefox, the Edge Add-ons
+// copy), the browser type and the private-window setting are "technical"
+// information about the extension, so nothing is sent without that part of the
+// consent. No consent: no message, no port, and the proxy therefore does not
+// hand that browser's traffic to us. (An organisation that wants the hand-off
+// on Firefox sets `orgTechnicalConsent` too; see docs/enterprise/DEPLOYMENT.md.)
+async function liveMayTalk() {
+  if (!requiresDataConsent()) return true;
+  const consent = await readDataConsent();
+  return consent.granted === true && consent.technical === true && consentIsCurrent(consent);
+}
+
+const extensionLive = createExtensionLive({
+  connect: () => ext.runtime.connectNative(NATIVE_HOST),
+  readPrivateAllowed,
+  browser: () => liveBrowserName({
+    firefox: isFirefox(),
+    edgeAddonsCopy: isEdgeAddonsCopy(),
+    userAgent: navigator.userAgent,
+    nav: navigator
+  }),
+  mayTalk: liveMayTalk,
+  lastError: () => ext.runtime.lastError
+});
+
+// Idempotent for the same reason ensurePresenceAlarm is: `alarms.create`
+// restarts the countdown, and a worker that wakes often would otherwise keep
+// pushing the tick into the future.
+async function ensureExtensionLiveAlarm() {
+  try {
+    if (await ext.alarms.get(EXTENSION_LIVE_ALARM)) return;
+  } catch { /* cannot ask what is armed: create anyway */ }
+  try {
+    await ext.alarms.create(EXTENSION_LIVE_ALARM, { periodInMinutes: EXTENSION_LIVE_PERIOD_MINUTES });
+  } catch { /* the port and the other triggers still run */ }
+}
+
+function sayExtensionLive() {
+  void ensureExtensionLiveAlarm();
+  return extensionLive.announce();
+}
+
+// Anything that could change `private_allowed`, or whether we may say it.
+try {
+  ext.permissions?.onAdded?.addListener(() => { void extensionLive.announce(); });
+  ext.permissions?.onRemoved?.addListener(() => { void extensionLive.announce(); });
+} catch { /* no permissions events: the alarm still re-reads it every 30 s */ }
+onDataConsentChanged(() => { void extensionLive.announce(); });
+
+// ── The member-facing notice: private windows are not covered ───────
+//
+// On a team-locked PC where this extension is NOT allowed in private windows,
+// AI sites opened in a private window cannot be handed to us, so Locke does not
+// let them through unscreened and they may not load properly. The member is
+// told, once per browser session per site, in the page they are looking at
+// (content/private-notice.js draws it; this decides).
+//
+// Whether the PC is team-locked: the extension has no direct signal. The host
+// may say so in its ack (`team_locked`, optional, absent from today's host);
+// failing that, an administrator-installed or policy-configured extension is
+// what a team-locked PC has. A browser that is neither never sees the notice.
+async function looksOrgInstalled() {
+  try {
+    if (Object.keys(await getManagedSettings()).length > 0) return true;
+    return (await ext.management?.getSelf?.())?.installType === 'admin';
+  } catch {
+    return false;
+  }
+}
+
+async function lockedForNotice() {
+  const said = extensionLive.state().teamLocked;
+  return typeof said === 'boolean' ? said : looksOrgInstalled();
+}
+
+// Serialised: two tabs of one site loading together must not both be told.
+let noticeQueue = Promise.resolve();
+function privateNoticeFor(sender) {
+  const run = async () => {
+    // The worker reads the page's URL itself. Nothing the page can say counts.
+    if (sender?.frameId !== 0 || sender?.tab?.incognito === true) return { show: false };
+    let host;
+    try { host = new URL(sender?.tab?.url ?? '').hostname; } catch { return { show: false }; }
+    const site = WEB_HOSTS.find((entry) => hostMatches(entry, host));
+    if (!site) return { show: false };
+    if ((await extensionLive.refresh()) !== false) return { show: false };
+    if (!(await lockedForNotice())) return { show: false };
+    const got = (await ext.storage.session.get(PRIVATE_NOTICE_SHOWN_KEY))?.[PRIVATE_NOTICE_SHOWN_KEY];
+    const shown = Array.isArray(got) ? got : [];
+    if (shown.includes(site)) return { show: false };
+    await ext.storage.session.set({ [PRIVATE_NOTICE_SHOWN_KEY]: [...shown, site] });
+    return {
+      show: true,
+      browser: liveBrowserName({
+        firefox: isFirefox(),
+        edgeAddonsCopy: isEdgeAddonsCopy(),
+        userAgent: navigator.userAgent,
+        nav: navigator
+      })
+    };
+  };
+  const next = noticeQueue.then(run, run);
+  noticeQueue = next.catch(() => {});
+  return next;
+}
+
 function broadcast(state) {
   try {
     ext.runtime.sendMessage({ type: MSG.STATE_UPDATE, state }).catch(() => {});
@@ -1180,6 +1312,9 @@ onDataConsentChanged(() => {
 // lost to an extension update and a desktop app that says "not installed"
 // until the browser restarts.
 ensurePresenceAlarm();
+// Say "extension live" on every worker evaluation too: a worker that slept
+// (and so lost its port) starts the port again the moment anything wakes it.
+void sayExtensionLive();
 // The redirect rules for prompt-carrying navigations. Idempotent and cheap;
 // re-run on every worker evaluation so an update or a cleared rule set heals.
 void installNavigationRules((reason, detail) => relayWarn(reason, { detail: clip(detail) }));
@@ -1233,6 +1368,7 @@ ext.runtime.onInstalled.addListener(async (details) => {
   await ext.alarms.create(ALARM_NAME, { periodInMinutes: 0.5 });
   await ensurePresenceAlarm();
   sendPresenceBeacon();
+  void sayExtensionLive();
   runCheck('install');
 });
 
@@ -1240,6 +1376,7 @@ ext.runtime.onStartup.addListener(async () => {
   await ext.alarms.create(ALARM_NAME, { periodInMinutes: 0.5 });
   await ensurePresenceAlarm();
   sendPresenceBeacon();
+  void sayExtensionLive();
   runCheck('startup');
 });
 
@@ -1249,6 +1386,11 @@ ext.alarms.onAlarm.addListener((alarm) => {
   // answer down with it.
   if (alarm.name === PRESENCE_ALARM) {
     sendPresenceBeacon();
+    return;
+  }
+  // The "extension live" beat: re-say it (and reopen the port if it dropped).
+  if (alarm.name === EXTENSION_LIVE_ALARM) {
+    void extensionLive.announce();
     return;
   }
   // The health beat, and only the health check. The beacon used to fire here
@@ -1298,7 +1440,17 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
     noteScreening(null, { uncheckedSends: 1, withheldItems: 0, redactedItems: 0, blockedSends: 0 });
     return false;
   }
+  // A screened site asking whether to tell the member about private windows.
+  if (message?.type === MSG.PRIVATE_NOTICE) {
+    privateNoticeFor(sender)
+      .then(sendResponse)
+      .catch(() => sendResponse({ show: false }));
+    return true;
+  }
   if (message?.type === MSG.REQUEST_CHECK) {
+    // The popup is open: the member may have just flipped the private-window
+    // switch, so say the current answer now rather than at the next beat.
+    void extensionLive.announce();
     // The popup is open, so the worker is awake and the user is looking at
     // the connection right now — the cheapest possible moment to be seen by
     // a desktop app that may have started since the last tick. Fired ahead of
