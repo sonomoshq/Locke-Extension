@@ -414,21 +414,78 @@ verdict means no send. The residuals we accept and document:
     replaced `String.prototype.endsWith` so every host looked like Sonomos's
     own (nothing was held), and replaced `Map.prototype.set` to grab the
     function that resolves a held request and answer "allow" for itself. Both
-    worked. Now every decision runs on copies of the built-ins taken when the
-    shim loads: which host and path are screened, the table of held requests,
-    how a verdict is applied, how a body is read and whether there is
-    anything to screen. There is no `Map` or `Set` in that path, no `for…of`
-    or spread, no `.then` or `await` on anything the shim did not make
-    itself, no `instanceof`. Over 120 tests replace each built-in after load with
-    a function that lies, and a test tool (`SONOMOS_TRIPWIRES=1 npm test`
-    runs the whole shim suite under it) reports any call the shim makes
-    through a place a page could have changed; it reports none. What this
-    does **not** mean: it is only as good as the paths the tests drive, so a
-    path no test runs could still read something a page planted on
-    `Object.prototype` or `Array.prototype`; the shim still uses `console`
-    for its diagnostics (a page can silence them, not change a decision); and
-    the hooks themselves (`fetch`, XHR, WebSocket) can still be walked
-    around as the other lines say.
+    worked. Now the shim's own steps use copies of the built-ins taken when
+    the shim loads: which host and path are screened, the table of held
+    requests, how a verdict is applied, how a body is read. There is no `Map`
+    or `Set` in that path, no `for…of` or spread, no `.then` or `await` on
+    anything the shim did not make itself, no `instanceof`. Over 120 tests
+    replace each built-in after load with a function that lies, and a test
+    tool (`SONOMOS_TRIPWIRES=1 npm test` runs the whole shim suite under it)
+    reports any call the shim makes through a place a page could have
+    changed; it reports none. `[changed 2026-12-16, R15-1]` This line used to
+    say "every decision" was safe that way. It was not: copied built-ins do
+    not help when the shim reads the page's own VALUE twice. See the next
+    line. What this does **not** mean: it is only as good as the paths the
+    tests drive, so a path no test runs could still read something a page
+    planted on `Object.prototype` or `Array.prototype`; the shim still uses
+    `console` for its diagnostics (a page can silence them; since R15-1 what
+    is sent is the shim's own copy, so a hooked `console` cannot change it
+    either); and the hooks themselves (`fetch`, XHR, WebSocket) can still be
+    walked around as the other lines say.
+  - *Each value a page hands a hooked call is read once.* `[added 2026-12-16,
+    R15-1]` A reviewer showed four ways a page could show the screener one
+    thing and the network another, all of which reached a real server in
+    Brave 159 and Firefox 162: an XHR URL object whose `.url` named Sonomos
+    while its `toString()` named another host; an XHR body whose `toString()`
+    said "hello" and then "BLOCKME"; fetch headers whose getter answered
+    differently the second time; and an XHR header value converted twice. The
+    shim read the value for its decision and then handed the page's ORIGINAL
+    object to the browser, which read it again. Now each hook reads each
+    argument once, at the call, and turns it into something no page code can
+    change. That one snapshot is what is screened and what the browser is
+    handed:
+    - URL: one `String()` (a real `Request` is read through its internal
+      slots). It is resolved against the document's base URL, as the browser
+      resolves it, and the browser is handed the ABSOLUTE URL. So a `<base>`
+      tag moves the request and its screening together.
+    - Method, `credentials`, `mode`, `cache`, `redirect`, `referrer`,
+      `referrerPolicy`, `integrity`, `duplex`, `priority`: one `String()`
+      each. `keepalive` and `browsingTopics`: true or false. `activateAfter`
+      (`fetchLater`): one `Number()`. `attributionReporting` is copied.
+      `signal` and `window` are passed as given; the browser reads those
+      through internal slots, not page code. Each field is read once, and a
+      field the browser's own `RequestInit` does not have is not read at all.
+    - Headers (fetch, `fetchLater`): copied once into a `Headers` the shim
+      builds, from a `Headers`, a `Map`, an array of pairs, any other
+      iterable (walked once), or a plain object or Proxy (one read per key).
+      XHR header names and values: one `String()` each; a header set twice is
+      screened joined, as the browser sends it.
+    - Body: a string, `Blob` or `File` is kept (a Blob's bytes cannot change).
+      `FormData`, `URLSearchParams`, `ArrayBuffer` and typed arrays are
+      copied. Anything else (a plain object, a Proxy) becomes one `String()`,
+      which is what the browser would send. An allowed XHR sends the screened
+      bytes themselves.
+    - XHR `open()`: the async flag counts as the browser counts it, so
+      `open(m, u, undefined)` is a synchronous request and is refused when it
+      carries a body. `withCredentials` cannot be changed while a request is
+      held, which is the browser's own rule after `send()`.
+    - `WebSocket.send()`: a buffer is copied, a Blob kept, anything else one
+      `String()`; that frame is what is sent, also when nothing needed
+      screening.
+
+    Where this still falls short, exactly: a `ReadableStream` body can only
+    be read once, so it is never screened; it is refused wherever it would
+    need screening, as before. A typed array on a `SharedArrayBuffer` is
+    refused with the browser's own error (another thread could change it at
+    any time). A value whose conversion throws is the page's own error, as in
+    the browser, and nothing is sent. Before consent the shim decides on
+    header NAMES and the body's type only, and does not copy the body; a
+    request it does not refuse is decided again on its own copy of the
+    headers and sent with that copy. The WebSocket URL and protocols,
+    `EventSource` and form posts are not hooked, so this says nothing about
+    them. It does not stop a page that takes an untouched `fetch` from a new
+    iframe (on Firefox, an empty frame used before its first document), or a
+    request from a Worker or service worker, or DevTools.
   - `SONOMOS_DEBUG = true` in the page still turns on the shim's debug log
     lines. It changes no decision.
 - **On a team-locked PC the extension tells Locke it is running, and whether

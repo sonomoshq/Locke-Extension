@@ -30,13 +30,29 @@ strict SemVer.
   silent after its reload and is accepted only if some other tab shows scripts
   do run here. Frames and back/forward-cache pages are not covered; HONEST.md
   says so.
+- **A page can no longer show the screener one thing and the network
+  another** (review R15-1). The shim read a page's value to decide, then gave
+  the browser the page's original object, which the browser read again. A
+  reviewer used that four ways, and each reached a server in Brave and
+  Firefox: an XHR URL object, an XHR body, fetch headers with a getter, and
+  an XHR header value. Now each hook reads each URL, method, header, option
+  and body once, at the call. That copy is what is screened and what the
+  browser gets. The same fix covers fetch before consent, `fetchLater`,
+  `sendBeacon` and `WebSocket.send`. Side effects: relative URLs are resolved
+  against the page's `<base>`, as the browser does; `open(m, u, undefined)`
+  counts as synchronous, as the browser counts it; `withCredentials` cannot
+  change while a request is held; an allowed XHR sends the exact screened
+  bytes; a typed array on a `SharedArrayBuffer` is refused with the
+  browser's own error; a value whose conversion throws now fails with the
+  page's own error. `ReadableStream` bodies are still refused where they
+  would need screening. HONEST.md says what is and is not covered.
 - **A page can no longer change the shim's decisions by replacing a built-in
   after the shim has loaded** (review R12-2). A reviewer replaced
   `String.prototype.endsWith` so that every host looked like one of Sonomos's
   own, and nothing was held. A second one replaced `Map.prototype.set` to grab
   the function that resolves a held request and answer "allow" for the page.
-  Both worked. Every decision now uses copies of the built-ins taken when the
-  shim loads. Over 120 new tests replace each built-in after load with a
+  Both worked. The shim's own steps now use copies of the built-ins taken
+  when the shim loads. Over 120 new tests replace each built-in after load with a
   function that lies; a test tool reports any call the shim still makes
   through a place a page could change. HONEST.md no longer says a replaced
   built-in can only "break or confuse" the shim, and now names Workers and
