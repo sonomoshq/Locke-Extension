@@ -12,8 +12,9 @@
 // "Allow in Incognito" was ticked) has no page script. Its fetch, XHR and
 // WebSocket are untouched, so a prompt typed there leaves unscreened. On a
 // team-locked PC the Locke proxy hands a browser's AI traffic to this extension
-// once the extension says it is live and allowed in private windows, so at that
-// moment such a tab is a hole (review finding R14-1).
+// (where the administrator has turned on Locke's live-extension check, once the
+// extension says it is live and allowed in private windows), so at that moment
+// such a tab is a hole (review finding R14-1).
 //
 // WHAT IT NEEDS NO PERMISSION FOR. It never reads a tab's address. The browser
 // hands an extension without the `tabs` permission, for every tab, the id,

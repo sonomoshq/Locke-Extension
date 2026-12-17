@@ -3,11 +3,14 @@
 // "This extension is running in this browser, right now" — said to the native
 // host over ONE long-lived native-messaging port.
 //
-// WHY. On a team-locked PC the Locke proxy leaves a real browser's AI traffic
-// alone (hands it to this extension) only while the extension in that very
-// browser is alive and is allowed in private windows. The native host turns
-// what we say here into a small record file the proxy reads. Without it the
-// proxy screens the traffic itself, or blocks it.
+// WHY. On a team-locked PC whose administrator has turned on Locke's
+// live-extension check (`RequireLiveExtension`, off by default), the Locke
+// proxy leaves a real browser's AI traffic alone (hands it to this extension)
+// only while the extension in that very browser is alive and is allowed in
+// private windows. The native host turns what we say here into a small record
+// file the proxy reads. With the check on and no record, the proxy screens the
+// traffic itself, or blocks it. With the check off (the default) the proxy does
+// not look at the record, and this message changes nothing about screening.
 //
 // THE MESSAGE (exactly these three keys, nothing else):
 //
@@ -28,9 +31,11 @@
 // helper for screening at all: the same data consent that lets it send a
 // request for screening (including `orgDataConsent` set by an organisation's
 // policy), on every build and store copy. It does not wait for the optional
-// technical / connection-indicators consent, because on a team-locked PC this
-// message is what lets AI sites work in the browser at all: it is part of
-// screening, not an indicator. No data consent, no message and no port.
+// technical / connection-indicators consent, because this message is part of
+// screening, not an indicator: on a team-locked PC whose administrator has
+// turned on the live-extension check the proxy needs it (with the check off,
+// the default, the proxy does not look at it). No data consent, no message and
+// no port.
 //
 // WHEN. As soon as the port opens (start-up, and every reconnect); again on
 // every trigger that could change `private_allowed` (the caller wires those:

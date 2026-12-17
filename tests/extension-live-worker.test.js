@@ -220,12 +220,13 @@ test('extension-live worker: a message from another extension cannot ask for the
 
 // ── consent: the same data consent that lets a request go for screening ──
 //
-// Amendment 2: on a team-locked PC this message is what lets AI sites work in
-// the browser at all, so it is part of screening, not an optional indicator.
-// It goes out whenever the extension may talk to the Locke helper for screening
-// (data consent, including an organisation's `orgDataConsent`) on every build
-// and store copy. It does not wait for the optional technical consent, and with
-// no data consent it is not sent.
+// Amendment 2: this message is part of screening, not an optional indicator.
+// It matters only on a team-locked PC whose administrator has turned on Locke's
+// live-extension check; with the check off (the default) the proxy does not
+// look at it. It goes out whenever the extension may talk to the Locke helper
+// for screening (data consent, including an organisation's `orgDataConsent`)
+// on every build and store copy. It does not wait for the optional technical
+// consent, and with no data consent it is not sent.
 
 const EDGE_ADDONS_ID = 'lfmmhkkghindbnphkkfbhiinnanmmgjo';
 

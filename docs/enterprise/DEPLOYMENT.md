@@ -165,9 +165,15 @@ reads a user's own `HKCU` entry first, so Firefox cannot be locked to the machin
 
 ### What the extension says to the native host on a locked PC
 
-While a PC is team-locked, the Locke proxy leaves a browser's AI traffic to the
+While a PC is team-locked and its administrator has turned on Locke's
+live-extension check, the Locke proxy leaves a browser's AI traffic to the
 extension only if the extension in that browser is running right now and is
-allowed in private windows. The extension keeps one connection open to the
+allowed in private windows. The check is **off by default**. An administrator
+turns it on with the registry value `HKLM\SOFTWARE\Policies\Sonomos\Locke`
+`RequireLiveExtension` = 1 (DWORD), which the Locke installer writes when it is
+run with `LOCKE_REQUIRE_LIVE_EXTENSION=1`. With the check off the proxy does not
+look at the extension's message; the extension sends it either way. The
+extension keeps one connection open to the
 native host (the Locke helper on the same PC) and sends `{"type":"extension-live","v":1,"private_allowed":true|false}`
 when it starts, whenever the private-window setting could have changed, and
 then every 25 seconds while the connection is open (the host's rule is "at
@@ -215,8 +221,9 @@ nothing about the browser. The host writes the answer to a file for the proxy.
   section) and that is enough; the Edge Add-ons copy needs the member's own
   click on the consent page; the Chrome Web Store copy needs nothing extra. It
   does **not** wait for the optional technical consent (`orgTechnicalConsent`).
-  With no data consent nothing is sent and no connection is kept open, and the
-  proxy then does not hand that browser's traffic to the extension. The
+  With no data consent nothing is sent and no connection is kept open, and,
+  where the live-extension check is on, the proxy then does not hand that
+  browser's traffic to the extension. The
   presence beacon and the other optional indicators are still gated by the
   technical consent.
 - An older native host that does not know the message is left alone. It is

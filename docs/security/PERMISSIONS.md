@@ -65,8 +65,10 @@ setting could have changed, and then every 25 s while the port is open (a
 timer inside the extension; the 30 s alarm is the backstop). It carries no
 request, no page data, no settings and nothing about the browser, and it goes
 only to the Locke app on the same PC. On a team-locked Windows PC the host
-turns it into a small file the Locke proxy reads, to decide whether to leave a
-browser's AI traffic to this extension. It is part of screening, so it is sent
+turns it into a small file. The Locke proxy reads that file, to decide whether
+to leave a browser's AI traffic to this extension, only where the administrator
+has turned on Locke's live-extension check; with the check off (the default) the
+proxy does not look at it. It is part of screening, so it is sent
 under the same data consent that lets the extension send a request for
 screening (on Firefox, `orgDataConsent` from policy counts), on every build and
 store copy. It does not wait for the optional "technical" consent that gates

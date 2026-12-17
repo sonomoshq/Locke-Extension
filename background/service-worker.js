@@ -1018,7 +1018,8 @@ async function ensurePresenceAlarm() {
 // `private_allowed` is `extension.isAllowedIncognitoAccess()`. Chrome and Edge
 // call it "Allow in Incognito" / "Allow in InPrivate", Firefox "Run in Private
 // Windows". A read that fails is "not allowed": the safe direction for the
-// proxy, which only hands traffic to an extension that is allowed there.
+// proxy, which (when the administrator has turned on Locke's live-extension
+// check) only hands traffic to an extension that is allowed there.
 async function readPrivateAllowed() {
   try {
     if (typeof ext.extension?.isAllowedIncognitoAccess !== 'function') return null;
@@ -1031,12 +1032,13 @@ async function readPrivateAllowed() {
 // The same consent that lets the extension send a request to the Locke app for
 // screening: data consent (including `orgDataConsent` from an organisation's
 // policy), on every build and store copy. It does NOT wait for the optional
-// technical consent that gates the presence beacon: on a team-locked PC this
-// message is what lets AI sites work in the browser at all, so it is part of
-// screening, not an indicator, and it carries nothing about the browser. No
-// data consent: no message, no port, and the proxy does not hand that browser's
-// traffic to us. A build that needs no store consent (the Chrome Web Store
-// copy) has nothing to wait for.
+// technical consent that gates the presence beacon: this message is part of
+// screening, not an indicator, and it carries nothing about the browser. It
+// matters only on a team-locked PC whose administrator has turned on Locke's
+// live-extension check; with the check off (the default) the proxy does not
+// look at it. No data consent: no message, no port, and, where the check is on,
+// the proxy does not hand that browser's traffic to us. A build that needs no
+// store consent (the Chrome Web Store copy) has nothing to wait for.
 async function liveMayTalk() {
   if (!requiresDataConsent()) return true;
   const consent = await readDataConsent();

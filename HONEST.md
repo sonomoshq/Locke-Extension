@@ -494,19 +494,23 @@ verdict means no send. The residuals we accept and document:
   helper (the native host) on the same PC and says, every 25 seconds: "I am
   running, and I am (or am not) allowed in private windows." The message has
   no page data, no settings and no browser name. On Windows the
-  helper writes it to a small file, and the Locke proxy reads that file to
+  helper writes it to a small file. The message only matters on a team-locked
+  PC whose administrator has turned on Locke's live-extension check
+  (`RequireLiveExtension`); with the check off, which is the default, the proxy
+  does not look at it. With the check on, the proxy reads that file to
   decide whether to leave a browser's AI traffic to this extension. No file,
   an old file, or "not allowed in private windows" means the proxy does not
   leave it to us. What this does not do: **that file is one the member's own
-  account can write.** It stops the easy ways round (opening a private window
-  the extension is not allowed in, or pointing Firefox at a fake helper). It
-  does not stop a member who forges Locke's own files. Two more limits.
+  account can write.** With the check on, it stops the easy ways round (opening
+  a private window the extension is not allowed in, or pointing Firefox at a
+  fake helper). It does not stop a member who forges Locke's own files. Two
+  more limits.
   The message is part of screening, so it is sent under the same data consent
   that lets the extension send a request for screening (on Firefox an
   organisation's `orgDataConsent` counts), on every build and store copy; it
   does not wait for the optional "technical" consent. With no data consent
-  nothing is sent, and the proxy then does not hand that browser's traffic to
-  us. And this extension cannot make Chrome or Edge run in
+  nothing is sent, and, where the check is on, the proxy then does not hand
+  that browser's traffic to us. And this extension cannot make Chrome or Edge run in
   private windows: only the member can, in the browser's own extension
   settings. So when the helper's latest answer says the PC is team-locked and
   the extension is not allowed in private windows, the popup says so, with

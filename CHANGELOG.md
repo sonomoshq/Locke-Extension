@@ -64,10 +64,12 @@ strict SemVer.
   helper on the same PC and says so when it starts, when the private-window
   setting could have changed, and then every 25 seconds while the connection
   is open (`extension-live`; a yes/no about private windows and nothing else:
-  no browser name, no page data, no settings). Locke's proxy uses it to decide
-  whether to leave a browser's AI traffic to the extension. **It is part of
-  screening, not an optional indicator:** on a team-locked PC it is what lets
-  AI sites work in the browser at all. So it is sent whenever the extension
+  no browser name, no page data, no settings). It matters only on a team-locked
+  PC whose administrator has turned on Locke's live-extension check
+  (`RequireLiveExtension`). With the check off, which is the default, the proxy
+  does not look at it. With the check on, the proxy uses it to decide whether
+  to leave a browser's AI traffic to the extension. **It is part of screening,
+  not an optional indicator,** so it is sent whenever the extension
   may talk to Locke for screening, that is under the same data consent that
   lets it send a request for screening (on Firefox, an organisation's
   `orgDataConsent` counts), on every build and store copy. It does not wait for

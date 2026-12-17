@@ -572,10 +572,12 @@ export const BRIDGE_MSG = Object.freeze({
 
 // ── "this extension is running, here, now" ──────────────────────────
 //
-// On a team-locked PC the proxy hands a browser's AI traffic to this extension
-// only while the extension in THAT browser is running and is allowed in
-// private windows. The extension says so to the native host, which writes a
-// small record the proxy reads (shared/extension-live.js has the whole story).
+// On a team-locked PC whose administrator has turned on Locke's live-extension
+// check, the proxy hands a browser's AI traffic to this extension only while
+// the extension in THAT browser is running and is allowed in private windows.
+// With the check off (the default) the proxy does not read the record. The
+// extension says so to the native host, which writes a small record the proxy
+// reads (shared/extension-live.js has the whole story).
 //
 // The message: { type, v, private_allowed } — nothing about the browser. The
 // host answers { type: ACK, v: 1, team_locked: <bool> }; `team_locked` only
