@@ -5,6 +5,8 @@ import { createExtensionLive } from '../shared/extension-live.js';
 import { liveBrowserName } from '../shared/browser-info.js';
 import {
   BRIDGE_MSG,
+  EXTENSION_LIVE_BEAT_MS,
+  EXTENSION_LIVE_HEALTHY_MS,
   EXTENSION_LIVE_NO_ACK_STRIKES,
   EXTENSION_LIVE_RECONNECT_BASE_MS,
   EXTENSION_LIVE_RECONNECT_MAX_MS,
@@ -86,13 +88,12 @@ function makeHost({ reply = () => ({ type: 'extension-live-ack', v: 1 }), connec
   return host;
 }
 
-function make({ host = makeHost(), allowed = true, name = 'chrome', consent = true } = {}) {
+function make({ host = makeHost(), allowed = true, consent = true } = {}) {
   const clock = makeClock();
-  const state = { allowed, name, consent };
+  const state = { allowed, consent };
   const live = createExtensionLive({
     connect: () => host.connect(),
     readPrivateAllowed: async () => (typeof state.allowed === 'function' ? state.allowed() : state.allowed),
-    browser: () => state.name,
     mayTalk: async () => state.consent,
     now: clock.now,
     setTimer: (fn, ms) => clock.setTimer(fn, ms),
@@ -105,13 +106,14 @@ const sentOn = (port) => port.posted.filter((m) => m.type === 'extension-live');
 
 // ── the message ────────────────────────────────────────────────────
 
-test('extension-live: the message is exactly type, v, browser, private_allowed', async () => {
-  const { live, host } = make({ allowed: true, name: 'edge' });
+test('extension-live: the message is exactly type, v, private_allowed (Amendment 2: no browser)', async () => {
+  const { live, host } = make({ allowed: true });
   await live.announce();
   assert.equal(host.ports.length, 1);
   assert.deepEqual(host.ports[0].posted, [
-    { type: 'extension-live', v: 1, browser: 'edge', private_allowed: true }
+    { type: 'extension-live', v: 1, private_allowed: true }
   ]);
+  assert.deepEqual(Object.keys(host.ports[0].posted[0]), ['type', 'v', 'private_allowed']);
   assert.equal(BRIDGE_MSG.EXTENSION_LIVE, 'extension-live');
 });
 
@@ -127,15 +129,7 @@ test('extension-live: private_allowed is true only for a definite yes', async ()
   assert.equal(host.ports[0].posted[0].private_allowed, false);
 });
 
-test('extension-live: the browser name the build reports goes on the wire', async () => {
-  for (const name of ['chrome', 'edge', 'firefox']) {
-    const { live, host } = make({ name });
-    await live.announce();
-    assert.equal(host.ports[0].posted[0].browser, name);
-  }
-});
-
-test('extension-live: the browser name comes from the build first, the user-agent only to tell Edge from Chrome', () => {
+test('extension-live: the browser name is for the member hint only; it is never sent', () => {
   const chromeUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
   const edgeUa = `${chromeUa} Edg/140.0.0.0`;
   // The Firefox build decides Firefox whatever the string says.
@@ -200,7 +194,6 @@ test('extension-live: the beat brings a dropped port back even if the timer was 
   const live = createExtensionLive({
     connect: () => host.connect(),
     readPrivateAllowed: async () => true,
-    browser: () => 'chrome',
     now: clock.now,
     setTimer: () => 0,            // timers never fire: the worker was asleep
     clearTimer: () => {}
@@ -268,7 +261,7 @@ test('extension-live: a missing host (connect throws) never throws out of announ
   assert.ok(host.connects <= 8, `a host that is not installed was tried ${host.connects} times in five minutes`);
 });
 
-test('extension-live: the back-off is capped and an ack resets it', async () => {
+test('extension-live: the back-off is capped and a port that was acked AND lived 30 s resets it', async () => {
   let acking = false;
   const host = makeHost({ reply: () => (acking ? { type: 'extension-live-ack', v: 1 } : 'exit') });
   const { live, clock } = make({ host });
@@ -280,10 +273,11 @@ test('extension-live: the back-off is capped and an ack resets it', async () => 
   await live.announce();
   const reached = host.connects;
   assert.equal(host.ports.at(-1).closed, false, 'a host that acks keeps its port');
+  await clock.advance(EXTENSION_LIVE_HEALTHY_MS + 1);   // it has now proven itself
   host.ports.at(-1).hostExits();
   await tick();
   await clock.advance(EXTENSION_LIVE_RECONNECT_BASE_MS + 1);
-  assert.equal(host.connects, reached + 1, 'after an ack the very next drop reconnects at the short delay again');
+  assert.equal(host.connects, reached + 1, 'after a healthy port the very next drop reconnects at the short delay again');
 });
 
 test('extension-live: a dead port that throws on use is treated as a drop', async () => {
@@ -315,7 +309,6 @@ test('extension-live: a gate that throws counts as no consent', async () => {
   const live = createExtensionLive({
     connect: () => host.connect(),
     readPrivateAllowed: async () => true,
-    browser: () => 'chrome',
     mayTalk: async () => { throw new Error('storage unavailable'); }
   });
   await live.announce();
@@ -368,7 +361,6 @@ test('extension-live: onChange fires when private_allowed or team_locked changes
   const live = createExtensionLive({
     connect: () => host.connect(),
     readPrivateAllowed: async () => state.allowed,
-    browser: () => 'chrome',
     onChange: () => calls.push(`${live.state().privateAllowed}|${live.state().teamLocked}`),
     now: clock.now, setTimer: (fn, ms) => clock.setTimer(fn, ms), clearTimer: (h) => clock.clearTimer(h)
   });
@@ -392,7 +384,6 @@ test('extension-live: a listener that throws cannot break the port', async () =>
   const live = createExtensionLive({
     connect: () => host.connect(),
     readPrivateAllowed: async () => false,
-    browser: () => 'chrome',
     onChange: () => { throw new Error('listener bug'); }
   });
   await live.announce(); await tick();
@@ -410,4 +401,99 @@ test('extension-live: stop() closes the port and cancels the retry', async () =>
   assert.equal(clock.pending(), 0);
   await clock.advance(120_000);
   assert.equal(host.connects, 1);
+});
+
+// ── R12-3: a helper that acks and then dies must not be restarted for ever ──
+
+test('extension-live: a helper that acks and then dies at once is a strike, so no reconnect storm (R12-3)', async () => {
+  // The reviewer's case: the host answers the ack and exits straight away. An
+  // ack used to wipe the strike count, so the port was reopened every 2 s
+  // (29 starts in 60 s in a real browser).
+  const host = makeHost({ reply: () => ({ type: 'extension-live-ack', v: 1 }) });
+  const { live, clock } = make({ host });
+  const dieSoon = () => { for (const port of host.ports) if (!port.closed) port.hostExits(); };
+  await live.announce(); await tick(); dieSoon(); await tick();
+  const startsIn = async (ms) => {
+    const before = host.connects;
+    const end = ms;
+    for (let waited = 0; waited < end; waited += 1000) {
+      await clock.advance(1000);
+      dieSoon();
+      await tick();
+    }
+    return host.connects - before;
+  };
+  const firstMinute = await startsIn(60_000);
+  assert.ok(firstMinute <= 3, `acks-then-dies helper was started ${firstMinute + 1} times in the first minute`);
+  const nextTenMinutes = await startsIn(600_000);
+  assert.ok(nextTenMinutes <= 3, `then at most one every five minutes: ${nextTenMinutes} more starts in ten minutes`);
+});
+
+test('extension-live: a port that lived 30 s after its ack is healthy; one that did not is a strike (R12-3)', async () => {
+  const run = async (livedMs) => {
+    const host = makeHost();
+    const { live, clock } = make({ host });
+    // Two earlier strikes: the next unhealthy end would be the third.
+    host.reply = () => 'exit';
+    await live.announce(); await tick();
+    await clock.advance(EXTENSION_LIVE_RECONNECT_BASE_MS + 1);
+    host.reply = () => ({ type: 'extension-live-ack', v: 1 });
+    await clock.advance(EXTENSION_LIVE_RECONNECT_BASE_MS * 2 + 1);
+    const port = host.ports.at(-1);
+    assert.equal(port.closed, false, 'the third port is acked and open');
+    await clock.advance(livedMs);
+    const before = host.connects;
+    port.hostExits();
+    await tick();
+    await clock.advance(EXTENSION_LIVE_RECONNECT_BASE_MS + 1);
+    return host.connects - before;
+  };
+  assert.equal(await run(EXTENSION_LIVE_HEALTHY_MS), 1, 'lived 30 s: strikes wiped, reconnects after 2 s');
+  assert.equal(await run(EXTENSION_LIVE_HEALTHY_MS - 5_000), 0, 'lived 25 s: a strike, so the five-minute wait');
+});
+
+// ── R12-6: the beat is under 30 s ──────────────────────────────────
+
+test('extension-live: while the port is open the beat comes every 25 s, not every 30 (R12-6)', async () => {
+  const stamps = [];
+  const clock = makeClock();
+  const host = makeHost({ reply: () => { stamps.push(clock.now()); return { type: 'extension-live-ack', v: 1 }; } });
+  const live = createExtensionLive({
+    connect: () => host.connect(),
+    readPrivateAllowed: async () => true,
+    now: clock.now,
+    setTimer: (fn, ms) => clock.setTimer(fn, ms),
+    clearTimer: (h) => clock.clearTimer(h)
+  });
+  assert.equal(EXTENSION_LIVE_BEAT_MS, 25_000);
+  await live.announce();
+  await clock.advance(24_000);
+  assert.equal(stamps.length, 1, 'nothing before 25 s');
+  await clock.advance(2_000);
+  assert.equal(stamps.length, 2, 'the beat is 25 s after the last message');
+  await clock.advance(300_000);
+  assert.equal(host.connects, 1, 'on the same port');
+  const gaps = stamps.slice(1).map((t, i) => t - stamps[i]);
+  assert.ok(Math.max(...gaps) <= 25_000, `largest gap ${Math.max(...gaps)} ms`);
+  // The ceiling in the host's contract is "at least every 30 s".
+  assert.ok(Math.max(...gaps) < 30_000);
+});
+
+test('extension-live: a message sent for another reason re-arms the beat; closing, withdrawing consent or stop() ends it', async () => {
+  const { live, host, clock, state } = make();
+  await live.announce();
+  await clock.advance(20_000);
+  await live.announce();                       // e.g. the popup opened
+  await clock.advance(20_000);
+  assert.equal(sentOn(host.ports[0]).length, 2, '20 s after the last message: not yet');
+  await clock.advance(6_000);
+  assert.equal(sentOn(host.ports[0]).length, 3);
+  state.consent = false;
+  await live.announce();
+  assert.equal(clock.pending(), 0, 'consent withdrawn: no timer left running');
+  state.consent = true;
+  await live.announce();
+  assert.ok(clock.pending() >= 1);
+  live.stop();
+  assert.equal(clock.pending(), 0, 'stop() leaves nothing behind');
 });

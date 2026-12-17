@@ -10,14 +10,24 @@ strict SemVer.
 
 - **On a team-locked PC the extension tells Locke it is running, and whether
   it may run in private windows.** It keeps one connection open to the Locke
-  helper and says so when it starts, when the private-window setting could
-  have changed, and at least every 30 seconds (`extension-live`; browser
-  name and a yes/no, nothing else). Locke's proxy uses it to decide whether
-  to leave a browser's AI traffic to the extension. An older helper that does
-  not know the message is left alone and asked again at most every five
-  minutes. On Firefox and the Edge Add-ons copy it needs the optional
-  "technical" consent (`orgTechnicalConsent` for an organisation). No new
-  permission. Plainly: the file the helper writes can be edited by the
+  helper on the same PC and says so when it starts, when the private-window
+  setting could have changed, and then every 25 seconds while the connection
+  is open (`extension-live`; a yes/no about private windows and nothing else:
+  no browser name, no page data, no settings). Locke's proxy uses it to decide
+  whether to leave a browser's AI traffic to the extension. **It is part of
+  screening, not an optional indicator:** on a team-locked PC it is what lets
+  AI sites work in the browser at all. So it is sent whenever the extension
+  may talk to Locke for screening, that is under the same data consent that
+  lets it send a request for screening (on Firefox, an organisation's
+  `orgDataConsent` counts), on every build and store copy. It does not wait for
+  the optional "technical" consent (`orgTechnicalConsent`). With no data
+  consent it is not sent. The presence beacon and the other optional
+  indicators are gated exactly as before. An older helper that does not know
+  the message is left alone and asked again at most every five minutes. A
+  helper that answers and then dies at once is counted as a failure too: a
+  port counts as healthy only after it has lived 30 seconds, so it is started
+  a few times and then at most once every five minutes, not every two seconds.
+  No new permission. Plainly: the file the helper writes can be edited by the
   member; this closes the easy paths, not a determined member.
 
 - **The popup and the toolbar badge say when private windows are not

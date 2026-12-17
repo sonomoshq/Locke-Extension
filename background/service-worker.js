@@ -1007,7 +1007,7 @@ async function ensurePresenceAlarm() {
 // ── "This extension is running here, now" (team-locked PCs) ─────────
 //
 // One long-lived native-messaging port to the host, over which we say
-// `{ type: 'extension-live', v: 1, browser, private_allowed }`. The logic, the
+// `{ type: 'extension-live', v: 1, private_allowed }`. The logic, the
 // back-off and the old-host handling live in shared/extension-live.js; this is
 // the wiring: what the browser answers, when to speak, and who may be told.
 //
@@ -1024,23 +1024,24 @@ async function readPrivateAllowed() {
   }
 }
 
-// The same gate the presence beacon uses. Where a store policy asks for the
-// member's (or the organisation's) consent first (Firefox, the Edge Add-ons
-// copy), the browser type and the private-window setting are "technical"
-// information about the extension, so nothing is sent without that part of the
-// consent. No consent: no message, no port, and the proxy therefore does not
-// hand that browser's traffic to us. (An organisation that wants the hand-off
-// on Firefox sets `orgTechnicalConsent` too; see docs/enterprise/DEPLOYMENT.md.)
+// The same consent that lets the extension send a request to the Locke app for
+// screening: data consent (including `orgDataConsent` from an organisation's
+// policy), on every build and store copy. It does NOT wait for the optional
+// technical consent that gates the presence beacon: on a team-locked PC this
+// message is what lets AI sites work in the browser at all, so it is part of
+// screening, not an indicator, and it carries nothing about the browser. No
+// data consent: no message, no port, and the proxy does not hand that browser's
+// traffic to us. A build that needs no store consent (the Chrome Web Store
+// copy) has nothing to wait for.
 async function liveMayTalk() {
   if (!requiresDataConsent()) return true;
   const consent = await readDataConsent();
-  return consent.granted === true && consent.technical === true && consentIsCurrent(consent);
+  return consent.granted === true && consentIsCurrent(consent);
 }
 
 const extensionLive = createExtensionLive({
   connect: () => ext.runtime.connectNative(NATIVE_HOST),
   readPrivateAllowed,
-  browser: liveBrowser,
   mayTalk: liveMayTalk,
   lastError: () => ext.runtime.lastError,
   onChange: () => { void showPrivateWindowsHint(); }

@@ -9,13 +9,14 @@
 // what we say here into a small record file the proxy reads. Without it the
 // proxy screens the traffic itself, or blocks it.
 //
-// THE MESSAGE (exactly these four keys, nothing else):
+// THE MESSAGE (exactly these three keys, nothing else):
 //
 //   { "type": "extension-live", "v": 1,
-//     "browser": "chrome" | "edge" | "firefox",
 //     "private_allowed": <extension.isAllowedIncognitoAccess()> }
 //
-// It never carries or changes screening settings, page data or a request.
+// It says nothing about the browser (the helper can see which browser it is
+// talking to), and it never carries or changes screening settings, page data
+// or a request. It goes to the Locke app on the same PC and nowhere else.
 // The host answers { "type": "extension-live-ack", "v": 1, "team_locked": <bool> }.
 // `team_locked` is the host saying whether this PC is team-locked. It is read
 // ONLY to decide whether to show the member the private-windows hint
@@ -23,13 +24,25 @@
 // it. An ack without it (an older Locke), or no ack at all, means "not known",
 // and "not known" never shows the hint.
 //
+// WHO MAY SEND IT. The extension, whenever it is allowed to talk to the Locke
+// helper for screening at all: the same data consent that lets it send a
+// request for screening (including `orgDataConsent` set by an organisation's
+// policy), on every build and store copy. It does not wait for the optional
+// technical / connection-indicators consent, because on a team-locked PC this
+// message is what lets AI sites work in the browser at all: it is part of
+// screening, not an indicator. No data consent, no message and no port.
+//
 // WHEN. As soon as the port opens (start-up, and every reconnect); again on
 // every trigger that could change `private_allowed` (the caller wires those:
-// permission changes, the popup opening, a consent change); and at least every
-// 30 s from an alarm. The port itself keeps a Chromium service worker awake
-// while the host lives; the alarm is what wakes a worker that did go to sleep
-// and brings the port back. Both together keep the beat while the browser is
-// open.
+// permission changes, the popup opening, a consent change); and then at least
+// every EXTENSION_LIVE_BEAT_MS (25 s) from a timer inside this module for as
+// long as the port is open. The host's rule is "at least every 30 s", and a
+// browser alarm cannot be set below 30 s (it measured 29 to 31 s), so the
+// alarm alone would sometimes miss it. The alarm stays as the backstop: the
+// open port keeps a Chromium service worker awake, so the timer runs; if the
+// worker did go to sleep anyway, the 30 s alarm wakes it and brings the port
+// back, and in that one case the gap can be a little over 25 s but is still
+// about 30 s.
 //
 // OLD HOSTS. A host from before this message either answers with an error,
 // answers something we do not know, or exits. None of that may hurt:
@@ -37,8 +50,13 @@
 //   * a port that dies without ever acking counts as a strike, the delay
 //     doubles (2 s, 4 s, 8 s, ..., 60 s) and after three strikes in a row we
 //     also wait five minutes;
-//   * an ack resets all of it.
-// So an old host costs at most one short-lived host process every five minutes.
+//   * a port only counts as healthy once it has lived EXTENSION_LIVE_HEALTHY_MS
+//     (30 s) AFTER being acked. Only then is the slate wiped. A helper that
+//     acks and then dies at once is a strike like any other, so it cannot be
+//     restarted every two seconds for ever (a reviewer measured 29 starts in a
+//     minute when an ack alone cleared the count).
+// So an old or broken host costs a handful of short-lived processes, then at
+// most one every five minutes.
 //
 // WHAT IT IS NOT. It is not a security boundary. The record the host writes is
 // a file the member's own account can write; this closes the no-effort paths
@@ -51,6 +69,8 @@
 import {
   BRIDGE_MSG,
   EXTENSION_LIVE_ACK,
+  EXTENSION_LIVE_BEAT_MS,
+  EXTENSION_LIVE_HEALTHY_MS,
   EXTENSION_LIVE_NO_ACK_STRIKES,
   EXTENSION_LIVE_RECONNECT_BASE_MS,
   EXTENSION_LIVE_RECONNECT_MAX_MS,
@@ -61,8 +81,7 @@ import {
 export function createExtensionLive({
   connect,              // () => native port (ext.runtime.connectNative(host))
   readPrivateAllowed,   // async () => true | false | null (null: could not read)
-  browser,              // () => 'chrome' | 'edge' | 'firefox'
-  mayTalk = async () => true, // async () => boolean — the data-consent gate
+  mayTalk = async () => true, // async () => boolean — the data-consent gate (screening consent)
   lastError = () => null,     // () => the browser's native-port error, if any
   onChange = () => {},  // () => void — private_allowed or team_locked changed
   now = Date.now,
@@ -72,7 +91,9 @@ export function createExtensionLive({
   let port = null;
   let handlers = null;      // the listeners on `port`, kept to remove them
   let acked = false;        // has THIS port been acked?
-  let strikes = 0;          // ports in a row that ended without an ack
+  let ackedAt = 0;          // when THIS port was first acked (ms since epoch)
+  let strikes = 0;          // ports in a row that were not healthy (see endedUnhealthy)
+  let beatTimer = null;     // the 25 s beat while a port is open
   let nextAttemptAt = 0;    // not before this (ms since epoch)
   let retryTimer = null;
   let privateAllowed = null;
@@ -87,7 +108,6 @@ export function createExtensionLive({
     return {
       type: BRIDGE_MSG.EXTENSION_LIVE,
       v: EXTENSION_LIVE_VERSION,
-      browser: browser(),
       private_allowed: privateAllowed === true
     };
   }
@@ -98,6 +118,8 @@ export function createExtensionLive({
     port = null;
     handlers = null;
     acked = false;
+    ackedAt = 0;
+    clearBeat();
     // The lock answer belongs to the port that gave it. A port that is gone
     // says nothing, and "nothing" never shows the hint.
     teamLocked = null;
@@ -122,6 +144,22 @@ export function createExtensionLive({
     if (retryTimer !== null) { clearTimer(retryTimer); retryTimer = null; }
   }
 
+  function clearBeat() {
+    if (beatTimer !== null) { clearTimer(beatTimer); beatTimer = null; }
+  }
+
+  // Say it again within EXTENSION_LIVE_BEAT_MS of the last time, for as long as
+  // the port is open. Every send re-arms it, so a burst of triggers does not
+  // pile timers up.
+  function armBeat() {
+    clearBeat();
+    beatTimer = setTimer(() => {
+      beatTimer = null;
+      void announce();
+    }, EXTENSION_LIVE_BEAT_MS);
+    try { beatTimer?.unref?.(); } catch { /* not a Node timer */ }
+  }
+
   // Wait `delay` ms before the next attempt. Short waits get a timer (the
   // worker is awake: it holds the port or just lost it); long ones are left to
   // the 30 s alarm, so a sleeping worker is not kept awake for nothing.
@@ -139,22 +177,38 @@ export function createExtensionLive({
     }
   }
 
-  function endedWithoutAck() {
+  // A port ended. It was healthy only if it was acked AND then lived long
+  // enough; anything else is a strike. (A port that never acked, or acked and
+  // died within seconds, is the same thing to us: a host that cannot be relied
+  // on yet.)
+  function endedUnhealthy() {
     strikes += 1;
     if (strikes >= EXTENSION_LIVE_NO_ACK_STRIKES) backOff(EXTENSION_LIVE_UNSUPPORTED_RETRY_MS);
     else backOff(Math.min(EXTENSION_LIVE_RECONNECT_MAX_MS, EXTENSION_LIVE_RECONNECT_BASE_MS * 2 ** (strikes - 1)));
   }
 
+  // The port is gone. `wasAcked` and `lived` were read BEFORE dropPort cleared
+  // them.
+  function portEnded(wasAcked, ackedFor) {
+    if (wasAcked && ackedFor >= EXTENSION_LIVE_HEALTHY_MS) {
+      strikes = 0;
+      backOff(EXTENSION_LIVE_RECONNECT_BASE_MS);
+    } else {
+      endedUnhealthy();
+    }
+  }
+
   function post() {
     try {
       port.postMessage(build());
+      armBeat();
       return true;
     } catch {
       // A port whose host already left throws on use. Same as a disconnect.
       const wasAcked = acked;
+      const ackedFor = wasAcked ? now() - ackedAt : 0;
       dropPort();
-      if (wasAcked) { strikes = 0; backOff(EXTENSION_LIVE_RECONNECT_BASE_MS); }
-      else endedWithoutAck();
+      portEnded(wasAcked, ackedFor);
       return false;
     }
   }
@@ -165,17 +219,19 @@ export function createExtensionLive({
     try {
       p = connect();
     } catch {
-      endedWithoutAck();
+      endedUnhealthy();
       return false;
     }
-    if (!p) { endedWithoutAck(); return false; }
+    if (!p) { endedUnhealthy(); return false; }
     const mine = {
       onMessage(message) {
         if (p !== port) return;
         if (message && message.type === EXTENSION_LIVE_ACK) {
+          // An ack makes the port healthy only after it has lived a while
+          // (portEnded). It does NOT clear the strikes: a helper that acks and
+          // then dies must not be restarted every couple of seconds.
+          if (!acked) ackedAt = now();
           acked = true;
-          strikes = 0;
-          nextAttemptAt = 0;
           // The LATEST ack decides: a boolean is the answer, anything else
           // (a missing field from an older Locke, a non-boolean) is "not known".
           teamLocked = typeof message.team_locked === 'boolean' ? message.team_locked : null;
@@ -195,20 +251,21 @@ export function createExtensionLive({
         try { void (lastError() || p.error); } catch { /* nothing to read */ }
         if (p !== port) return;
         const wasAcked = acked;
+        const ackedFor = wasAcked ? now() - ackedAt : 0;
         dropPort();
-        if (wasAcked) { strikes = 0; backOff(EXTENSION_LIVE_RECONNECT_BASE_MS); }
-        else endedWithoutAck();
+        portEnded(wasAcked, ackedFor);
       }
     };
     port = p;
     handlers = mine;
     acked = false;
+    ackedAt = 0;
     try {
       p.onMessage.addListener(mine.onMessage);
       p.onDisconnect.addListener(mine.onDisconnect);
     } catch {
       dropPort();
-      endedWithoutAck();
+      endedUnhealthy();
       return false;
     }
     return post();

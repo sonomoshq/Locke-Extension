@@ -566,23 +566,31 @@ export const BRIDGE_MSG = Object.freeze({
 // private windows. The extension says so to the native host, which writes a
 // small record the proxy reads (shared/extension-live.js has the whole story).
 //
-// The message: { type, v, browser, private_allowed }. `browser` is exactly one
-// of 'chrome' | 'edge' | 'firefox'. The host answers { type: ACK, v: 1,
-// team_locked: <bool> }; `team_locked` only decides whether the member sees the
-// private-windows hint in the popup, never anything about screening.
+// The message: { type, v, private_allowed } — nothing about the browser. The
+// host answers { type: ACK, v: 1, team_locked: <bool> }; `team_locked` only
+// decides whether the member sees the private-windows hint in the popup, never
+// anything about screening.
 export const EXTENSION_LIVE_VERSION = 1;
 export const EXTENSION_LIVE_ACK = 'extension-live-ack';
 // Its own alarm: the health alarm backs off when Locke is down, and this one
-// must not (same reason PRESENCE_ALARM is separate). 0.5 min is the MV3 floor;
-// the contract with the host is "at least every 30 s".
+// must not (same reason PRESENCE_ALARM is separate). 0.5 min is the MV3 floor
+// and it was measured at 29 to 31 s, so the alarm alone cannot keep "at least
+// every 30 s". It is the backstop that wakes a sleeping worker. While the port
+// is open a timer inside the worker beats every EXTENSION_LIVE_BEAT_MS.
 export const EXTENSION_LIVE_ALARM = 'sonomos-extension-live';
 export const EXTENSION_LIVE_PERIOD_MINUTES = 0.5;
+export const EXTENSION_LIVE_BEAT_MS = 25_000;
+// A port counts as healthy (and the strike count is wiped) only after it has
+// been acked AND then lived this long. An ack alone is not enough: a helper
+// that acks and dies at once must not be restarted every two seconds.
+export const EXTENSION_LIVE_HEALTHY_MS = 30_000;
 // Reconnect back-off for the one long-lived port: 2 s, 4 s, 8 s ... capped at
 // 60 s. It restarts from 2 s the moment a port gets an ack.
 export const EXTENSION_LIVE_RECONNECT_BASE_MS = 2_000;
 export const EXTENSION_LIVE_RECONNECT_MAX_MS = 60_000;
 // A host that answers with anything but an ack (an old host: an error or an
-// unknown reply), or that dies three times in a row without ever acking, is
+// unknown reply), or whose port dies three times in a row before it has been
+// acked and lived EXTENSION_LIVE_HEALTHY_MS, is
 // treated as "does not understand this". We stop trying quickly and try again
 // every five minutes, so an old host costs one short-lived process per five
 // minutes and no reconnect storm.

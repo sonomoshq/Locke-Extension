@@ -14,6 +14,14 @@ import { NATIVE_HOST, STATE_KEY } from '../shared/constants.js';
 // Like tests/service-worker.test.js this file is its own process, so the one
 // import of the worker below is ours.
 
+// The worker measures how long a port lived after its ack (a port is healthy
+// only after 30 s). Tests cannot wait 30 s per port, so the worker's clock is
+// this one: real time plus whatever a test has skipped ahead.
+let clockSkew = 0;
+const realNow = Date.now.bind(Date);
+Date.now = () => realNow() + clockSkew;
+const proveHealthy = () => { clockSkew += 31_000; };
+
 const store = { local: {}, session: {} };
 let incognitoAllowed = false;
 let nativeHandler = (payload) => (payload.type === 'extension-live'
@@ -124,9 +132,9 @@ test('extension-live worker: on start-up one port opens to the Locke host and sa
   assert.equal(ports.length, 1, 'one long-lived port');
   assert.equal(ports[0].host, NATIVE_HOST);
   assert.deepEqual(ports[0].port.posted[0], {
-    type: 'extension-live', v: 1, browser: 'chrome', private_allowed: false
+    type: 'extension-live', v: 1, private_allowed: false
   });
-  assert.deepEqual(Object.keys(ports[0].port.posted[0]), ['type', 'v', 'browser', 'private_allowed']);
+  assert.deepEqual(Object.keys(ports[0].port.posted[0]), ['type', 'v', 'private_allowed']);
   assert.equal(ports[0].port.closed, false);
 });
 
@@ -196,32 +204,42 @@ test('extension-live worker: a message from another extension cannot ask for the
   assert.equal(answer, 'no-answer');
 });
 
-// ── Firefox / Edge Add-ons: nothing without the technical part of consent ──
+// ── consent: the same data consent that lets a request go for screening ──
+//
+// Amendment 2: on a team-locked PC this message is what lets AI sites work in
+// the browser at all, so it is part of screening, not an optional indicator.
+// It goes out whenever the extension may talk to the Locke helper for screening
+// (data consent, including an organisation's `orgDataConsent`) on every build
+// and store copy. It does not wait for the optional technical consent, and with
+// no data consent it is not sent.
 
-test('extension-live worker: where store consent applies, nothing is sent without the technical consent', async () => {
+const EDGE_ADDONS_ID = 'lfmmhkkghindbnphkkfbhiinnanmmgjo';
+
+async function sendsUnder(consent) {
+  proveHealthy();
+  openLivePort()?.hostExits();
+  await sleep(2100);
+  const before = liveMessages().length;
+  if (consent === undefined) delete store.local.dataSharingConsent;
+  else store.local.dataSharingConsent = consent;
+  registered.alarm({ name: LIVE_ALARM });
+  await settle();
+  return { sent: liveMessages().length - before, open: openLivePort() !== undefined };
+}
+
+test('extension-live worker: Firefox: no data consent sends nothing; data consent alone sends it; the technical part is not needed', async () => {
   chrome.runtime.getBrowserInfo = async () => ({ name: 'Firefox' });   // makes this the Firefox build
   chrome.permissions.getAll = async () => ({});
   try {
-    openLivePort()?.hostExits();
-    await settle();
-    const sentBefore = liveMessages().length;
-    store.local.dataSharingConsent = undefined;
-    registered.alarm({ name: LIVE_ALARM });
-    await settle();
-    assert.equal(liveMessages().length, sentBefore, 'no consent: nothing is said');
-    assert.equal(openLivePort(), undefined, 'and no port is held open');
-
-    store.local.dataSharingConsent = { version: 1, granted: true, technical: false };
-    registered.alarm({ name: LIVE_ALARM });
-    await settle();
-    assert.equal(liveMessages().length, sentBefore, 'data consent without the technical part: still nothing');
-
-    store.local.dataSharingConsent = { version: 1, granted: true, technical: true };
-    registered.alarm({ name: LIVE_ALARM });
-    await settle();
-    assert.equal(liveMessages().length, sentBefore + 1);
-    assert.equal(lastLiveMessage().browser, 'firefox');
-    assert.ok(openLivePort());
+    assert.deepEqual(await sendsUnder(undefined), { sent: 0, open: false }, 'no consent: nothing is said and no port is held open');
+    assert.deepEqual(await sendsUnder({ version: 1, granted: false, technical: true }), { sent: 0, open: false }, 'declined: nothing');
+    const dataOnly = await sendsUnder({ version: 1, granted: true, technical: false });
+    assert.equal(dataOnly.sent, 1, 'data consent without the technical part: it is sent');
+    assert.equal(dataOnly.open, true);
+    assert.deepEqual(Object.keys(lastLiveMessage()), ['type', 'v', 'private_allowed'], 'and it says nothing about the browser');
+    const both = await sendsUnder({ version: 1, granted: true, technical: true });
+    assert.equal(both.sent, 1);
+    assert.deepEqual(Object.keys(lastLiveMessage()), ['type', 'v', 'private_allowed']);
   } finally {
     delete chrome.runtime.getBrowserInfo;
     delete chrome.permissions.getAll;
@@ -229,11 +247,52 @@ test('extension-live worker: where store consent applies, nothing is sent withou
   }
 });
 
+test('extension-live worker: Firefox: an organisation\'s orgDataConsent (policy) is enough, with no technical consent', async () => {
+  chrome.runtime.getBrowserInfo = async () => ({ name: 'Firefox' });
+  chrome.permissions.getAll = async () => ({});
+  const realManaged = chrome.storage.managed.get;
+  chrome.storage.managed.get = async () => ({ orgDataConsent: true, orgDataConsentVersion: 1 });
+  try {
+    const result = await sendsUnder(undefined);
+    assert.equal(result.sent, 1, 'policy consent alone: sent');
+    assert.equal(result.open, true);
+    assert.deepEqual(Object.keys(lastLiveMessage()), ['type', 'v', 'private_allowed']);
+  } finally {
+    chrome.storage.managed.get = realManaged;
+    delete chrome.runtime.getBrowserInfo;
+    delete chrome.permissions.getAll;
+    delete store.local.dataSharingConsent;
+  }
+});
+
+test('extension-live worker: Edge Add-ons copy: needs the member\'s data consent, not the technical part', async () => {
+  const realId = chrome.runtime.id;
+  chrome.runtime.id = EDGE_ADDONS_ID;
+  try {
+    assert.deepEqual(await sendsUnder(undefined), { sent: 0, open: false });
+    const dataOnly = await sendsUnder({ version: 1, granted: true, technical: false });
+    assert.equal(dataOnly.sent, 1);
+    assert.equal(dataOnly.open, true);
+  } finally {
+    chrome.runtime.id = realId;
+    delete store.local.dataSharingConsent;
+  }
+});
+
+test('extension-live worker: Chrome Web Store copy (no store consent) sends it with nothing extra', async () => {
+  // This is the default test build: not Firefox, not the Edge Add-ons id.
+  const result = await sendsUnder(undefined);
+  assert.equal(result.sent, 1);
+  assert.equal(result.open, true);
+  assert.deepEqual(Object.keys(lastLiveMessage()), ['type', 'v', 'private_allowed']);
+});
+
 // ── the private-windows hint ───────────────────────────────────────
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function newPortWith(handler) {
   nativeHandler = handler;
+  proveHealthy();                              // the old port has lived long enough to count as healthy
   openLivePort()?.hostExits();
   await sleep(2100);                           // the short reconnect back-off
   registered.alarm({ name: LIVE_ALARM });

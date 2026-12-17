@@ -59,15 +59,18 @@ templates, the host, `shared/constants.js`, and
 `tests/constants.test.js`.
 
 It also keeps **one long-lived port** to the same host, over which the
-extension says `{ "type": "extension-live", "v": 1, "browser": "chrome" |
-"edge" | "firefox", "private_allowed": true | false }`: as soon as the port
-opens, whenever the private-window setting could have changed, and at
-least every 30 s. It carries no request, no page data and no settings. On a
-team-locked Windows PC the host turns it into a small file the Locke proxy
-reads, to decide whether to leave a browser's AI traffic to this extension.
-Where a store policy asks for consent first (Firefox, the Edge Add-ons
-copy) it is sent only with the optional "technical" part of that consent,
-like the presence beacon. An older host that does not know the message is
+extension says `{ "type": "extension-live", "v": 1, "private_allowed":
+true | false }`: as soon as the port opens, whenever the private-window
+setting could have changed, and then every 25 s while the port is open (a
+timer inside the extension; the 30 s alarm is the backstop). It carries no
+request, no page data, no settings and nothing about the browser, and it goes
+only to the Locke app on the same PC. On a team-locked Windows PC the host
+turns it into a small file the Locke proxy reads, to decide whether to leave a
+browser's AI traffic to this extension. It is part of screening, so it is sent
+under the same data consent that lets the extension send a request for
+screening (on Firefox, `orgDataConsent` from policy counts), on every build and
+store copy. It does not wait for the optional "technical" consent that gates
+the presence beacon. With no data consent it is not sent. An older host that does not know the message is
 tolerated: it is asked again no more than every five minutes. That file is
 one the member's own account can write, so this closes the easy paths (a
 private window the extension is not allowed in), not a determined member.
