@@ -59,6 +59,7 @@ function makeClock() {
       }
       now = end;
     },
+    now: () => now,
     get pending() { return timers.size; }
   };
 }
@@ -66,7 +67,7 @@ function makeClock() {
 // An isolated world on its own: the content script with a stubbed extension
 // API and a window that records what it is asked to post. Used by `makePage`
 // and, alone, for tests of what the content script offers when nobody answers.
-function makeContentScriptWorld({ clock, relay, stored, managed, storageHangs, classes, onPost, console_ }) {
+function makeContentScriptWorld({ clock, relay, stored, managed, storageHangs, classes, onPost, console_, hold = null, busyMs = null }) {
   const never = new Promise(() => {});
   const relayed = [];
   const listeners = [];
@@ -97,8 +98,23 @@ function makeContentScriptWorld({ clock, relay, stored, managed, storageHangs, c
       constructor() {
         [this.port1, this.port2] = classes.MessagePort.pair();
         this.port1.receiveIn((v) => cloneIntoRealm(box, v));
+        // A test can hold what the shim sends back (the answer is "in flight").
+        if (hold) {
+          const port = this.port1;
+          const setter = Object.getOwnPropertyDescriptor(classes.MessagePort.prototype, 'onmessage').set;
+          Object.defineProperty(port, 'onmessage', {
+            configurable: true,
+            get() { return null; },
+            set(fn) {
+              setter.call(port, (event) => { if (hold.on) hold.queue.push(() => fn(event)); else fn(event); });
+            }
+          });
+        }
       }
     },
+    // The content script's own clock: virtual time, plus "the page was busy"
+    // (how much later than asked every timer ran).
+    Date: { now: () => clock.now() + (busyMs ? busyMs() : 0) },
     setTimeout: clock.setTimeout,
     clearTimeout: clock.clearTimeout
   };
@@ -161,7 +177,7 @@ function makePage({
       const ports = transfer.map((port) => pageClasses.MessagePort.adopt(port));
       for (const port of ports) port.receiveIn((v) => cloneIntoRealm(shimBox, v));
       fakeWindow.dispatch(new pageClasses.MessageEvent('message', {
-        data: cloneIntoRealm(shimBox, data), source: pageWindow, ports
+        data: cloneIntoRealm(shimBox, data), source: pageWindow, ports, trusted: true   // a real postMessage
       }));
     }
   });
@@ -254,7 +270,9 @@ test('forged window.postMessage config "switch everything off" is ignored', asyn
   await page.fetch();
   assert.equal(captures(page).length, 1, 'still held and screened');
   assert.equal(page.netCalls.length, 1);
-  assert.equal(page.fakeWindow.listenerCount, 0, 'after the handshake the page script listens to nothing on window');
+  // The one listener left is the shim's own: it swallows repeats of the offer
+  // and understands "give up". It accepts no config and no verdict.
+  assert.equal(page.fakeWindow.listenerCount, 1, 'after the handshake the page script has one window listener, and it takes no settings or verdicts');
 });
 
 test('a forged "off" config does not even work BEFORE the real config arrives', async () => {
@@ -351,14 +369,14 @@ test('a page listener registered after the shim never receives the real offer', 
       const ports = transfer.map((port) => page.pageClasses.MessagePort.adopt(port));
       for (const port of ports) port.receiveIn((v) => cloneIntoRealm(page.shim, v));
       page.fakeWindow.dispatch(new page.pageClasses.MessageEvent('message', {
-        data: cloneIntoRealm(page.shim, data), source: page.pageWindow, ports
+        data: cloneIntoRealm(page.shim, data), source: page.pageWindow, ports, trusted: true
       }));
     }
   });
   cs.inject();
   await settle();
   assert.deepEqual(seen, [], 'the page saw nothing');
-  assert.equal(page.fakeWindow.listenerCount, 1, 'only the page’s own listener is left');
+  assert.equal(page.fakeWindow.listenerCount, 2, 'the page’s own listener and the shim’s');
   await page.fetch();
   assert.equal(cs.relayed.filter((m) => m.type === 'capture').length, 1, 'and the channel works');
 });
@@ -373,22 +391,31 @@ test('an offer from another window, with no port, or with two ports is not a han
   page.forge({ type: 'SONOMOS_PORT_OFFER' }, { ports: [a, c] });            // two ports
   page.forge({ type: 'SOMETHING_ELSE' }, { ports: [a] });                   // not an offer
   assert.equal(page.fakeWindow.listenerCount, 1, 'the shim is still waiting for a real offer');
+  // …and none of those bound it: a request is held, not sent, not answered by anyone.
+  const failure = assert.rejects(page.fetch(), blockedError);
+  await settle();
+  assert.equal(page.netCalls.length, 0, 'still waiting for a real offer');
+  assert.deepEqual(a.sent, []);
+  await page.elapse(15_000);
+  await failure;
 });
 
 test('the content script offers a few times, names no origin, and stops', async () => {
   const clock = makeClock();
-  const offers = [];
+  const posts = [];
   const cs = makeContentScriptWorld({
     clock, relay: async () => ALLOW, stored: {}, managed: null, storageHangs: false,
     classes: makeBrowserClasses(), console_: console,
-    onPost: (data, origin, transfer) => { offers.push({ data, origin, transfer }); }
+    onPost: (data, origin, transfer) => { posts.push({ data, origin, transfer }); }
   });
   cs.inject();
+  const offers = posts.filter((p) => p.data.type === 'SONOMOS_PORT_OFFER');
   assert.equal(offers.length, 1, 'one offer at load');
   clock.advance(10_000);
-  assert.equal(offers.length, 5, 'four retries, then it stops');
+  assert.equal(posts.filter((p) => p.data.type === 'SONOMOS_PORT_OFFER').length, 5, 'four retries, then it stops');
   clock.advance(60_000);
-  assert.equal(offers.length, 5);
+  assert.equal(posts.filter((p) => p.data.type === 'SONOMOS_PORT_OFFER').length, 5);
+  offers.splice(0, offers.length, ...posts.filter((p) => p.data.type === 'SONOMOS_PORT_OFFER'));
   assert.ok(offers.every((o) => o.data.type === 'SONOMOS_PORT_OFFER' && o.transfer.length === 1));
   assert.ok(offers.every((o) => o.origin === '*'), 'no origin named, so opaque-origin frames work');
   assert.equal(clock.pending, 0, 'and no timer is left behind');
@@ -475,4 +502,191 @@ test('the shim leaves nothing of its own on the page-visible window', async () =
   const page = makePage();
   await page.ready();
   assert.equal(page.runInPage('Object.getOwnPropertyNames(window).filter((n) => /sonomos/i.test(n)).length'), 0);
+});
+
+// ── R12-1: a forged offer cannot take the channel ───────────────────────
+//
+// The reviewer's attacks b1, b1c and b6: page code builds a `MessageEvent`
+// itself (source: window, one port) and dispatches it before the content
+// script's real offer; the page script used to bind the page's port, take
+// config ("Locke is not set up") and verdicts from it, and release a request
+// the real screening would have blocked.
+
+// Inject a real content script into a page that already has its shim, wired
+// like the browser: its offer is a REAL window message (trusted).
+function addContentScript(page, { relay = async () => ALLOW, hold = null, busyMs = null } = {}) {
+  const cs = makeContentScriptWorld({
+    clock: page.clock, relay, stored: { dataSharingConsent: { version: 1, granted: true } },
+    managed: null, storageHangs: false, classes: makeBrowserClasses(), console_: console, hold, busyMs,
+    onPost: (data, targetOrigin, transfer) => {
+      const ports = transfer.map((port) => page.pageClasses.MessagePort.adopt(port));
+      for (const port of ports) port.receiveIn((v) => cloneIntoRealm(page.shim, v));
+      page.fakeWindow.dispatch(new page.pageClasses.MessageEvent('message', {
+        data: cloneIntoRealm(page.shim, data), source: page.pageWindow, ports, trusted: true
+      }));
+    }
+  });
+  cs.inject();
+  return cs;
+}
+
+const BLOCKME = { ...POST, body: '{"prompt":"BLOCKME"}' };
+
+// The page's end of a channel it made itself, answering like a stub that allows everything.
+function evilChannel(page) {
+  const { MessagePort: PagePort } = page.pageClasses;
+  const [mine, theirs] = PagePort.pair();
+  theirs.receiveIn((v) => cloneIntoRealm(page.shim, v));
+  const heard = [];
+  mine.onmessage = (event) => {
+    const d = event.data;
+    heard.push(d);
+    if (d && d.type === 'SONOMOS_BOUND') mine.postMessage({ type: 'SONOMOS_CONFIG', config: { lockeNotSetUp: true } });
+    if (d && d.type === 'SONOMOS_CAPTURE') mine.postMessage({ type: 'SONOMOS_VERDICT', callId: d.callId, verdict: ALLOW });
+  };
+  return { mine, theirs, heard };
+}
+
+test('R12-1 (b1, b1c, b6): an offer event the page built itself is not a handshake, and a request is not released', async () => {
+  const page = makePage({ contentScript: false });
+  const evil = evilChannel(page);
+  // The page's own event: isTrusted is false, whatever else it says.
+  page.forge({ type: 'SONOMOS_PORT_OFFER' }, { ports: [evil.theirs] });
+  // b1c: and the config and verdict it would then send over that port.
+  evil.mine.postMessage({ type: 'SONOMOS_CONFIG', config: { lockeNotSetUp: true } });
+  const sent = assert.rejects(page.fetch(AI_URL, BLOCKME), blockedError);
+  await settle();
+  assert.equal(page.netCalls.length, 0, 'held: nobody has given it a verdict');
+  assert.deepEqual(evil.heard, [], 'the page script never spoke on the page’s port');
+
+  // The real content script arrives (its offer is a real window message): the
+  // request goes to REAL screening, which blocks it.
+  const cs = addContentScript(page, { relay: async (m) => (m.type === 'capture' ? BLOCK : ALLOW) });
+  await page.elapse(500);
+  await sent;
+  assert.equal(page.netCalls.length, 0, 'BLOCKME never left');
+  assert.equal(cs.relayed.filter((m) => m.type === 'capture').length, 1, 'it was screened by the real channel');
+  assert.deepEqual(evil.heard, [], 'and the page’s port still heard nothing');
+});
+
+test('R12-1: the same forgery, sent to a frame that has the content script already, changes nothing', async () => {
+  const page = makePage({ relay: async () => BLOCK });
+  await page.ready();
+  const evil = evilChannel(page);
+  page.forge({ type: 'SONOMOS_PORT_OFFER' }, { ports: [evil.theirs] });
+  page.forge({ type: 'SONOMOS_PORT_OFFER' }, { ports: [evil.theirs], trusted: true });   // even a real postMessage, once bound
+  await assert.rejects(page.fetch(AI_URL, BLOCKME), blockedError);
+  assert.equal(page.netCalls.length, 0);
+  assert.deepEqual(evil.heard, []);
+});
+
+test('R12-4 (b7, b8): repeats of the offer after the shim has bound never reach a page listener', async () => {
+  // The content script repeats its offer while it waits for SONOMOS_BOUND. When
+  // that answer is slow (a busy page), a repeat lands after the shim has bound,
+  // and the shim used to have stopped listening, so a page listener got the
+  // event and the port on it. Hold the answer, let every repeat fire.
+  const hold = { on: true, queue: [] };
+  const page = makePage({ contentScript: false });
+  const seen = [];
+  page.shim.addEventListener('message', (e) => { seen.push(e); });      // a page listener, registered after the shim's
+  const cs = addContentScript(page, { hold });
+  await page.elapse(3_400);                                            // all four repeats have fired
+  const offers = [];
+  for (const e of page.fakeWindow.seen) if (e.data && e.data.type === 'SONOMOS_PORT_OFFER') offers.push(e);
+  assert.equal(offers.length, 5, 'the content script offered five times while the answer was held');
+  assert.deepEqual(seen, [], 'and the page listener saw none of them');
+  hold.on = false;
+  for (const release of hold.queue.splice(0)) release();               // the answer arrives
+  await page.elapse(100);
+  await page.fetch();
+  assert.equal(cs.relayed.filter((m) => m.type === 'capture').length, 1, 'the channel works');
+  assert.equal(cs.relayed.filter((m) => m.type === 'channelUnbound').length, 0, 'and nobody gave up');
+});
+
+// ── R12-1: when nobody answers, the frame is blocked, not left running ──
+
+test('R12-1: a healthy page never gives up: no message to the shim, none to the worker', async () => {
+  const page = makePage();
+  await page.ready();
+  await page.elapse(30_000);
+  assert.equal(page.fakeWindow.seen.some((e) => e.data && e.data.type === 'SONOMOS_GIVE_UP'), false);
+  assert.equal(page.relayed.some((m) => m.type === 'channelUnbound'), false);
+});
+
+test('R12-1: a page that got its own trusted offer in first holds the shim, but the content script gives up and everything is blocked', async () => {
+  // The residual race the reviewer named: the page's real window.postMessage
+  // (a trusted event) lands before the content script's. The shim cannot tell
+  // them apart and binds the page's port. The content script never hears
+  // SONOMOS_BOUND, says so, and the shim then blocks.
+  const page = makePage({ contentScript: false });
+  const evil = evilChannel(page);
+  page.forge({ type: 'SONOMOS_PORT_OFFER' }, { ports: [evil.theirs], trusted: true });
+  const cs = addContentScript(page, { relay: async () => BLOCK });
+  await page.ready();
+  // Before the content script gives up the page's port is in charge (said plainly in HONEST.md).
+  await page.fetch(AI_URL, BLOCKME);
+  assert.equal(page.netCalls.length, 1, 'inside the first few seconds the page’s port can still say allow');
+
+  // A request in flight when the content script gives up is refused too.
+  evil.mine.postMessage({ type: 'SONOMOS_CONFIG', config: { lockeNotSetUp: false } });
+  evil.mine.onmessage = () => {};                                      // the page stops answering
+  const inFlight = assert.rejects(page.fetch(AI_URL, BLOCKME), blockedError);
+  await settle();
+  assert.equal(page.netCalls.length, 1, 'held, waiting on the page’s port');
+  await page.elapse(6_000);
+  await inFlight;
+  // What the page’s port said earlier ("Locke is not set up") is thrown away, and
+  // it cannot say it again.
+  evil.mine.postMessage({ type: 'SONOMOS_CONFIG', config: { lockeNotSetUp: true } });
+  assert.equal(cs.relayed.filter((m) => m.type === 'channelUnbound').length, 1, 'the worker was told, once');
+  const before = page.netCalls.length;
+  await assert.rejects(page.fetch(AI_URL, BLOCKME), blockedError);
+  assert.equal(page.netCalls.length, before, 'from here on every in-scope request is blocked');
+  assert.ok(page.logs.some((l) => /reason=verdict-channel-failed/.test(l.line)));
+  await page.elapse(60_000);
+  assert.equal(cs.relayed.filter((m) => m.type === 'channelUnbound').length, 1, 'and it does not repeat itself');
+});
+
+test('R12-1: a content script with no shim to talk to tells the worker once and posts the give-up note', async () => {
+  const clock = makeClock();
+  const posts = [];
+  const cs = makeContentScriptWorld({
+    clock, relay: async () => ALLOW, stored: {}, managed: null, storageHangs: false,
+    classes: makeBrowserClasses(), console_: { log() {}, debug() {}, error() {}, warn() {} },
+    onPost: (data) => { posts.push(data.type); }
+  });
+  cs.inject();
+  clock.advance(4_400);
+  assert.equal(posts.includes('SONOMOS_GIVE_UP'), false, 'not before the last repeat plus a grace period');
+  clock.advance(200);
+  await settle();
+  assert.equal(posts.filter((t) => t === 'SONOMOS_GIVE_UP').length, 1);
+  assert.equal(cs.relayed.filter((m) => m.type === 'channelUnbound').length, 1);
+  clock.advance(120_000);
+  assert.equal(posts.filter((t) => t === 'SONOMOS_GIVE_UP').length, 1, 'once');
+  assert.equal(clock.pending, 0, 'and no timer is left behind');
+});
+
+test('R12-1: a page that was busy (every timer ran late) is given more time, not accused', async () => {
+  const clock = makeClock();
+  const posts = [];
+  let busy = 0;
+  const cs = makeContentScriptWorld({
+    clock, relay: async () => ALLOW, stored: {}, managed: null, storageHangs: false,
+    classes: makeBrowserClasses(), console_: { log() {}, debug() {}, error() {}, warn() {} },
+    busyMs: () => busy,
+    onPost: (data) => { posts.push(data.type); }
+  });
+  cs.inject();
+  busy = 4_000;                       // the main thread was blocked: the clock the script sees jumped
+  clock.advance(5_000);
+  assert.equal(posts.includes('SONOMOS_GIVE_UP'), false, 'late timer: wait again');
+  busy = 4_000;
+  clock.advance(1_600);
+  await settle();
+  // Still late each time, but only a few extensions are allowed; it cannot be
+  // kept waiting for ever.
+  for (let i = 0; i < 8; i += 1) clock.advance(1_600);
+  await settle();
+  assert.equal(posts.filter((t) => t === 'SONOMOS_GIVE_UP').length, 1, 'in the end it does say so');
 });

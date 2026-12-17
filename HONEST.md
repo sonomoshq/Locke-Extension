@@ -341,10 +341,19 @@ verdict means no send. The residuals we accept and document:
 
   What happens now. At the start of the page, before any page script runs,
   the extension's content script hands the shim a private connection (a
-  `MessagePort`) in one message. The shim keeps it in a closure, swallows
-  that message so no page listener sees it, and then stops listening to
-  `window` altogether. After that the page can post whatever it likes; the
-  shim is not listening. The browser functions the shim uses on that path
+  `MessagePort`) in one message. The shim keeps it in a closure and swallows
+  that message so no page listener sees it. It only binds an offer that is a
+  real browser event (`isTrusted`): a page can build and dispatch its own
+  `MessageEvent` with itself as `source` and a port of its own, but it can
+  never make that flag true. `[added after review finding R12-1: this used to
+  be accepted, and a page could hand the shim its own port and then send its
+  own settings and verdicts.]` The shim keeps ONE window listener for the life
+  of the page, and it only knows two things: it swallows any later copy of the
+  offer (the content script repeats the offer a few times while it waits for
+  the shim's answer, and a repeat must never reach a page listener with a live
+  port on it; review note R12-4), and it understands "give up" (below). It
+  takes no settings, verdicts or anything else from `window`; the page can post
+  whatever it likes. The browser functions the shim uses on that path
   (and `JSON`, timers, `btoa`/`atob`) were captured at the same moment, so a
   page that replaces them later changes nothing. Messages are copied into
   plain objects first, so a page that writes to `Object.prototype` cannot
@@ -355,6 +364,25 @@ verdict means no send. The residuals we accept and document:
   connection never arrives, the shim holds the request and then blocks it
   (`verdict-channel-failed`); if the settings never arrive it keeps the
   screening defaults. Nothing in the failure paths turns screening off.
+
+  **Why the shim cannot check WHO made the offer, and what it does instead.**
+  There is no secret the content script could show the shim that a page could
+  not also copy, because both live in the same page world and the only link
+  between them is a message anyone in that world can post. What separates the
+  real offer from a forged one is `isTrusted`, and that the content script posts
+  its offer at the start of the page, so a page's own real `window.postMessage`
+  (the one way to make a trusted message) is always queued behind it. If that
+  ordering ever fails (a frame the page scripts before the extension is
+  injected into it), the shim could bind the page's port. The net for that
+  case: if the content script's own port is never answered, it waits, then
+  tells the shim ("give up") and the service worker. A shim that holds a port at
+  that moment blocks every in-scope request in that frame until it is reloaded,
+  and throws away whatever settings that port gave it ("Locke is not set up",
+  "this site is off", a consent answer). The worker only records it: the
+  extension has no host permission, so it cannot block network traffic itself.
+  Until the content script gives up (about 4.5 seconds, longer if the page was
+  busy) the page's port would still be in charge. A busy page that delays the
+  answer for longer than that is blocked too, and a reload fixes it.
 
   What this does **not** do:
   - *DevTools can still reach the extension's own context.* In Chrome, Edge

@@ -253,8 +253,9 @@ classified like any other.
 ### Isolated-world `content-script.js` — the same patterns
 **Why:** receives the held request from `shim.js` over a private
 `MessagePort` (page world → content script bridge; the port is handed
-over once, in a single `window.postMessage` at `document_start`, and
-nothing else on `window` is read), round-trips it through the service
+over once, in a single `window.postMessage` at `document_start`; the
+page script accepts that offer only as a real browser event, and nothing
+else on `window` is read), round-trips it through the service
 worker, and answers the shim with the verdict. Must match the shim's
 host list exactly.
 

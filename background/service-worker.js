@@ -1440,6 +1440,15 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
     noteScreening(null, { uncheckedSends: 1, withheldItems: 0, redactedItems: 0, blockedSends: 0 });
     return false;
   }
+  if (message?.type === MSG.CHANNEL_UNBOUND) {
+    // The page script in this frame never answered the port the content script
+    // offered, so the content script told the page script to block everything
+    // in that frame. This only records it. No page content, no URL.
+    try {
+      relayWarn('page-channel-unanswered', { tab: sender?.tab?.id ?? null, frame: sender?.frameId ?? null });
+    } catch { /* a log line, never an error */ }
+    return false;
+  }
   if (message?.type === MSG.REQUEST_CHECK) {
     // The popup is open: the member may have just flipped the private-window
     // switch, so say the current answer now rather than at the next beat.

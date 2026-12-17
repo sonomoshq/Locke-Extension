@@ -107,7 +107,8 @@ function makeWorld(onCapture, extraGlobals = {}, { settleConfig = true, document
     fakeWindow.dispatch(new MessageEvent('message', {
       data: cloneIntoRealm(sandbox, { type: 'SONOMOS_PORT_OFFER' }),
       source: innerWindow,
-      ports: [shimEnd]
+      ports: [shimEnd],
+      trusted: true            // the content script's real window.postMessage
     }));
     cs = csEnd;
   }

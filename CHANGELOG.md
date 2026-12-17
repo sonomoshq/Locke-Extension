@@ -47,7 +47,14 @@ strict SemVer.
   R9-1). Now the extension hands its page script one private connection when
   the page starts and the page script listens to nothing else. If the
   connection does not arrive, requests are held and then blocked, never sent.
-  Chrome, Edge and Firefox use the same code. Not fixed, and said plainly in
+  Chrome, Edge and Firefox use the same code. **Follow-up (review round 12):**
+  the page script now accepts the connection only from a real browser event,
+  not from a message the page built itself (a page could hand the script its
+  own connection before the real one and send its own settings and verdicts);
+  repeats of the offer can no longer reach a page listener; and if the content
+  script is never answered it tells the page script and the service worker, and
+  the page script then blocks every request in that frame until it is reloaded.
+  Not fixed, and said plainly in
   `HONEST.md`: DevTools can still run code inside the extension's own
   context, and a page can still go round the hook with an untouched `fetch`.
 

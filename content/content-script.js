@@ -42,6 +42,7 @@
   const CONFIG = 'SONOMOS_CONFIG';
   const PORT_OFFER = 'SONOMOS_PORT_OFFER';
   const PORT_BOUND = 'SONOMOS_BOUND';
+  const PORT_GIVE_UP = 'SONOMOS_GIVE_UP';
   const SETTINGS_KEY = 'settings';
   const SHIM_SETTING_KEYS = ['debugLogging', 'enforceTimeoutMs', 'allowedProviders'];
   // `allowedProviders: []` means "no restriction", matching DEFAULTS. It is a
@@ -427,9 +428,22 @@
   // If the shim's listener is not there yet when we offer (the two scripts are
   // injected back to back and the order is not promised), the offer is
   // repeated a few times, with the port from the earlier attempts still
-  // waiting. When the shim never answers (it is not running in this frame), we
-  // stop after the last attempt and nothing is held open: with no channel the
-  // shim has no way to ask us anything, which the shim treats as "block".
+  // waiting. A repeat that arrives after the shim has already bound is
+  // swallowed by the shim's own listener (it stays registered for exactly that),
+  // so it never reaches a page listener.
+  //
+  // WHEN NOBODY ANSWERS. After the last repeat we wait a little longer. If
+  // still no SONOMOS_BOUND has come back on any port we offered, one of two
+  // things is true: the shim is not running in this frame (then it holds no
+  // port and holds every in-scope request, then blocks it), or the shim bound a
+  // port that is not ours (a page got there first). We cannot tell which, and
+  // the second must not carry on, so we do two things. We tell the shim, over
+  // the window (SONOMOS_GIVE_UP: a shim that holds a port now blocks every
+  // in-scope request in this frame until it is reloaded; one that holds none
+  // ignores it), and we tell the service worker (`channelUnbound`, which only
+  // records that it happened; a browser extension without host permission
+  // cannot block network traffic itself). A busy page can delay every timer; if
+  // ours fired late we wait again instead of crying wolf.
   //
   // The offers are the one place a page could in principle see a port: only if
   // its own listener were registered before the shim's. It is not, at
@@ -438,9 +452,13 @@
   // that frame's pristine `fetch` (HONEST.md).
   const OFFER_RETRY_MS = [50, 250, 1000, 3000];
   const MAX_PENDING_PORTS = 6;
+  const GIVE_UP_AFTER_MS = 1500;      // after the last repeat
+  const GIVE_UP_MAX_LATE_MS = 500;    // a timer later than this says the page was busy
+  const GIVE_UP_MAX_DEFERS = 4;
   let boundPort = null;
   let pendingPorts = [];
   let offerTimers = [];
+  let gaveUp = false;
 
   function adoptPort(port) {
     boundPort = port;
@@ -486,10 +504,35 @@
     }
   }
 
+  function giveUp() {
+    if (gaveUp || boundPort !== null) return;
+    gaveUp = true;
+    warn('page-channel-unanswered');
+    try {
+      // nosemgrep: javascript.browser.security.wildcard-postmessage-configuration.wildcard-postmessage-configuration
+      window.postMessage({ type: PORT_GIVE_UP }, SAME_WINDOW);
+    } catch { /* nothing more we can say to the page script */ }
+    try {
+      const p = askWorker({ type: 'channelUnbound' });
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    } catch { /* the worker is not reachable: the shim was told */ }
+  }
+
+  function checkAnswered(waitedMs, defers) {
+    const startedAt = Date.now();
+    offerTimers.push(setTimeout(() => {
+      if (boundPort !== null || gaveUp) return;
+      const late = Date.now() - startedAt - waitedMs;
+      if (late > GIVE_UP_MAX_LATE_MS && defers < GIVE_UP_MAX_DEFERS) { checkAnswered(GIVE_UP_AFTER_MS, defers + 1); return; }
+      giveUp();
+    }, waitedMs));
+  }
+
   offerPort();
   // (An offer may already have been answered by now; then there is nothing to retry.)
   if (boundPort === null) {
     for (const delay of OFFER_RETRY_MS) offerTimers.push(setTimeout(offerPort, delay));
+    checkAnswered(OFFER_RETRY_MS[OFFER_RETRY_MS.length - 1] + GIVE_UP_AFTER_MS, 0);
   }
 
   try {

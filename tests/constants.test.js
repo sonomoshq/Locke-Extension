@@ -378,13 +378,20 @@ test('constants: the one window post left in the channel names no origin; the sh
   assert.ok(!/postMessage\([^)]*location\.origin/.test(code(cs)),
     'content-script.js must not read a postMessage target off location');
   const posts = code(cs).match(/\bwindow\.postMessage\s*\(/g) || [];
-  assert.equal(posts.length, 1, 'the offer is the only thing the content script posts to window');
+  assert.equal(posts.length, 2, 'the offer and the give-up note are the only things the content script posts to window');
+  assert.ok(/window\.postMessage\(\{ type: PORT_OFFER \}, SAME_WINDOW,/.test(code(cs)) &&
+    /window\.postMessage\(\{ type: PORT_GIVE_UP \}, SAME_WINDOW\)/.test(code(cs)),
+  'and both name no origin');
 
   const shim = await readFile(new URL('../content/shim.js', import.meta.url), 'utf8');
   assert.ok(!/\bpostMessage\s*\(/.test(code(shim).replace(/portProto\.postMessage/g, '')),
     'the shim never calls postMessage; it answers on the port it was handed');
   assert.ok(!/addEventListener\('message'/.test(code(shim)),
     'and registers no window message listener by name outside the handshake helper');
+  assert.equal((code(shim).match(/\blisten\('message'/g) || []).length, 1,
+    'exactly one window message listener, the handshake one, which is never removed');
+  assert.ok(!/unlisten\('message'/.test(code(shim)),
+    'and it stays registered so a late repeat of the offer is swallowed, not passed to the page');
 });
 
 // ── screening availability ─────────────────────────────────────────

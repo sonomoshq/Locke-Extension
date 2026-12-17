@@ -54,7 +54,7 @@ function chain({ id, userAgent, firefox = false, consentRecord = null, managed =
     postMessage: (data, origin, transfer = []) => {
       const ports = transfer.map(p => pageClasses.MessagePort.adopt(p));
       for (const p of ports) p.receiveIn(v => cloneIntoRealm(shimSandbox, v));
-      fakeWindow.dispatch(new pageClasses.MessageEvent('message', { data: cloneIntoRealm(shimSandbox, data), source: shimWin, ports }));
+      fakeWindow.dispatch(new pageClasses.MessageEvent('message', { data: cloneIntoRealm(shimSandbox, data), source: shimWin, ports, trusted: true }));
     },
     MessageChannel: class { constructor() { [this.port1, this.port2] = extClasses.MessagePort.pair(); this.port1.receiveIn(v => cloneIntoRealm(csSandbox, v)); } },
     setTimeout, clearTimeout,
@@ -134,7 +134,8 @@ test('Firefox unchanged: blocked with no consent, relayed with an org grant from
 
 test('the content script always sends an explicit boolean dataSharingAllowed, and the shim has no Edge user-agent rule', async () => {
   assert.doesNotMatch(SHIM, /Edg\\?\//, 'the shim must not decide consent from an Edge user agent');
-  const initial = SHIM.split('\n').find(l => /^\s*let dataSharingAllowed =/.test(l));
+  assert.ok(SHIM.split('\n').some(l => /^\s*let dataSharingAllowed = DEFAULT_DATA_SHARING_ALLOWED;/.test(l)), 'the shim starts from its one default');
+  const initial = SHIM.split('\n').find(l => /^\s*const DEFAULT_DATA_SHARING_ALLOWED =/.test(l));
   assert.ok(initial, 'found the shim default');
   assert.doesNotMatch(initial, /Edg|Edge|Chrome/, 'the default line itself must not mention Edge');
   assert.match(initial, /Firefox/, 'only Firefox starts closed');

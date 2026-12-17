@@ -99,7 +99,7 @@ function makeWorld(onCapture, { page = 'https://grok.com/', config = {}, extra =
     });
   };
   fakeWindow.dispatch(new MessageEvent('message', {
-    data: cloneIntoRealm(sandbox, { type: 'SONOMOS_PORT_OFFER' }), source: inner, ports: [shimEnd]
+    data: cloneIntoRealm(sandbox, { type: 'SONOMOS_PORT_OFFER' }), source: inner, ports: [shimEnd], trusted: true
   }));
   csEnd.postMessage({ type: 'SONOMOS_CONFIG', config });
   return { WebSocket, captures, logs, unchecked };

@@ -530,7 +530,11 @@ export const MSG = Object.freeze({
   UNCHECKED: 'uncheckedSend',
   // screen/navigation.html → service worker: a top-level navigation whose URL
   // carries a prompt (background/navigation-screen.js). Carries `url`.
-  SCREEN_NAVIGATION: 'screenNavigation'
+  SCREEN_NAVIGATION: 'screenNavigation',
+  // Content script → service worker: the page script never answered the port we
+  // offered (see content-script.js). Records that it happened; blocks nothing
+  // by itself. No content.
+  CHANNEL_UNBOUND: 'channelUnbound'
 });
 
 // The catalog's say in a capture decision, carried on every capture as
@@ -610,8 +614,9 @@ export const EXTENSION_LIVE_UNSUPPORTED_RETRY_MS = 300_000;
 // only those two scripts hold — NOT over `window.postMessage`, which any page
 // script can call. The handshake is PORT_OFFER: one window message at
 // document_start that carries the port to the shim, which acknowledges with
-// PORT_BOUND on the port itself. After that the shim listens to nothing on
-// `window`. See content/shim.js ("the private channel").
+// PORT_BOUND on the port itself. After that the shim's one `window` listener
+// only swallows repeats of the offer and answers PORT_GIVE_UP; it accepts no
+// settings or verdicts. See content/shim.js ("the private channel").
 export const PAGE_MSG = Object.freeze({
   CAPTURE: 'SONOMOS_CAPTURE',
   VERDICT: 'SONOMOS_VERDICT',
@@ -623,5 +628,9 @@ export const PAGE_MSG = Object.freeze({
   // The handshake (see above): the offer travels on `window`, the
   // acknowledgement on the port.
   PORT_OFFER: 'SONOMOS_PORT_OFFER',
-  PORT_BOUND: 'SONOMOS_BOUND'
+  PORT_BOUND: 'SONOMOS_BOUND',
+  // Content script → shim, on `window`: "I offered a port and nobody answered".
+  // A shim that holds a port then blocks every in-scope request (the port it
+  // holds is not ours). It can only tighten, so it carries no proof.
+  PORT_GIVE_UP: 'SONOMOS_GIVE_UP'
 });

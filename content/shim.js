@@ -154,7 +154,7 @@
     setTimeout, clearTimeout, Date, JSON, btoa, atob,
     reflectApply, isArray, ownProp, keysOf, objectCreate, weakGet, weakSet,
     listen, unlisten, stopEvent, eventData, eventPorts, eventSource,
-    portSend, portListen, portClose, channelUsable
+    eventTrusted, portSend, portListen, portClose, channelUsable
   } = (() => {
     const g = globalThis;
     const w = g.window || g;
@@ -196,17 +196,26 @@
       const dataGet = getterOf(g.MessageEvent.prototype, 'data');
       const portsGet = getterOf(g.MessageEvent.prototype, 'ports');
       const sourceGet = getterOf(g.MessageEvent.prototype, 'source');
+      // `isTrusted` is true only for an event the BROWSER made. A page can build
+      // and dispatch `new MessageEvent('message', { source: window, ports })`,
+      // but it can never make that true. Browsers put the getter on each event
+      // instance (an unforgeable own property, shared function), older code on
+      // the prototype; ask a throw-away event for it now, before any page code.
+      const probe = new g.Event('probe');
+      const trustedGet = (descriptor(probe, 'isTrusted') && descriptor(probe, 'isTrusted').get) ||
+        getterOf(g.Event.prototype, 'isTrusted');
       const portProto = g.MessagePort.prototype;
       const post = portProto.postMessage;
       const close = portProto.close;
       const setOnMessage = descriptor(portProto, 'onmessage') && descriptor(portProto, 'onmessage').set;
-      if ([add, remove, stop, dataGet, portsGet, sourceGet, post, close, setOnMessage].every((f) => typeof f === 'function')) {
+      if ([add, remove, stop, dataGet, portsGet, sourceGet, trustedGet, post, close, setOnMessage].every((f) => typeof f === 'function')) {
         out.listen = (type, fn, capture) => rApply(add, w, [type, fn, capture === true]);
         out.unlisten = (type, fn, capture) => rApply(remove, w, [type, fn, capture === true]);
         out.stopEvent = (event) => rApply(stop, event, []);
         out.eventData = (event) => rApply(dataGet, event, []);
         out.eventPorts = (event) => rApply(portsGet, event, []);
         out.eventSource = (event) => rApply(sourceGet, event, []);
+        out.eventTrusted = (event) => rApply(trustedGet, event, []) === true;
         out.portSend = (port, message) => rApply(post, port, [message]);
         out.portListen = (port, fn) => rApply(setOnMessage, port, [fn]);
         out.portClose = (port) => rApply(close, port, []);
@@ -214,7 +223,7 @@
       }
     } catch { /* leave channelUsable false */ }
     const refuse = () => { throw new Error('private channel unavailable'); };
-    for (const name of ['listen', 'unlisten', 'stopEvent', 'eventData', 'eventPorts', 'eventSource',
+    for (const name of ['listen', 'unlisten', 'stopEvent', 'eventData', 'eventPorts', 'eventSource', 'eventTrusted',
       'portSend', 'portListen', 'portClose']) {
       if (typeof out[name] !== 'function') out[name] = refuse;
     }
@@ -1240,7 +1249,8 @@
   // Firefox, where every copy needs consent, starts closed before the first
   // push; the content script and worker still refuse every transfer until
   // consent is real, so a not-yet-pushed value never opens anything.
-  let dataSharingAllowed = !/Firefox\//.test(globalThis.navigator?.userAgent || '');
+  const DEFAULT_DATA_SHARING_ALLOWED = !/Firefox\//.test(globalThis.navigator?.userAgent || '');
+  let dataSharingAllowed = DEFAULT_DATA_SHARING_ALLOWED;
   // LOCKE NOT SET UP: this browser has never reached the Locke desktop app
   // (and IT did not install the extension). Until it does, the extension
   // screens NOTHING — every hook below hands the request to the browser
@@ -1437,12 +1447,17 @@
 
   const PORT_OFFER = 'SONOMOS_PORT_OFFER';
   const PORT_BOUND = 'SONOMOS_BOUND';
+  const PORT_GIVE_UP = 'SONOMOS_GIVE_UP';
   // How long a held request waits for the handshake before it is refused. The
   // handshake is a couple of event-loop turns at document_start, so this is
   // only ever reached when the content script is not running in this frame.
   const BIND_WAIT_MS = 10_000;
   let workerPort = null;
   let bindWaiters = [];
+  // Set when the content script says it never got an answer on any port it
+  // offered while we hold one. Never cleared: the page stays blocked until it
+  // is reloaded.
+  let distrusted = false;
 
   // A structured-cloned message, copied into objects that inherit from nothing.
   function scrub(value, depth) {
@@ -1462,7 +1477,26 @@
     return copy;
   }
 
+  // The port we hold is not the content script's. Whatever that port already
+  // told us ("Locke is not set up", "this site is off", a fail-open window, a
+  // consent answer) came from someone else, so it is all thrown away and the
+  // defaults, which screen everything, apply. From here on nothing is read from
+  // the port, and every in-scope request is refused as a channel failure.
+  function distrust() {
+    distrusted = true;
+    lockeNotSetUp = false;
+    failOpenFlag = false;
+    failOpenUntilMs = 0;
+    disabledHosts = new Set();
+    allowedProviders = null;
+    dataSharingAllowed = DEFAULT_DATA_SHARING_ALLOWED;
+    dataConsentGeneration++;
+    // Anything already waiting on that port will not be answered by it.
+    for (const resolve of pending.values()) resolve(null, true);
+  }
+
   function onPortMessage(event) {
+    if (distrusted) return;           // not the content script's port: believe nothing
     let d;
     try { d = scrub(eventData(event), 0); } catch { return; }
     if (!d || typeof d !== 'object') return;
@@ -1475,7 +1509,6 @@
   function bindPort(port) {
     workerPort = port;
     portListen(port, onPortMessage);
-    unlisten('message', onWindowMessage, true);
     // Tell the content script this is the port that counts; it then sends the
     // current settings.
     try { portSend(port, { type: PORT_BOUND }); } catch { /* it will offer again */ }
@@ -1484,17 +1517,48 @@
     for (let i = 0; i < waiters.length; i++) waiters[i]();
   }
 
-  // The ONLY window message listener this script ever registers. It accepts one
-  // thing: the first offer, from this window, carrying exactly one port.
+  // The ONLY window message listener this script ever registers, in the capture
+  // phase, before any page code exists. It knows two messages, both from this
+  // window, and swallows both so no page listener ever sees them:
+  //
+  //   SONOMOS_PORT_OFFER   the first one that is a REAL browser event
+  //                        (`isTrusted`) carrying exactly one port is bound.
+  //                        Anything else is ignored: a forged event, a second
+  //                        port, an offer once bound. The listener stays after
+  //                        binding, on purpose: the content script repeats its
+  //                        offer a few times while it waits for our answer, and
+  //                        a late repeat must be swallowed here, not fall
+  //                        through to a page listener with a live port on it.
+  //   SONOMOS_GIVE_UP      the content script saying "I offered a port and was
+  //                        never answered". If we ARE bound, the port we hold
+  //                        is not the content script's: from then on every
+  //                        in-scope request is blocked (`distrusted`). That can
+  //                        only tighten, so it needs no proof of who sent it.
+  //
+  // What makes an offer believable is that it is the FIRST trusted one: the
+  // content script posts it at document_start, before any page script can run,
+  // so a page's own `window.postMessage` (the one way to make a trusted
+  // message event) is always queued behind it. There is no secret to check:
+  // anything the content script could tell us, the page could copy, because
+  // both are in the same world's reach. A frame the page scripts before this
+  // extension is injected into it is the exception, and the give-up message is
+  // the net for it.
   function onWindowMessage(event) {
     try {
-      if (workerPort !== null) return;
       if (eventSource(event) !== window) return;
       const d = eventData(event);
-      if (!d || typeof d !== 'object' || !ownProp(d, 'type') || d.type !== PORT_OFFER) return;
+      if (!d || typeof d !== 'object' || !ownProp(d, 'type')) return;
+      const kind = d.type;
+      if (kind === PORT_GIVE_UP) {
+        stopEvent(event);
+        if (eventTrusted(event) && workerPort !== null && !distrusted) distrust();
+        return;
+      }
+      if (kind !== PORT_OFFER) return;
+      stopEvent(event);
+      if (workerPort !== null || !eventTrusted(event)) return;
       const ports = eventPorts(event);
       if (!ports || ports.length !== 1 || !ports[0]) return;
-      stopEvent(event);
       bindPort(ports[0]);
     } catch { /* not ours, or the browser refused: stay unbound — closed */ }
   }
@@ -1588,6 +1652,9 @@
   //     verdict, elapsedMs, timeoutMs }
   function enforce(requestB64, provider, consentGeneration, coverage) {
     if (!dataSharingAllowed || consentGeneration !== dataConsentGeneration) return Promise.resolve({ outcome: 'verdict', verdict: { ok: false, code: 'data-consent-required' }, elapsedMs: 0, timeoutMs: enforceTimeoutMs });
+    // The port we hold is not the content script's: nothing is asked, nothing
+    // is believed, and the request is refused as a channel failure.
+    if (distrusted) return Promise.resolve({ outcome: 'channel-failed', verdict: null, elapsedMs: 0, timeoutMs: enforceTimeoutMs });
     return new Promise((resolve) => {
       const callId = nextCallId++;
       const startedAt = Date.now();
@@ -1605,7 +1672,7 @@
         resolve({ outcome, verdict: verdict ?? null, elapsedMs: Date.now() - startedAt, timeoutMs });
       };
       const timer = setTimeout(() => finish('timeout', null), timeoutMs);
-      pending.set(callId, (verdict) => finish('verdict', verdict));
+      pending.set(callId, (verdict, failed) => (failed === true ? finish('channel-failed', null) : finish('verdict', verdict)));
       const post = () => {
         if (settled) return;
         try {

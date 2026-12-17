@@ -40,15 +40,28 @@ const newState = () => ({
 
 // The browser classes, as a factory: one call per world.
 export function makeBrowserClasses() {
+  // `isTrusted`, the way a browser has it: an unforgeable accessor on every
+  // event instance, ONE getter function shared by all of them, true only for an
+  // event the browser itself made. A test says `{ trusted: true }` for the
+  // content script's real window message (what `window.postMessage` produces);
+  // an event built and dispatched by page code is never trusted.
+  const trustedEvents = new WeakSet();
+  const isTrustedGetter = function isTrusted() { return trustedEvents.has(this); };
+
   class TestEvent extends Event {
     #stopped = false;
+    constructor(type, init = {}) {
+      super(type);
+      if (init && init.trusted === true) trustedEvents.add(this);
+      Object.defineProperty(this, 'isTrusted', { get: isTrustedGetter, enumerable: true, configurable: false });
+    }
     stopImmediatePropagation() { this.#stopped = true; }
     get immediateStopped() { return this.#stopped; }
   }
 
   class MessageEvent extends TestEvent {
     #init;
-    constructor(type, init = {}) { super(type); this.#init = init; }
+    constructor(type, init = {}) { super(type, init); this.#init = init; }
     get data() { return this.#init.data; }
     get ports() { return Object.freeze([...(this.#init.ports || [])]); }
     get source() { return this.#init.source ?? null; }
