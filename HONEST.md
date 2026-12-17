@@ -524,7 +524,15 @@ verdict means no send. The residuals we accept and document:
   left over from an update or reload of the extension is different. Its old
   script is cut off from the extension, and it blocks that page's requests with
   "Locke was reloaded or updated after this page was opened" until the page is
-  reloaded. That was seen in Brave.) So, **only when the Locke helper's answer
+  reloaded. That was seen in Brave. **Firefox is different, and this check
+  does not fix it:** in a Firefox 162 test, after an extension reload, a tab
+  that was hooked before keeps its old script, and about 4.5 seconds later that
+  script stops holding requests to sites outside the known AI list (the
+  known AI paths stay refused with "needs your permission"). It does not turn
+  back on until the page is reloaded. The same happened before this change.
+  The cause looks like the give-up step setting the Firefox "no data consent"
+  default in the old script, but that was read from the code, not proved. A
+  page reload fixes it.) So, **only when the Locke helper's answer
   says the PC is team-locked**, the extension pings the top frame of the tabs
   that can have no script, and reloads one that does not answer. Anything the
   member typed in that tab and did not send is lost.
@@ -573,6 +581,12 @@ verdict means no send. The residuals we accept and document:
     A copy the member installed themself before the PC was locked: covered only
     when the lock is first seen. Tabs the browser has discarded are left alone;
     they load fresh when they wake.
+  - *Firefox.* Firefox puts the extension's script into already-open tabs
+    itself when the extension starts, private tabs included. In a Firefox 162
+    test a private tab that was open before private windows were allowed
+    needed no reload, so the check reloaded nothing for it. The reload step
+    was only seen to run on a `view-source:` tab, which can never be scripted.
+    It was not tested on a Firefox that does not re-inject.
 - **Capture coverage is `fetch`, `XMLHttpRequest` and outgoing
   `WebSocket` frames.** Each frame a page passes to `WebSocket.send()` is
   held and screened like a fetch body (Grok web sends every prompt that
