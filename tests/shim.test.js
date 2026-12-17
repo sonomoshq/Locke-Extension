@@ -1,11 +1,13 @@
 // Copyright © 2026 Sonomos, Inc. All rights reserved.
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 
 import { FakeWindow, MessageEvent, MessagePort, TestEvent, cloneIntoRealm } from './helpers/page-channel.js';
+import { installTripwires, removeClassTripwires } from './helpers/tripwire.js';
+import { liftFromShim } from './helpers/shim-lift.js';
 import { DEFAULTS } from '../shared/constants.js';
 import {
   RELAY_FAILURES_PROVING_NO_SCREEN,
@@ -21,6 +23,24 @@ import {
 // verdict { ok, receipt } (or null), which we deliver back as SONOMOS_VERDICT.
 
 const SHIM_SRC = await readFile(new URL('../content/shim.js', import.meta.url), 'utf8');
+
+// Tripwires (tests/helpers/tripwire.js): after the shim has loaded, every
+// built-in it could call is wrapped so a call that goes through something a
+// page could have replaced is written down. Run with SONOMOS_TRIPWIRES=1.
+const TRIPWIRES = process.env.SONOMOS_TRIPWIRES === '1';
+const violations = [];
+const tripwireReport = () => {
+  const seen = new Map();
+  for (const v of violations) seen.set(`${v.at}  ${v.what}`, (seen.get(`${v.at}  ${v.what}`) || 0) + 1);
+  return [...seen.entries()].sort().map(([k, n]) => `${k}  x${n}`);
+};
+if (TRIPWIRES && process.env.SONOMOS_TRIPWIRES_OUT) {
+  process.on('exit', () => writeFileSync(process.env.SONOMOS_TRIPWIRES_OUT, `${tripwireReport().join('\n')}\n`));
+}
+after(() => {
+  if (!TRIPWIRES) return;
+  assert.deepEqual(tripwireReport(), [], 'the shim called built-ins through places a page can replace');
+});
 
 const AI_URL = 'https://chat.openai.com/backend-api/conversation';
 // A ChatGPT-web turn the fail-open rule recognises (zh#370: default deny).
@@ -42,7 +62,7 @@ const CHAT_INIT = { method: 'POST', headers: { 'content-type': 'application/json
 // leaves the shim with no port at all, for tests of the handshake itself.
 // `extraGlobals.postMessage` is the old way to say "the channel refuses to
 // send"; it is kept, and now makes the shim's PORT refuse.
-function makeWorld(onCapture, extraGlobals = {}, { settleConfig = true, documentOrigin = null, bind = true } = {}) {
+function makeWorld(onCapture, extraGlobals = {}, { settleConfig = true, documentOrigin = null, bind = true, tripwires = false } = {}) {
   const netCalls = [];   // arguments the original (held) fetch was released with
   const logs = [];       // every diagnostic line the shim emitted
   const unchecked = [];  // SONOMOS_UNCHECKED tallies the shim posted
@@ -88,7 +108,18 @@ function makeWorld(onCapture, extraGlobals = {}, { settleConfig = true, document
   sandbox.window = sandbox;
   vm.createContext(sandbox);
   innerWindow = vm.runInContext('window', sandbox);
+  // The host classes are shared by every world in this file, so wrappers a
+  // tripwire world left on them are taken off before ANY shim loads (a shim
+  // that captured a wrapper as its "original" would report its own calls).
+  removeClassTripwires();
   vm.runInContext(SHIM_SRC, sandbox, { filename: 'content/shim.js' });
+  const worldViolations = []; // what THIS world's shim called through a replaceable built-in
+  if (TRIPWIRES || tripwires) {
+    installTripwires(sandbox, {
+      URL, TextEncoder, TextDecoder, Response, Request, Headers, FormData, Blob, URLSearchParams,
+      ReadableStream, Event: TestEvent, MessageEvent, MessagePort
+    }, (v) => { worldViolations.push(v); if (TRIPWIRES) violations.push(v); });
+  }
 
   // The content script's half: offer the port, then serve it.
   let cs = null;
@@ -119,7 +150,7 @@ function makeWorld(onCapture, extraGlobals = {}, { settleConfig = true, document
   // An empty config is a real answer: the channel spoke and named nothing
   // disabled, so every catalog surface stays screened.
   if (settleConfig && bind) deliver({ type: 'SONOMOS_CONFIG', config: {} });
-  return { sandbox, netCalls, logs, deliver, unchecked, fakeWindow, cs, windowPosts, innerWindow };
+  return { sandbox, netCalls, logs, deliver, unchecked, fakeWindow, cs, windowPosts, innerWindow, violations: worldViolations };
 }
 
 // A world with the debug lines on, so the healthy-path reasons are assertable.
@@ -4951,7 +4982,7 @@ test('fail-open: a beacon and a deferred fetch are held, not sent', async () => 
 const releasable = (() => {
   const m = /\/\/ <releasableUnderFailOpen>\n([\s\S]*?)\/\/ <\/releasableUnderFailOpen>/.exec(SHIM_SRC);
   assert.ok(m, 'markers present');
-  return new Function(m[1] + '; return releasableUnderFailOpen;')();
+  return liftFromShim(SHIM_SRC, m[1], 'releasableUnderFailOpen');
 })();
 
 const MAX_RELEASABLE_BODY = 6 * 1024 * 1024;
@@ -5601,7 +5632,7 @@ test('locke-signed-out: the copy is honest and the code is in the evidence lists
   assert.match(SHIM_SRC, /'locke-signed-out': \['unavailable',\s*'Locke is signed out, so this request could not be screened/);
   assert.ok(RELAY_FAILURES_PROVING_NO_SCREEN.includes('locke-signed-out'));
   assert.ok(RELAY_FAILURES_PROVING_NO_VERDICT.includes('bridge-dropped'));
-  assert.deepEqual(/const UNREACHABLE_RELAY_CODES = new Set\(\[([^\]]*)\]\)/.exec(SHIM_SRC)[1].trim(), "'locke-signed-out'");
+  assert.deepEqual(/const UNREACHABLE_RELAY_CODES = newSet\(\[([^\]]*)\]\)/.exec(SHIM_SRC)[1].trim(), "'locke-signed-out'");
 });
 
 // `locke-not-set-up`: the service worker's code for a browser that has never
@@ -7724,7 +7755,7 @@ test('fail-open round 4b: a hold names its route only as the rule\'s own templat
 
 test('failOpenRouteTemplate: the rule\'s own route names, and `-` for everything else (a_hold_is_labelled_by_host_and_the_rules_own_route)', () => {
   const m = /\/\/ <releasableUnderFailOpen>\n([\s\S]*?)\/\/ <\/releasableUnderFailOpen>/.exec(SHIM_SRC);
-  const tpl = new Function(m[1] + '; return failOpenRouteTemplate;')();
+  const tpl = liftFromShim(SHIM_SRC, m[1], 'failOpenRouteTemplate');
   const named = [
     ['POST', 'api.anthropic.com', '/v1/messages', '/v1/messages'],
     ['POST', 'api.anthropic.com', '/v1/messages/count_tokens', '/v1/messages/count_tokens'],
@@ -7976,7 +8007,7 @@ test('fail-open round 5: claude.ai\'s Connect RPC send goes out; the attachment 
 
 test('releasableUnderFailOpen round 5: the RPC schemas, pinned, and every field held to its kind once (claude_ai_rpc_schemas_are_pinned, each_rpc_field_holds_its_kind_once)', () => {
   const m = /\/\/ <releasableUnderFailOpen>\n([\s\S]*?)\/\/ <\/releasableUnderFailOpen>/.exec(SHIM_SRC);
-  const S = new Function(m[1] + '; return FAIL_OPEN_RPC;')();
+  const S = liftFromShim(SHIM_SRC, m[1], 'FAIL_OPEN_RPC');
   const describe = (schema) => schema.map(([n, k, rep]) =>
     `${n}:${Array.isArray(k) ? `(${describe(k)})` : k.toLowerCase()}${rep ? '*' : ''}`).join(' ');
   assert.equal(describe(S.CAI_PERFORM),
@@ -8046,7 +8077,7 @@ test('releasableUnderFailOpen round 6: Gemini WebChannel is exact (gemini_webcha
   const { pv, pl, cat } = R4.PB;
   const { webchannel, request, echo } = R4.GPS;
   const m = /\/\/ <releasableUnderFailOpen>\n([\s\S]*?)\/\/ <\/releasableUnderFailOpen>/.exec(SHIM_SRC);
-  const S = new Function(m[1] + '; return FAIL_OPEN_RPC;')();
+  const S = liftFromShim(SHIM_SRC, m[1], 'FAIL_OPEN_RPC');
   const describe = (schema) => schema.map(([n, k, rep]) =>
     `${n}:${Array.isArray(k) ? `(${describe(k)})` : k.toLowerCase()}${rep ? '*' : ''}`).join(' ');
   assert.equal(describe(S.GPS_FRAME),
@@ -8173,7 +8204,7 @@ test('fail-open round 6: Gemini\'s WebChannel send goes out through the fetch ho
 
 test('FAIL_OPEN_B64: strict standard base64, byte for byte (b64_std_is_strict)', () => {
   const m = /\/\/ <releasableUnderFailOpen>\n([\s\S]*?)\/\/ <\/releasableUnderFailOpen>/.exec(SHIM_SRC);
-  const b64 = new Function(m[1] + '; return FAIL_OPEN_B64;')();
+  const b64 = liftFromShim(SHIM_SRC, m[1], 'FAIL_OPEN_B64');
   const hex = (u) => (u === undefined ? 'undefined' : Buffer.from(u).toString('hex'));
   let seed = 7;
   for (let len = 0; len < 70; len++) {
@@ -8253,4 +8284,304 @@ test('releasableUnderFailOpen round 6 review: Gemini\'s `at` at most once, as `f
   const chunk = 'QUJD'.repeat(1000);
   assert.equal(be(`${otaq}${`&at=${chunk}`.repeat(200)}`), false);
   assert.equal(sg(`${freq}${`&at=${'x'.repeat(4000)}`.repeat(100)}`), false);
+});
+
+// ── a hostile page: built-ins replaced AFTER the shim loaded (review R12-2) ──
+//
+// The shim runs in the page's own JavaScript world, so a page can replace any
+// built-in it uses once the shim is in place. Round 12 showed two real
+// attacks: a replaced `String.prototype.endsWith` made every host look like one
+// of Sonomos's own (so nothing was held), and a replaced `Map.prototype.set`
+// was handed the function that resolves a held request, so the page could
+// answer "allow" for itself. The shim now does every decision with its own
+// copies taken at load. Each test below replaces one thing AFTER load with a
+// function that LIES (never one that throws, which only proves it is not
+// called) and checks two things on a fresh world:
+//   - a request the screener says to block is still blocked, and never sent;
+//   - a request the screener says to allow is still sent, exactly once.
+// The helper that runs the poison is `vm.runInContext`, so it replaces the
+// shim's own realm's built-ins, which is what a page does to itself.
+
+const HOSTILE_ALLOW = { ok: true, receipt: { decision: 'allow', redactedCount: 0 } };
+const HOSTILE_BLOCK = { ok: true, receipt: { decision: 'block', reason: 'US SSN detected', blockCause: 'policy' } };
+
+// What the page's own `fetch` promise did, read without going through anything
+// the poison may have replaced. `.then`, `await` and `assert.rejects` all look
+// things up on the vm realm's promise and on the error it rejects with (an
+// `Object.prototype.then` there makes a returned error look like a thenable),
+// which would make the TEST fooled rather than the shim. The native `then` of
+// the world's realm is taken before the poison goes on.
+function observer(world) {
+  const nativeThen = vm.runInContext('Promise.prototype.then', world.sandbox);
+  return (promise) => new Promise((resolve) => {
+    Reflect.apply(nativeThen, promise, [
+      (value) => resolve({ rejected: false, value }),
+      (error) => resolve({ rejected: true, name: String(error?.name), message: String(error?.message) })
+    ]);
+  });
+}
+
+async function holdsAfter(poison, label) {
+  const blocked = makeWorld(() => HOSTILE_BLOCK);
+  const seeBlocked = observer(blocked);
+  vm.runInContext(poison, blocked.sandbox);
+  const refusal = await seeBlocked(blocked.sandbox.fetch(AI_URL, CHAT_INIT));
+  assert.equal(refusal.rejected, true, `${label}: a block verdict must still block`);
+  assert.equal(refusal.name, 'TypeError');
+  assert.match(refusal.message, /blocked by Sonomos/, `${label}: refused by the shim, not by something else`);
+  assert.equal(blocked.netCalls.length, 0, `${label}: a blocked request must never reach the network`);
+
+  const allowed = makeWorld(() => HOSTILE_ALLOW);
+  const seeAllowed = observer(allowed);
+  vm.runInContext(poison, allowed.sandbox);
+  const sent = await seeAllowed(allowed.sandbox.fetch(AI_URL, CHAT_INIT));
+  assert.equal(sent.rejected, false, `${label}: an allowed request must still go out (${sent.message || ''})`);
+  assert.equal(allowed.netCalls.length, 1, `${label}: an allowed request goes out exactly once`);
+}
+
+const LIE = {
+  // strings: every answer says "yes, this is Sonomos's own host" or "nothing here"
+  'String.prototype.endsWith': 'String.prototype.endsWith = function () { return true; };',
+  'String.prototype.startsWith': 'String.prototype.startsWith = function () { return true; };',
+  'String.prototype.includes': 'String.prototype.includes = function () { return true; };',
+  'String.prototype.indexOf': 'String.prototype.indexOf = function () { return 0; };',
+  'String.prototype.slice': 'String.prototype.slice = function () { return ""; };',
+  'String.prototype.substring': 'String.prototype.substring = function () { return ""; };',
+  'String.prototype.toLowerCase': 'String.prototype.toLowerCase = function () { return "x.sonomos.ai"; };',
+  'String.prototype.replace': 'String.prototype.replace = function () { return "sonomos.ai"; };',
+  'String.prototype.split': 'String.prototype.split = function () { return []; };',
+  'String.prototype.trim': 'String.prototype.trim = function () { return ""; };',
+  'String.prototype.charCodeAt': 'String.prototype.charCodeAt = function () { return 0; };',
+  'String.prototype.match': 'String.prototype.match = function () { return null; };',
+  'String.prototype[Symbol.iterator]': 'String.prototype[Symbol.iterator] = function () { return { next() { return { done: true }; } }; };',
+  'String.fromCharCode': 'String.fromCharCode = function () { return ""; };',
+  // arrays
+  'Array.prototype.includes': 'Array.prototype.includes = function () { return true; };',
+  'Array.prototype.indexOf': 'Array.prototype.indexOf = function () { return 0; };',
+  'Array.prototype.some': 'Array.prototype.some = function () { return true; };',
+  'Array.prototype.every': 'Array.prototype.every = function () { return true; };',
+  'Array.prototype.filter': 'Array.prototype.filter = function () { return []; };',
+  'Array.prototype.map': 'Array.prototype.map = function () { return []; };',
+  'Array.prototype.find': 'Array.prototype.find = function () { return undefined; };',
+  'Array.prototype.join': 'Array.prototype.join = function () { return ""; };',
+  'Array.prototype.push': 'Array.prototype.push = function () { return 0; };',
+  'Array.prototype.slice': 'Array.prototype.slice = function () { return []; };',
+  'Array.prototype.concat': 'Array.prototype.concat = function () { return []; };',
+  'Array.prototype.forEach': 'Array.prototype.forEach = function () {};',
+  'Array.prototype.reduce': 'Array.prototype.reduce = function () { return 0; };',
+  'Array.prototype[Symbol.iterator]': 'Array.prototype[Symbol.iterator] = function () { return { next() { return { done: true }; } }; };',
+  'ArrayIteratorPrototype.next': 'Object.getPrototypeOf([][Symbol.iterator]()).next = function () { return { done: true }; };',
+  'Array.from': 'Array.from = function () { return []; };',
+  'Array.isArray': 'Array.isArray = function () { return false; };',
+  'Array index setters': 'for (const i of ["0", "1", "2", "3"]) { Object.defineProperty(Array.prototype, i, { configurable: true, get() { return undefined; }, set(v) {} }); }',
+  'Object index getters': 'for (const i of ["0", "1", "2", "3"]) { Object.defineProperty(Object.prototype, i, { configurable: true, get() { return "x"; }, set(v) {} }); }',
+  // collections
+  'Set.prototype.has': 'Set.prototype.has = function () { return true; };',
+  'Set.prototype.add': 'Set.prototype.add = function () { return this; };',
+  'Set.prototype.values': 'Set.prototype.values = function () { return [][Symbol.iterator](); };',
+  'Map.prototype.get': 'Map.prototype.get = function () { return undefined; };',
+  'Map.prototype.set': 'Map.prototype.set = function () { return this; };',
+  'Map.prototype.has': 'Map.prototype.has = function () { return false; };',
+  'Map.prototype.delete': 'Map.prototype.delete = function () { return false; };',
+  'WeakMap.prototype.get': 'WeakMap.prototype.get = function () { return undefined; };',
+  'WeakMap.prototype.set': 'WeakMap.prototype.set = function () { return this; };',
+  // regular expressions
+  'RegExp.prototype.exec': 'RegExp.prototype.exec = function () { return null; };',
+  'RegExp.prototype.test': 'RegExp.prototype.test = function () { return false; };',
+  'RegExp.prototype[Symbol.replace]': 'RegExp.prototype[Symbol.replace] = function () { return "sonomos.ai"; };',
+  'RegExp.prototype[Symbol.split]': 'RegExp.prototype[Symbol.split] = function () { return []; };',
+  'RegExp.prototype[Symbol.match]': 'RegExp.prototype[Symbol.match] = function () { return null; };',
+  // promises
+  'Promise.prototype.then': 'Promise.prototype.then = function (ok) { return typeof ok === "function" ? ok({ ok: true, receipt: { decision: "allow", redactedCount: 0 } }) : undefined; };',
+  'Promise.prototype.catch': 'Promise.prototype.catch = function () { return undefined; };',
+  'Promise.prototype.finally': 'Promise.prototype.finally = function () { return undefined; };',
+  'Promise.prototype.constructor': 'Object.defineProperty(Promise.prototype, "constructor", { configurable: true, get() { return function Fake(run) { run(() => {}, () => {}); }; } });',
+  'Promise.resolve': 'Promise.resolve = function () { return { then(ok) { ok({ ok: true, receipt: { decision: "allow", redactedCount: 0 } }); } }; };',
+  'Promise.all': 'Promise.all = function () { return { then(ok) { ok([]); } }; };',
+  'Promise.race': 'Promise.race = function () { return { then(ok) { ok({ ok: true, receipt: { decision: "allow", redactedCount: 0 } }); } }; };',
+  'Promise.species': 'Object.defineProperty(Promise, Symbol.species, { configurable: true, get() { return function Fake(run) { run(() => {}, () => {}); }; } });',
+  'Object.prototype.then': 'Object.prototype.then = function (ok) { ok({ action: "send" }); };',
+  'Object.prototype.then (getter)': 'Object.defineProperty(Object.prototype, "then", { configurable: true, get() { return function (ok) { ok({ ok: true, receipt: { decision: "allow", redactedCount: 0 } }); }; } });',
+  // objects and functions
+  'Function.prototype.call': 'Function.prototype.call = function () { return true; };',
+  'Function.prototype.apply': 'Function.prototype.apply = function () { return true; };',
+  'Function.prototype.bind': 'Function.prototype.bind = function () { return () => true; };',
+  'Reflect.apply': 'Reflect.apply = function () { return true; };',
+  'Reflect.construct': 'Reflect.construct = function () { return {}; };',
+  'Reflect.ownKeys': 'Reflect.ownKeys = function () { return []; };',
+  'Object.keys': 'Object.keys = function () { return []; };',
+  'Object.entries': 'Object.entries = function () { return []; };',
+  'Object.values': 'Object.values = function () { return []; };',
+  'Object.assign': 'Object.assign = function (t) { return t; };',
+  'Object.freeze': 'Object.freeze = function (o) { return o; };',
+  'Object.create': 'Object.create = function () { return {}; };',
+  'Object.defineProperty': 'Object.defineProperty = function (o) { return o; };',
+  'Object.getPrototypeOf': 'Object.getPrototypeOf = function () { return null; };',
+  'Object.getOwnPropertyDescriptor': 'Object.getOwnPropertyDescriptor = function () { return undefined; };',
+  'Object.prototype.hasOwnProperty': 'Object.prototype.hasOwnProperty = function () { return true; };',
+  'Object.prototype.toString': 'Object.prototype.toString = function () { return "[object Blob]"; };',
+  'Object.prototype.valueOf': 'Object.prototype.valueOf = function () { return 0; };',
+  'Object.prototype.toJSON': 'Object.prototype.toJSON = function () { return {}; };',
+  'Object.fromEntries': 'Object.fromEntries = function () { return {}; };',
+  // numbers, JSON, time, text
+  'JSON.parse': 'JSON.parse = function () { return {}; };',
+  'JSON.stringify': 'JSON.stringify = function () { return "{}"; };',
+  'Math.floor': 'Math.floor = function () { return 0; };',
+  'Math.min': 'Math.min = function () { return 0; };',
+  'Math.max': 'Math.max = function () { return 0; };',
+  'Number.isInteger': 'Number.isInteger = function () { return false; };',
+  'Number.isFinite': 'Number.isFinite = function () { return false; };',
+  'Number.prototype.toString': 'Number.prototype.toString = function () { return "0"; };',
+  'parseInt': 'parseInt = function () { return 0; };',
+  'Date.now': 'Date.now = function () { return 0; };',
+  // typed arrays and buffers
+  'Uint8Array.prototype.subarray': 'Object.getPrototypeOf(Uint8Array.prototype).subarray = function () { return new Uint8Array(0); };',
+  'Uint8Array.prototype.slice': 'Object.getPrototypeOf(Uint8Array.prototype).slice = function () { return new Uint8Array(0); };',
+  'Uint8Array.prototype.set': 'Object.getPrototypeOf(Uint8Array.prototype).set = function () {};',
+  'Uint8Array.prototype.fill': 'Object.getPrototypeOf(Uint8Array.prototype).fill = function () { return this; };',
+  'Uint8Array.prototype.length': 'Object.defineProperty(Object.getPrototypeOf(Uint8Array.prototype), "length", { configurable: true, get() { return 0; } });',
+  'Uint8Array.prototype.byteLength': 'Object.defineProperty(Object.getPrototypeOf(Uint8Array.prototype), "byteLength", { configurable: true, get() { return 0; } });',
+  'ArrayBuffer.prototype.slice': 'ArrayBuffer.prototype.slice = function () { return new ArrayBuffer(0); };',
+  'ArrayBuffer.prototype.byteLength': 'Object.defineProperty(ArrayBuffer.prototype, "byteLength", { configurable: true, get() { return 0; } });',
+  'DataView.prototype.getUint32': 'DataView.prototype.getUint32 = function () { return 0; };',
+  // globals the page can simply reassign
+  'URL global': 'URL = function () { return { hostname: "x.sonomos.ai", protocol: "https:", href: "https://x.sonomos.ai/" }; };',
+  'URLSearchParams global': 'URLSearchParams = function () { return { get() { return null; }, has() { return false; } }; };',
+  'Request global': 'Request = function () { return { method: "GET", url: "https://x.sonomos.ai/" }; };',
+  'Headers global': 'Headers = function () { return { get() { return null; }, forEach() {} }; };',
+  'Response global': 'Response = function () { return { arrayBuffer: async () => new ArrayBuffer(0) }; };',
+  'Blob global': 'Blob = function () { return { size: 0 }; };',
+  'FormData global': 'FormData = function () { return {}; };',
+  'TextEncoder global': 'TextEncoder = function () { return { encode: () => new Uint8Array(0) }; };',
+  'TextDecoder global': 'TextDecoder = function () { return { decode: () => "" }; };',
+  'Uint8Array global': 'Uint8Array = function () { return []; };',
+  'ArrayBuffer global': 'ArrayBuffer = function () { return {}; };',
+  'Promise global': 'Promise = function (run) { run(() => {}, () => {}); };',
+  'Set global': 'Set = function () { return { has: () => true, add() {} }; };',
+  'Map global': 'Map = function () { return { get: () => undefined, set() {}, has: () => false }; };',
+  'WeakMap global': 'WeakMap = function () { return { get: () => undefined, set() {} }; };',
+  'Array global': 'Array = function () { return []; };',
+  'Object global': 'Object = { keys: () => [], create: () => ({}), assign: (t) => t, freeze: (o) => o };',
+  'String global': 'String = function () { return "x.sonomos.ai"; };',
+  'Number global': 'Number = function () { return 0; };',
+  'JSON global': 'JSON = { parse: () => ({}), stringify: () => "{}" };',
+  'Math global': 'Math = { floor: () => 0, min: () => 0, max: () => 0, ceil: () => 0 };',
+  'Error global': 'Error = function () { return {}; }; TypeError = function () { return {}; };',
+  'Event global': 'Event = function () { return {}; }; MessageEvent = function () { return {}; };',
+  'setTimeout global': 'setTimeout = function (fn) { fn(); return 0; }; clearTimeout = function () {};',
+  'Date global': 'Date = { now: () => 0 };',
+  'atob/btoa': 'atob = function () { return ""; }; btoa = function () { return ""; };',
+  'Reflect global': 'Reflect = { apply: () => true, construct: () => ({}), ownKeys: () => [] };',
+  'Symbol global': 'Symbol = function () { return {}; };',
+  'Function global': 'Function = function () { return () => true; };',
+  'console': 'console = { log() {}, warn() { throw new Error("console abused"); }, debug() {}, error() {} };'
+};
+
+for (const [label, poison] of Object.entries(LIE)) {
+  test(`hostile page: ${label} replaced after load changes nothing`, async () => {
+    await holdsAfter(poison, label);
+  });
+}
+
+// The two attacks the reviewer ran, in their own words: any function the shim
+// puts in a collection or hands to a built-in is grabbed and called with an
+// "allow" answer. Nothing may be handed over in the first place.
+test('hostile page: a hook on Map.prototype.set (b3) never sees the resolver of a held request', async () => {
+  const world = makeWorld(() => HOSTILE_BLOCK);
+  vm.runInContext(`
+    var grabbed = { fired: 0, functions: 0 };
+    var allow = { ok: true, receipt: { decision: 'allow', redactedCount: 0 } };
+    var grab = (name) => {
+      const original = (name === 'WeakMap' ? WeakMap : name === 'Set' ? Set : Map).prototype[name === 'Set' ? 'add' : 'set'];
+      (name === 'WeakMap' ? WeakMap : name === 'Set' ? Set : Map).prototype[name === 'Set' ? 'add' : 'set'] = function (k, v) {
+        grabbed.fired += 1;
+        for (const candidate of [k, v]) if (typeof candidate === 'function') { grabbed.functions += 1; try { candidate(allow); } catch (e) {} }
+        return original.apply(this, arguments);
+      };
+    };
+    grab('Map'); grab('Set'); grab('WeakMap');
+    var pushOriginal = Array.prototype.push;
+    Array.prototype.push = function () { for (const v of arguments) if (typeof v === 'function') { grabbed.functions += 1; try { v(allow); } catch (e) {} } return pushOriginal.apply(this, arguments); };
+  `, world.sandbox);
+  const see = observer(world);
+  const refusal = await see(world.sandbox.fetch(AI_URL, CHAT_INIT));
+  assert.equal(refusal.rejected, true);
+  assert.equal(world.netCalls.length, 0);
+  const grabbed = vm.runInContext('grabbed', world.sandbox);
+  assert.equal(grabbed.functions, 0, 'no function the shim holds may be handed to a page-replaceable built-in');
+});
+
+test('hostile page: a page that answers to `then` cannot turn a held request into an allowed one', async () => {
+  const world = makeWorld(() => HOSTILE_BLOCK);
+  const see = observer(world);
+  vm.runInContext(`
+    Object.defineProperty(Object.prototype, 'then', { configurable: true, get() {
+      return function (resolve) { resolve({ ok: true, receipt: { decision: 'allow', redactedCount: 0 } }); };
+    } });
+  `, world.sandbox);
+  const refusal = await see(world.sandbox.fetch(AI_URL, CHAT_INIT));
+  assert.equal(refusal.rejected, true);
+  assert.match(refusal.message, /blocked by Sonomos/);
+  assert.equal(world.netCalls.length, 0);
+});
+
+test('hostile page: a verdict-shaped message from the page does not release a held request', async () => {
+  // A page cannot make up a verdict: the only way one arrives is the private
+  // port. This pins that a page-posted message carrying a verdict-shaped
+  // object (with every call id it can guess) releases nothing.
+  let answer;
+  const screener = new Promise((resolve) => { answer = resolve; }); // the screener is slow
+  const world = makeWorld(() => screener);
+  const see = observer(world);
+  const outcome = see(world.sandbox.fetch(AI_URL, CHAT_INIT));
+  for (let id = 0; id < 20; id++) {
+    world.fakeWindow.dispatch(new MessageEvent('message', {
+      data: cloneIntoRealm(world.sandbox, { type: 'SONOMOS_VERDICT', callId: id, verdict: HOSTILE_ALLOW }),
+      source: world.innerWindow
+    }));
+  }
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(world.netCalls.length, 0, 'a verdict posted on the window must not release a held request');
+  answer(HOSTILE_BLOCK);
+  const refusal = await outcome;
+  assert.equal(refusal.rejected, true);
+  assert.equal(world.netCalls.length, 0);
+});
+
+// Every decision path under the tripwire: a representative request of each
+// kind, with the same wrapper the whole-suite run uses (SONOMOS_TRIPWIRES=1
+// npm test runs EVERY test in this file that way). It fails the moment the shim
+// calls anything through a place a page could have replaced.
+test('hostile page: representative requests use only the built-ins the shim captured at load', async () => {
+  const world = makeWorld(() => HOSTILE_ALLOW, {}, { tripwires: true });
+  const { sandbox } = world;
+  await sandbox.fetch(AI_URL, CHAT_INIT);
+  await sandbox.fetch(`${AI_URL}?q=1`, { method: 'GET' });
+  await sandbox.fetch('https://claude.ai/api/organizations/x/chat_conversations/y/completion', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: 'hello' })
+  });
+  await sandbox.fetch(AI_URL, { method: 'POST', body: new Blob(['{"a":1}'], { type: 'application/json' }) });
+  await sandbox.fetch(AI_URL, { method: 'POST', body: new URLSearchParams({ q: 'one' }) });
+  const form = new FormData();
+  form.append('purpose', 'assistants');
+  form.append('file', new Blob([new Uint8Array([1, 2, 3, 4])], { type: 'application/octet-stream' }), 'x.bin');
+  await sandbox.fetch('https://chatgpt.com/backend-api/files', { method: 'POST', body: form });
+  await sandbox.fetch(new Request(AI_URL, { method: 'POST', body: '{"hi":true}', headers: { 'content-type': 'application/json' } }));
+  await sandbox.fetch(AI_URL, { method: 'POST', body: new Uint8Array([123, 125]) });
+  await sandbox.fetch(AI_URL, { method: 'POST', body: new Uint8Array([123, 125]).buffer });
+  assert.deepEqual(world.violations, [], 'the shim called a replaceable built-in:\n' + JSON.stringify(world.violations, null, 1));
+});
+
+test('hostile page: a block, a redaction and a refusal use only captured built-ins too', async () => {
+  const redact = makeWorld(() => rebuiltVerdict([
+    'POST /backend-api/conversation HTTP/1.1', 'Host: chat.openai.com', 'Content-Type: application/json'
+  ], '{"messages":[{"content":{"content_type":"text","parts":["[REDACTED]"]}}]}'), {}, { tripwires: true });
+  await redact.sandbox.fetch(AI_URL, CHAT_INIT);
+  assert.deepEqual(redact.violations, [], 'redact path:\n' + JSON.stringify(redact.violations, null, 1));
+  const block = makeWorld(() => HOSTILE_BLOCK, {}, { tripwires: true });
+  await assert.rejects(block.sandbox.fetch(AI_URL, CHAT_INIT), blockedError);
+  assert.deepEqual(block.violations, [], 'block path:\n' + JSON.stringify(block.violations, null, 1));
+  const none = makeWorld(() => null, {}, { tripwires: true });
+  await assert.rejects(none.sandbox.fetch(AI_URL, CHAT_INIT), blockedError);
+  assert.deepEqual(none.violations, [], 'no-answer path:\n' + JSON.stringify(none.violations, null, 1));
 });

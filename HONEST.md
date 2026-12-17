@@ -398,11 +398,27 @@ verdict means no send. The residuals we accept and document:
   - *A frame the page creates and scripts before the extension is injected
     into it* is not covered by the "before any page script" argument. In such
     a frame the page already holds that frame's untouched `fetch`.
-  - *The rest of the shim still uses ordinary built-ins* (`Map`, `Set`,
-    `Promise`, `URL`, `Headers` …). A page that replaces those can break or
-    confuse the shim. We captured the functions on the channel and the few
-    the screening decisions lean on; we did not rewrite 5,000 lines of shim
-    around private copies of everything.
+  - *Built-ins a page replaces after load.* `[changed 2026-12-16]` This line
+    used to say the rest of the shim "can break or confuse" if a page replaced
+    `Map`, `Set`, `Promise`, `URL` and so on. That was too mild: a reviewer
+    replaced `String.prototype.endsWith` so every host looked like Sonomos's
+    own (nothing was held), and replaced `Map.prototype.set` to grab the
+    function that resolves a held request and answer "allow" for itself. Both
+    worked. Now every decision runs on copies of the built-ins taken when the
+    shim loads: which host and path are screened, the table of held requests,
+    how a verdict is applied, how a body is read and whether there is
+    anything to screen. There is no `Map` or `Set` in that path, no `for…of`
+    or spread, no `.then` or `await` on anything the shim did not make
+    itself, no `instanceof`. Over 120 tests replace each built-in after load with
+    a function that lies, and a test tool (`SONOMOS_TRIPWIRES=1 npm test`
+    runs the whole shim suite under it) reports any call the shim makes
+    through a place a page could have changed; it reports none. What this
+    does **not** mean: it is only as good as the paths the tests drive, so a
+    path no test runs could still read something a page planted on
+    `Object.prototype` or `Array.prototype`; the shim still uses `console`
+    for its diagnostics (a page can silence them, not change a decision); and
+    the hooks themselves (`fetch`, XHR, WebSocket) can still be walked
+    around as the other lines say.
   - `SONOMOS_DEBUG = true` in the page still turns on the shim's debug log
     lines. It changes no decision.
 - **On a team-locked PC the extension tells Locke it is running, and whether

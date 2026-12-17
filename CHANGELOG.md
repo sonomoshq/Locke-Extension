@@ -8,6 +8,16 @@ strict SemVer.
 
 ## [Unreleased]
 
+- **A page can no longer change the shim's decisions by replacing a built-in
+  after the shim has loaded** (review R12-2). A reviewer replaced
+  `String.prototype.endsWith` so that every host looked like one of Sonomos's
+  own, and nothing was held. A second one replaced `Map.prototype.set` to grab
+  the function that resolves a held request and answer "allow" for the page.
+  Both worked. Every decision now uses copies of the built-ins taken when the
+  shim loads. Over 120 new tests replace each built-in after load with a
+  function that lies; a test tool reports any call the shim still makes
+  through a place a page could change. HONEST.md no longer says a replaced
+  built-in can only "break or confuse" the shim.
 - **On a team-locked PC the extension tells Locke it is running, and whether
   it may run in private windows.** It keeps one connection open to the Locke
   helper on the same PC and says so when it starts, when the private-window

@@ -115,9 +115,20 @@ export const { TestEvent, MessageEvent, MessagePort } = makeBrowserClasses();
 // Re-create `value` with the constructors of another realm (a vm context), the
 // way a structured clone does. Preserves undefined, NaN and Infinity, which a
 // JSON round trip would not.
+// The realm's own Object and Array, read ONCE per context. A hostile page may
+// replace the globals later; the harness must keep using the real ones.
+const realmCtors = new WeakMap();
+function ctorsOf(context) {
+  let c = realmCtors.get(context);
+  if (!c) {
+    c = { O: vm.runInContext('Object', context), A: vm.runInContext('Array', context) };
+    realmCtors.set(context, c);
+  }
+  return c;
+}
+
 export function cloneIntoRealm(context, value) {
-  const O = vm.runInContext('Object', context);
-  const A = vm.runInContext('Array', context);
+  const { O, A } = ctorsOf(context);
   const walk = (v) => {
     if (v === null || typeof v !== 'object') return v;
     if (Array.isArray(v)) { const out = new A(); for (let i = 0; i < v.length; i++) out[i] = walk(v[i]); return out; }

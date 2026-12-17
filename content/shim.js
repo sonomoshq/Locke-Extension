@@ -142,20 +142,33 @@
   //    so on. The names below shadow the globals for the whole file, so every
   //    later use is the browser's own function as it was at document_start.
   //
-  // WHAT THIS DOES NOT DO, and it must not be read as more: the rest of this
-  // file still uses the ordinary built-ins (`Map`, `Set`, `Promise`, `URL`, …),
-  // and the hooks on `fetch` / `XMLHttpRequest` / `WebSocket` can still be
-  // walked around by a page that takes a pristine copy from a fresh iframe.
-  // That has always been so; HONEST.md says it. Code run from DevTools in the
-  // EXTENSION's own context, or a paused script, is out of reach of anything
-  // here too. If something here goes wrong the answer is always "keep
-  // screening": a missing channel holds and then blocks, never "off".
-  const {
-    setTimeout, clearTimeout, Date, JSON, btoa, atob,
-    reflectApply, isArray, ownProp, keysOf, objectCreate, weakGet, weakSet,
-    listen, unlisten, stopEvent, eventData, eventPorts, eventSource,
-    eventTrusted, portSend, portListen, portClose, channelUsable
-  } = (() => {
+  // 3. THE DECISIONS USE THE SAME KIND OF COPIES (review finding R12-2). A page
+  //    that replaced `String.prototype.endsWith` after we loaded made every
+  //    host look like one of Sonomos's own, so nothing was held; one that
+  //    replaced `Map.prototype.set` was handed the function that resolves a
+  //    held request. So everything that decides anything (which host and path
+  //    are screened, the table of held requests and how a verdict is applied,
+  //    how a body is read and whether there is anything to screen) uses the
+  //    copies taken here, never a lookup through a prototype: no `for…of` or
+  //    spread (those call the replaceable iterator), no `.then` or `await` on
+  //    anything but a promise we made, no `instanceof`, no `Map`/`Set` (plain
+  //    tables with no prototype instead), no regular expression run through
+  //    `RegExp.prototype`. Everything the file uses after the line marked
+  //    @@PRIMORDIALS-END@@ is a name from this block; tests/helpers/tripwire.js
+  //    watches every call the shim makes through a built-in and tests/shim.test.js
+  //    replaces each of them after load.
+  //
+  // WHAT THIS DOES NOT DO, and it must not be read as more: it is only as
+  // complete as the tests that drive the shim (a code path no test runs could
+  // still read something a page planted on `Object.prototype`); the hooks on
+  // `fetch` / `XMLHttpRequest` / `WebSocket` can still be walked around by a
+  // page that takes a pristine copy from a fresh iframe, and Workers and
+  // service workers are not hooked at all. That has always been so; HONEST.md
+  // says it. Code run from DevTools in the EXTENSION's own context, or a paused
+  // script, is out of reach of anything here too. If something here goes wrong
+  // the answer is always "keep screening": a missing channel holds and then
+  // blocks, never "off".
+  const PRIM = (() => {
     const g = globalThis;
     const w = g.window || g;
     const bindFn = Function.prototype.bind;
@@ -222,6 +235,374 @@
         out.channelUsable = true;
       }
     } catch { /* leave channelUsable false */ }
+    // ── the rest of the language, as it is at load ─────────────────────────
+    //
+    // Everything below is a function taken from a built-in NOW, so that a page
+    // which replaces the built-in later (review finding R12-2: a replaced
+    // `String.prototype.endsWith` made every host look like Sonomos's own, and a
+    // replaced `Map.prototype.set` handed the page the function that resolves a
+    // held request) changes nothing here. The shim's decisions call these and
+    // never a method looked up on a value. `uncurry(f)(self, ...args)` is
+    // `f.call(self, ...args)` without the `call` lookup.
+    //
+    // What is deliberately NOT used on the decision paths, because a page can
+    // hook it without replacing any function the shim captured: the iterator
+    // protocol (`for…of`, spread and array destructuring look up
+    // `Symbol.iterator` and `next`), the thenable protocol (`await` or
+    // `resolve()` on a plain object looks up `then`, and on a promise looks up
+    // `constructor`), species (`map`, `filter`, `slice`, `subarray` read
+    // `constructor`), RegExp's `exec` and `Symbol.replace/split` (so regular
+    // expressions are run through the captured `RegExp.prototype.exec`), and
+    // `String.prototype.split/replace` with a string argument (they look up
+    // `Symbol.split`/`Symbol.replace` on that string). Index loops, own helpers
+    // and null-prototype records are used instead.
+    // Late-bound lookups (`Object.keys`, `Array.isArray`, `new Uint8Array`) are
+    // spelled with these locals inside every function below.
+    const objCreate = Object.create;
+    const objKeys = Object.keys;
+    const isArr = Array.isArray;
+    const U8 = Uint8Array;
+    const URLCtor = g.URL;
+    const mathFloor = Math.floor;
+    const mathCeil = Math.ceil;
+    const strSlice = uncurry(String.prototype.slice);
+    const strIndexOf = uncurry(String.prototype.indexOf);
+    const arrIndexOf = uncurry(Array.prototype.indexOf);
+    const arrIncludes = uncurry(Array.prototype.includes);
+    const strIncludes = uncurry(String.prototype.includes);
+    const reExec = uncurry(RegExp.prototype.exec);
+    const reGlobal = getterOf(RegExp.prototype, 'global');
+    const TypedArrayProto = Object.getPrototypeOf(Uint8Array.prototype);
+    const taLength = getterOf(TypedArrayProto, 'length');
+    const taByteLength = getterOf(TypedArrayProto, 'byteLength');
+    const taByteOffset = getterOf(TypedArrayProto, 'byteOffset');
+    const taBuffer = getterOf(TypedArrayProto, 'buffer');
+    const abByteLength = getterOf(ArrayBuffer.prototype, 'byteLength');
+    const dvByteLength = getterOf(DataView.prototype, 'byteLength');
+    const PromiseCtor = Promise;
+    const defineProperty = Object.defineProperty;
+    // Append to an array with CreateDataProperty semantics. `a[a.length] = v`
+    // and `push` are [[Set]], which walks to Array.prototype and calls a setter
+    // a page has planted on an index there.
+    const put = (a, v) => {
+      const d = objCreate(null);
+      d.value = v; d.writable = true; d.enumerable = true; d.configurable = true;
+      defineProperty(a, a.length, d);
+    };
+    const toInt = (v, dflt) => {
+      if (v === undefined) return dflt;
+      const n = +v;
+      if (n !== n) return 0;
+      return n < 0 ? mathCeil(n) : mathFloor(n);
+    };
+    const clampIndex = (v, len, dflt) => {
+      const n = toInt(v, dflt);
+      if (n < 0) return len + n < 0 ? 0 : len + n;
+      return n > len ? len : n;
+    };
+    // [from, to) of something with a length, the way `slice` reads its arguments.
+    const range = (len, from, to) => [clampIndex(from, len, 0), clampIndex(to, len, len)];
+    Object.assign(out, {
+      // strings
+      StrSlice: strSlice,
+      StrIndexOf: strIndexOf,
+      StrIncludes: strIncludes,
+      StrStartsWith: uncurry(String.prototype.startsWith),
+      StrEndsWith: uncurry(String.prototype.endsWith),
+      StrLower: uncurry(String.prototype.toLowerCase),
+      StrUpper: uncurry(String.prototype.toUpperCase),
+      StrTrim: uncurry(String.prototype.trim),
+      StrTrimStart: uncurry(String.prototype.trimStart),
+      StrCharCode: uncurry(String.prototype.charCodeAt),
+      StrFromCharCode: String.fromCharCode,
+      // arrays
+      ArrPush: (a, ...vals) => { for (let i = 0; i < vals.length; i++) put(a, vals[i]); return a.length; },
+      ArrPop: uncurry(Array.prototype.pop),
+      ArrShift: uncurry(Array.prototype.shift),
+      ArrJoin: uncurry(Array.prototype.join),
+      ArrEvery: uncurry(Array.prototype.every),
+      ArrSome: uncurry(Array.prototype.some),
+      ArrFind: uncurry(Array.prototype.find),
+      ArrForEach: uncurry(Array.prototype.forEach),
+      ArrFill: uncurry(Array.prototype.fill),
+      NumToString: uncurry(Number.prototype.toString),
+      // statics
+      ObjKeys: Object.keys,
+      ObjFreeze: Object.freeze,
+      ObjDefine: defineProperty,
+      ObjDefineAll: Object.defineProperties,
+      ObjDescriptor: Object.getOwnPropertyDescriptor,
+      ObjEntries: Object.entries,
+      NumIsFinite: Number.isFinite,
+      NumIsInteger: Number.isInteger,
+      NumIsNaN: Number.isNaN,
+      MathFloor: mathFloor,
+      MathMin: Math.min,
+      MathMax: Math.max,
+      MathRound: Math.round,
+      IsView: ArrayBuffer.isView,
+      // regular expressions: the captured `exec`, never `.test` / `Symbol.*`
+      ReExec: (re, s) => reExec(re, s),
+      ReTest: (re, s) => reExec(re, s) !== null,
+      // text and bytes
+      TextEnc: uncurry(TextEncoder.prototype.encode),
+      TextDec: uncurry(TextDecoder.prototype.decode),
+      DvGetUint32: uncurry(DataView.prototype.getUint32),
+      TaLength: (x) => rApply(taLength, x, []),
+      TaByteLength: (x) => rApply(taByteLength, x, []),
+      TaByteOffset: (x) => rApply(taByteOffset, x, []),
+      TaBuffer: (x) => rApply(taBuffer, x, []),
+      TaSet: uncurry(TypedArrayProto.set)
+    });
+    // Typed arrays walked by index, with the length read off the captured getter.
+    out.TaEvery = (x, f) => {
+      const n = rApply(taLength, x, []);
+      for (let i = 0; i < n; i++) if (!f(x[i], i, x)) return false;
+      return true;
+    };
+    // Element `i` of an array, or undefined when it has none (a missing index
+    // would otherwise be looked up on Array.prototype).
+    out.At = (a, i) => (out.ownProp(a, i) ? a[i] : undefined);
+    // A Uint8Array from a plain list of numbers, with no iterator involved
+    // (`new Uint8Array(list)` walks `list[Symbol.iterator]`).
+    out.BytesFrom = (list) => {
+      const r = new U8(list.length);
+      for (let i = 0; i < list.length; i++) r[i] = list[i];
+      return r;
+    };
+    // `byteLength` of a typed array, an ArrayBuffer or a DataView.
+    out.ByteLength = (x) => {
+      if (out.IsView(x)) {
+        try { return rApply(taByteLength, x, []); } catch { return rApply(dvByteLength, x, []); }
+      }
+      return rApply(abByteLength, x, []);
+    };
+    // A "set" of strings is a null-prototype record, key → true. There is no
+    // prototype to consult, no iterator to hook and no `has` to replace.
+    out.newSet = (list) => {
+      const s = objCreate(null);
+      if (list) for (let i = 0; i < list.length; i++) s[list[i]] = true;
+      return s;
+    };
+    out.SetHas = (s, k) => s[k] === true;
+    out.SetAdd = (s, k) => { s[k] = true; return s; };
+    out.SetKeys = (s) => objKeys(s);
+    out.SetSize = (s) => objKeys(s).length;
+    // slice / indexOf / includes: string, array or typed array. The type is
+    // read with `typeof` and `isArray`, which no page can change.
+    out.Slice = (x, from, to) => {
+      if (typeof x === 'string') return strSlice(x, from, to);
+      if (isArr(x)) {
+          const se = range(x.length, from, to);
+        const s = se[0], e = se[1];
+        const r = [];
+        for (let i = s; i < e; i++) put(r, x[i]);
+        return r;
+      }
+      const len = rApply(taLength, x, []);
+      const se = range(len, from, to);
+      const s = se[0], e = se[1];
+      const r = new U8(e > s ? e - s : 0);
+      for (let i = s, j = 0; i < e; i++, j++) r[j] = x[i];
+      return r;
+    };
+    out.IndexOf = (x, v, from) => (typeof x === 'string' ? strIndexOf(x, v, from) : arrIndexOf(x, v, from));
+    out.Includes = (x, v, from) => (typeof x === 'string' ? strIncludes(x, v, from) : arrIncludes(x, v, from));
+    // `subarray`: a view over the same bytes, built with the constructor (which
+    // reads nothing off the page), not with the species lookup `subarray` does.
+    out.Subarray = (x, from, to) => {
+      const se = range(rApply(taLength, x, []), from, to);
+      const s = se[0], e = se[1];
+      return new U8(rApply(taBuffer, x, []), rApply(taByteOffset, x, []) + s, e > s ? e - s : 0);
+    };
+    // map / filter without species.
+    out.ArrMap = (a, f) => {
+      const n = a.length;
+      const r = [];
+      for (let i = 0; i < n; i++) put(r, f(a[i], i, a));
+      return r;
+    };
+    out.ArrFilter = (a, f) => {
+      const n = a.length;
+      const r = [];
+      for (let i = 0; i < n; i++) if (f(a[i], i, a)) put(r, a[i]);
+      return r;
+    };
+    // `split` and `replace` run no hook on a string separator or a RegExp
+    // (the built-ins consult `Symbol.split` / `Symbol.replace` first).
+    out.StrSplit = (s, sep, limit) => {
+      const lim = limit === undefined ? 4294967295 : limit >>> 0;
+      const res = [];
+      if (lim === 0) return res;
+      if (sep === undefined) { put(res, s); return res; }
+      if (typeof sep === 'string') {
+        if (sep === '') {
+          for (let i = 0; i < s.length && res.length < lim; i++) put(res, strSlice(s, i, i + 1));
+          return res;
+        }
+        let pos = 0;
+        for (;;) {
+          const i = strIndexOf(s, sep, pos);
+          if (i < 0) { put(res, strSlice(s, pos)); return res; }
+          put(res, strSlice(s, pos, i));
+          if (res.length >= lim) return res;
+          pos = i + sep.length;
+        }
+      }
+      // A RegExp separator that never matches the empty string.
+      let rest = s;
+      for (;;) {
+        const m = reExec(sep, rest);
+        if (m === null || m[0].length === 0) { put(res, rest); return res; }
+        put(res, strSlice(rest, 0, m.index));
+        if (res.length >= lim) return res;
+        rest = strSlice(rest, m.index + m[0].length);
+      }
+    };
+    // A string or RegExp pattern; a string replacement is literal (no `$`
+    // forms), a function gets the matched text.
+    out.StrReplace = (s, pattern, replacement) => {
+      const swap = (matched) => (typeof replacement === 'function' ? replacement(matched) : replacement);
+      if (typeof pattern === 'string') {
+        const i = strIndexOf(s, pattern);
+        return i < 0 ? s : strSlice(s, 0, i) + swap(pattern) + strSlice(s, i + pattern.length);
+      }
+      const all = rApply(reGlobal, pattern, []) === true;
+      if (all) pattern.lastIndex = 0;
+      let result = '';
+      let last = 0;
+      for (;;) {
+        const m = reExec(pattern, s);
+        if (m === null) break;
+        const at = m.index;
+        const matched = m[0];
+        result += strSlice(s, last, at) + swap(matched);
+        last = at + matched.length;
+        if (!all) break;
+        if (matched.length === 0) pattern.lastIndex = at + 1;
+      }
+      return result + strSlice(s, last);
+    };
+    // Promises. `await p` reads `p.constructor` and, if the page has changed it,
+    // calls `p.then`: so a promise the shim awaits is given its OWN
+    // `constructor` first. A value passed to `resolve()` is looked at for a
+    // `then`, so only primitives and null-prototype records are resolved.
+    out.pin = (p) => {
+      const d = objCreate(null);
+      d.value = PromiseCtor; d.writable = true; d.configurable = true;
+      defineProperty(p, 'constructor', d);
+      return p;
+    };
+    out.NewPromise = (executor) => out.pin(new PromiseCtor(executor));
+    out.resolved = (value) => out.NewPromise((resolve) => resolve(value));
+    out.rec = (o) => {
+      const r = objCreate(null);
+      const keys = objKeys(o);
+      for (let i = 0; i < keys.length; i++) r[keys[i]] = o[keys[i]];
+      return r;
+    };
+    // Brand checks. `x instanceof Blob` asks `Blob[Symbol.hasInstance]`, which a
+    // page can replace, and says no for a Blob from another frame. A captured
+    // getter or method throws for anything that is not the real thing, in any
+    // realm, and nothing the page does changes what it answers.
+    // The descriptor of `name` on the class's prototype or the nearest
+    // prototype above it (a subclass of a platform class owns none of these).
+    const chainDescriptor = (proto, name) => {
+      for (let p = proto; p; p = Object.getPrototypeOf(p)) {
+        const d = descriptor(p, name);
+        if (d) return d;
+      }
+      return null;
+    };
+    const brand = (Ctor, name, asMethod) => {
+      const d = Ctor && Ctor.prototype ? chainDescriptor(Ctor.prototype, name) : null;
+      const f = d ? (asMethod ? d.value : d.get) : null;
+      if (typeof f !== 'function') return () => false;
+      return (v) => {
+        try { rApply(f, v, asMethod ? ['x'] : []); return true; } catch { return false; }
+      };
+    };
+    out.brandBlob = brand(g.Blob, 'size', false);
+    const fileBrand = brand(g.File, 'name', false);
+    out.brandFile = (v) => out.brandBlob(v) && fileBrand(v);
+    out.brandForm = brand(g.FormData, 'has', true);
+    out.brandStream = brand(g.ReadableStream, 'locked', false);
+    out.brandReq = brand(g.Request, 'url', false);
+    out.brandHeaders = brand(g.Headers, 'has', true);
+    out.brandParams = brand(g.URLSearchParams, 'has', true);
+    out.brandBuffer = brand(g.ArrayBuffer, 'byteLength', false);
+    out.brandMap = brand(g.Map, 'has', true);
+    out.ObjToString = Object.prototype.toString;
+    // Getters and methods of the platform classes, uncurried, by name.
+    const accessors = (Ctor, names) => {
+      const t = objCreate(null);
+      for (let i = 0; i < names.length; i++) {
+        const d = Ctor && Ctor.prototype ? chainDescriptor(Ctor.prototype, names[i]) : null;
+        if (d && typeof d.get === 'function') t[names[i]] = d.get;
+      }
+      return (obj, name) => rApply(t[name], obj, []);
+    };
+    const methods = (Ctor, names) => {
+      const t = objCreate(null);
+      for (let i = 0; i < names.length; i++) {
+        const d = Ctor && Ctor.prototype ? chainDescriptor(Ctor.prototype, names[i]) : null;
+        if (d && typeof d.value === 'function') t[names[i]] = d.value;
+      }
+      return (obj, name, args) => rApply(t[name], obj, args || []);
+    };
+    out.UrlGet = accessors(g.URL, ['href', 'protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'origin']);
+    out.ReqGet = accessors(g.Request, ['url', 'method', 'headers', 'body', 'bodyUsed']);
+    out.RespGet = accessors(g.Response, ['headers']);
+    out.NodeGet = accessors(g.Node, ['baseURI', 'nodeType']);
+    out.DvGet = accessors(g.DataView, ['buffer', 'byteOffset', 'byteLength']);
+    out.ReqCall = methods(g.Request, ['clone', 'arrayBuffer']);
+    // Firefox does not implement `Request.prototype.body`; whether it is there
+    // is decided now, not by a later `'body' in request`.
+    out.reqBodyImplemented = !!(g.Request && g.Request.prototype && chainDescriptor(g.Request.prototype, 'body'));
+    // A typed array's or DataView's buffer, offset and length, off the getters
+    // taken now (a DataView has its own set).
+    out.ViewBuffer = (x) => { try { return rApply(taBuffer, x, []); } catch { return out.DvGet(x, 'buffer'); } };
+    out.ViewOffset = (x) => { try { return rApply(taByteOffset, x, []); } catch { return out.DvGet(x, 'byteOffset'); } };
+    out.ViewLength = (x) => { try { return rApply(taByteLength, x, []); } catch { return out.DvGet(x, 'byteLength'); } };
+    out.RespCall = methods(g.Response, ['arrayBuffer']);
+    out.BlobGet = accessors(g.Blob, ['size', 'type']);
+    out.BlobCall = methods(g.Blob, ['arrayBuffer', 'slice']);
+    out.HdrCall = methods(g.Headers, ['get', 'has', 'set', 'append', 'forEach']);
+    out.FormCall = methods(g.FormData, ['forEach', 'get', 'has', 'append']);
+    out.ParamsCall = methods(g.URLSearchParams, ['toString']);
+    // A URL, parsed once: a record of plain strings, so nothing later asks the
+    // page-replaceable `URL.prototype` getters again.
+    const URL_FIELDS = ['href', 'protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'origin'];
+    out.parseUrl = (raw, base) => {
+      const u = base === undefined ? new URLCtor(raw) : new URLCtor(raw, base);
+      const r = objCreate(null);
+      for (let i = 0; i < URL_FIELDS.length; i++) r[URL_FIELDS[i]] = out.UrlGet(u, URL_FIELDS[i]);
+      return r;
+    };
+    // Headers and Map walked without the iterator protocol.
+    out.HeadersEach = (h, cb) => out.HdrCall(h, 'forEach', [(value, name) => cb(name, value)]);
+    const mapForEach = Map.prototype.forEach;
+    out.MapEach = (m, cb) => rApply(mapForEach, m, [(value, key) => cb(key, value)]);
+    // The constructors and functions the shim names at run time, as they were.
+    // The inner function below shadows the globals with these.
+    Object.assign(out, {
+      Object, Array, String, Number, Boolean, Symbol, Math, Set, Map, WeakMap, Promise, Error, TypeError,
+      Function, ArrayBuffer, DataView, Uint8Array, TextEncoder, TextDecoder,
+      parseInt: g.parseInt,
+      DOMException: g.DOMException,
+      Event: g.Event,
+      ProgressEvent: g.ProgressEvent,
+      URL: g.URL,
+      URLSearchParams: g.URLSearchParams,
+      Headers: g.Headers,
+      Request: g.Request,
+      Response: g.Response,
+      FormData: g.FormData,
+      Blob: g.Blob,
+      File: g.File,
+      ReadableStream: g.ReadableStream,
+      Navigator: g.Navigator
+    });
     const refuse = () => { throw new Error('private channel unavailable'); };
     for (const name of ['listen', 'unlisten', 'stopEvent', 'eventData', 'eventPorts', 'eventSource', 'eventTrusted',
       'portSend', 'portListen', 'portClose']) {
@@ -229,6 +610,37 @@
     }
     return out;
   })();
+  const {
+    setTimeout, clearTimeout, Date, JSON, btoa, atob,
+    reflectApply, isArray, ownProp, keysOf, objectCreate, weakGet, weakSet,
+    listen, unlisten, stopEvent, eventData, eventPorts, eventSource,
+    eventTrusted, portSend, portListen, portClose, channelUsable
+  } = PRIM;
+  // Everything after this line is one inner function whose first statement
+  // shadows every global the shim relies on with the copy taken above. A page
+  // that does `window.URL = Evil` or replaces `Object.keys` afterwards is
+  // not seen by any code below.
+  (() => {
+  const {
+    Object, Array, String, Number, Boolean, Symbol, Math, Set, Map, WeakMap, Promise, Error, TypeError,
+    DOMException, Function, ArrayBuffer, DataView, Uint8Array, URL, URLSearchParams, Headers, Request,
+    Response, FormData, Blob, File, ReadableStream, Event, ProgressEvent, TextEncoder, TextDecoder,
+    Navigator, parseInt,
+    StrSlice, StrIndexOf, StrIncludes, StrStartsWith, StrEndsWith, StrLower, StrUpper, StrTrim,
+    StrTrimStart, StrCharCode, StrFromCharCode, StrSplit, StrReplace,
+    ArrPush, ArrPop, ArrShift, ArrJoin, ArrEvery, ArrSome, ArrFind, ArrForEach, ArrMap, ArrFilter,
+    ObjKeys, ObjFreeze, ObjDefine, ObjDefineAll, ObjDescriptor, ObjEntries,
+    NumIsFinite, NumIsInteger, NumIsNaN, MathFloor, MathMin, MathMax, MathRound, IsView,
+    ReExec, ReTest, TextEnc, TextDec, DvGetUint32,
+    TaLength, TaByteLength, TaByteOffset, TaBuffer, TaSet, ByteLength,
+    SetHas, SetAdd, SetSize, SetKeys, newSet, Slice, IndexOf, Includes, Subarray,
+    ArrFill, NumToString, brandBlob, brandFile, brandForm, brandStream, brandReq, brandHeaders, brandParams, brandBuffer, brandMap,
+    ObjToString, UrlGet, ReqGet, ReqCall, RespCall, BlobGet, BlobCall, HdrCall, FormCall, ParamsCall,
+    parseUrl, HeadersEach, MapEach, RespGet, NodeGet, DvGet, reqBodyImplemented, ViewBuffer, ViewOffset, ViewLength,
+    TaEvery, BytesFrom, At,
+    pin, NewPromise, resolved, rec
+  } = PRIM;
+  // @@PRIMORDIALS-END@@
 
   // Web surfaces to capture, from shared/ai-surfaces.json (→ web_hosts) — our
   // vendored copy of the shared surface catalog — injected as globals by
@@ -254,15 +666,15 @@
       skipSegments: copy(g.SONOMOS_SKIP_PATH_SEGMENTS, []),
       apiHosts: copy(g.SONOMOS_API_HOSTS, undefined)
     };
-    for (const name of ['SONOMOS_WEB_HOSTS', 'SONOMOS_WEB_PROVIDERS', 'SONOMOS_CAPTURE_PATHS',
-      'SONOMOS_SKIP_PATH_SEGMENTS', 'SONOMOS_API_HOSTS']) {
+    for (let _i1 = 0, _a1 = ['SONOMOS_WEB_HOSTS', 'SONOMOS_WEB_PROVIDERS', 'SONOMOS_CAPTURE_PATHS',
+      'SONOMOS_SKIP_PATH_SEGMENTS', 'SONOMOS_API_HOSTS']; _i1 < _a1.length; _i1++) { const name = _a1[_i1];
       try { delete g[name]; } catch { /* non-configurable: the private copy is what we use */ }
-    }
+     }
     return snap;
   })();
 
-  const AI_HOSTS = new Set(
-    (CATALOG.hosts || []).map((h) => String(h).replace(/\.+$/, '').toLowerCase())
+  const AI_HOSTS = newSet(
+    ArrMap(CATALOG.hosts || [], (h) => StrLower(StrReplace(String(h), /\.+$/, '')))
   );
 
   // The ONE definition of "the same host", inline — duplicated here because a
@@ -276,11 +688,12 @@
   // shipped before, on exactly that point. The `.`-boundary on the suffix is
   // what keeps `notchatgpt.com` out.
   function isAiHost(host) {
-    const h = String(host || '').replace(/\.+$/, '').toLowerCase();
+    const h = StrLower(StrReplace(String(host || ''), /\.+$/, ''));
     if (h === '') return false;
-    if (AI_HOSTS.has(h)) return true;
-    for (const known of AI_HOSTS) {
-      if (h.endsWith(`.${known}`)) return true;
+    if (SetHas(AI_HOSTS, h)) return true;
+    const known = SetKeys(AI_HOSTS);
+    for (let i = 0; i < known.length; i++) {
+      if (StrEndsWith(h, `.${known[i]}`)) return true;
     }
     return false;
   }
@@ -314,11 +727,7 @@
   // to capture — on a host narrowed for this reason, "capture everything" is
   // precisely the sign-in-breaking behaviour.
   function pathSegments(path) {
-    return String(path || '')
-      .split(/[?#]/)[0]
-      .split('/')
-      .filter((s) => s !== '')
-      .map((s) => s.toLowerCase());
+    return ArrMap(ArrFilter(StrSplit(StrSplit(String(path || ''), /[?#]/)[0], '/'), (s) => s !== ''), (s) => StrLower(s));
   }
 
   // A '*' stands for ONE WHOLE segment. Segment counts must be equal, so a
@@ -329,9 +738,9 @@
   // The `key=value` pairs of a target's query, as sent (no decoding).
   function queryPairs(path) {
     const s = String(path || '');
-    const i = s.indexOf('?');
+    const i = IndexOf(s, '?');
     if (i < 0) return [];
-    return s.slice(i + 1).split('#')[0].split('&').filter((p) => p !== '');
+    return ArrFilter(StrSplit(StrSplit(Slice(s, i + 1), '#')[0], '&'), (p) => p !== '');
   }
 
   // A pattern may carry a `?k=v&…` qualifier naming one mode of a path —
@@ -340,23 +749,23 @@
   // that passes a bare path never matches one. Same rule as sonomos-vocab's
   // `target_matches_pattern`.
   function patternAdmits(segments, pattern, query = []) {
-    const [pathPart, qualifier] = String(pattern || '').split('?', 2);
+    const _d2 = StrSplit(String(pattern || ''), '?', 2), pathPart = At(_d2, 0), qualifier = At(_d2, 1);
     if (!pathAdmits(segments, pathPart)) return false;
     if (qualifier === undefined) return true;
-    const want = qualifier.split('&');
-    return want.length > 0 && want.every((w) => {
-      const eq = w.indexOf('=');
-      return eq > 0 && query.includes(w);
+    const want = StrSplit(qualifier, '&');
+    return want.length > 0 && ArrEvery(want, (w) => {
+      const eq = IndexOf(w, '=');
+      return eq > 0 && Includes(query, w);
     });
   }
 
   function pathAdmits(segments, pattern) {
-    const want = String(pattern || '').split('/').filter((s) => s !== '');
+    const want = ArrFilter(StrSplit(String(pattern || ''), '/'), (s) => s !== '');
     if (want.length === 0 || want.length !== segments.length) return false;
-    return want.every((w, i) => {
+    return ArrEvery(want, (w, i) => {
       if (w === '*') return true;
-      if (w.includes('*')) return false;
-      return w.toLowerCase() === segments[i];
+      if (Includes(w, '*')) return false;
+      return StrLower(w) === segments[i];
     });
   }
 
@@ -364,16 +773,16 @@
   // else here, so a narrowed apex cannot be dodged via a subdomain.
   function allowlistFor(host) {
     const table = CATALOG.capturePaths || {};
-    const h = String(host || '').replace(/\.+$/, '').toLowerCase();
+    const h = StrLower(StrReplace(String(host || ''), /\.+$/, ''));
     let best = null;
     let bestLen = -1;
-    for (const entry of Object.keys(table)) {
-      const matches = h === entry || h.endsWith(`.${entry}`);
+    for (let _i3 = 0, _a3 = ObjKeys(table); _i3 < _a3.length; _i3++) { const entry = _a3[_i3];
+      const matches = h === entry || StrEndsWith(h, `.${entry}`);
       if (matches && entry.length > bestLen) {
         best = table[entry];
         bestLen = entry.length;
       }
-    }
+     }
     return best;
   }
 
@@ -381,13 +790,13 @@
   // substrings, so `/v1/models` is skipped and `/v1/models-and-prompts` is not.
   function skipsPath(segments) {
     const runs = CATALOG.skipSegments || [];
-    return runs.some((needle) => {
-      if (!Array.isArray(needle) || needle.length === 0) return false;
+    return ArrSome(runs, (needle) => {
+      if (!isArray(needle) || needle.length === 0) return false;
       if (needle.length > segments.length) return false;
       for (let i = 0; i + needle.length <= segments.length; i++) {
         let hit = true;
         for (let j = 0; j < needle.length; j++) {
-          if (segments[i + j] !== String(needle[j]).toLowerCase()) { hit = false; break; }
+          if (segments[i + j] !== StrLower(String(needle[j]))) { hit = false; break; }
         }
         if (hit) return true;
       }
@@ -433,7 +842,7 @@
   // is the only time this runs.
   function isUnscreenedSurface(host) {
     const allow = allowlistFor(host);
-    return Array.isArray(allow) && allow.length === 0;
+    return isArray(allow) && allow.length === 0;
   }
 
   // `null` when the request is screened; otherwise WHICH rule declined it,
@@ -450,7 +859,7 @@
     if (!allow) return null; // not narrowed — capture-everything, as before
     if (allow.length === 0) return isUnscreenedSurface(PAGE_HOST) ? 'unscreened' : null;
     const query = queryPairs(path);
-    return allow.some((pattern) => patternAdmits(segments, pattern, query)) ? null : 'paths';
+    return ArrSome(allow, (pattern) => patternAdmits(segments, pattern, query)) ? null : 'paths';
   }
 
   function isScreenedPath(host, path) {
@@ -513,10 +922,7 @@
   // and "google", so one provider's traffic was filed under two names. That
   // table is gone; both ends read the catalog now, so they agree by
   // construction rather than by two people keeping two lists in step.
-  const AI_PROVIDERS = new Map(
-    Object.entries(CATALOG.providers || {})
-      .map(([h, id]) => [String(h).replace(/\.+$/, '').toLowerCase(), String(id)])
-  );
+  const AI_PROVIDERS = ArrMap(ObjEntries(CATALOG.providers || {}), (pair) => [StrLower(StrReplace(String(pair[0]), /\.+$/, '')), String(pair[1])]);
 
   // The LONGEST matching catalog entry wins. The catalog lists both
   // `www.google.com` (search) and `gemini.google.com` (google), so a
@@ -524,11 +930,13 @@
   // tried first. Most-specific-wins is the only reading that survives one
   // company owning several surfaces.
   function providerForHost(host) {
-    const h = String(host || '').replace(/\.+$/, '').toLowerCase();
+    const h = StrLower(StrReplace(String(host || ''), /\.+$/, ''));
     if (h === '') return null;
     let best = null;
-    for (const [known, id] of AI_PROVIDERS) {
-      if (h === known || h.endsWith(`.${known}`)) {
+    for (let i = 0; i < AI_PROVIDERS.length; i++) {
+      const known = AI_PROVIDERS[i][0];
+      const id = AI_PROVIDERS[i][1];
+      if (h === known || StrEndsWith(h, `.${known}`)) {
         if (!best || known.length > best.known.length) best = { known, id };
       }
     }
@@ -564,7 +972,7 @@
   // path by definition: attachment bytes do not look like an AI request, so
   // left to the classifier they would go unscreened, which is the exact gap
   // SCOPE.UPLOAD exists to close.
-  const COVERAGE = Object.freeze({
+  const COVERAGE = ObjFreeze({
     CAPTURE_PATH: 'capture_path',
     CATALOG_HOST: 'catalog_host',
     OPEN_WEB: 'open_web'
@@ -596,19 +1004,20 @@
   // arrives over the private channel (see "the private channel" below), which
   // page code cannot post to; a `SONOMOS_CONFIG` posted to `window` by a page
   // is not listened for.
-  let disabledHosts = new Set();
+  let disabledHosts = newSet([]);
 
   // Same rule as isAiHost — an entry means itself and every subdomain of
   // itself — so switching off `perplexity.ai` also covers `www.perplexity.ai`.
   // Two matchers that disagree about what one host means is exactly how a
   // surface the user disabled keeps getting screened, or worse.
   function isDisabledHost(host) {
-    if (disabledHosts.size === 0) return false;
-    const h = String(host || '').replace(/\.+$/, '').toLowerCase();
+    if (SetSize(disabledHosts) === 0) return false;
+    const h = StrLower(StrReplace(String(host || ''), /\.+$/, ''));
     if (h === '') return false;
-    if (disabledHosts.has(h)) return true;
-    for (const off of disabledHosts) {
-      if (h.endsWith(`.${off}`)) return true;
+    if (SetHas(disabledHosts, h)) return true;
+    const offs = SetKeys(disabledHosts);
+    for (let i = 0; i < offs.length; i++) {
+      if (StrEndsWith(h, `.${offs[i]}`)) return true;
     }
     return false;
   }
@@ -663,7 +1072,7 @@
     // dropping out of it. Wrong in the direction that costs a held request,
     // never in the direction that lets a body out.
     if (id === null) return true;
-    return allowedProviders.has(id);
+    return SetHas(allowedProviders, id);
   }
 
   // Every host is screened; the user's own settings and an admin's policy can
@@ -671,7 +1080,7 @@
   // is one place where "in scope" is decided. An empty host (an opaque URL) is
   // not a host at all.
   function isScreenedHost(host) {
-    const h = String(host || '').replace(/\.+$/, '');
+    const h = StrReplace(String(host || ''), /\.+$/, '');
     return h !== '' && !isSonomosHost(h) && !isDisabledHost(h) && isProviderAllowed(h);
   }
 
@@ -682,8 +1091,8 @@
   // sign-in included, so the user could not sign in to the very app that
   // would unblock it. Nobody sends an AI prompt to these hosts.
   function isSonomosHost(host) {
-    const h = String(host || '').replace(/\.+$/, '').toLowerCase();
-    return h === 'sonomos.ai' || h.endsWith('.sonomos.ai');
+    const h = StrLower(StrReplace(String(host || ''), /\.+$/, ''));
+    return h === 'sonomos.ai' || StrEndsWith(h, '.sonomos.ai');
   }
 
   // A catalog surface still in scope: the bound on the two decisions the
@@ -744,11 +1153,11 @@
   // closes, whichever comes first. Callers re-read isDisabledHost() after it
   // settles; a timeout leaves the set empty, i.e. fully screening.
   function waitForFirstConfig() {
-    if (configArrived) return Promise.resolve();
+    if (configArrived) return resolved(undefined);
     const remaining = CONFIG_DEADLINE - Date.now();
-    if (remaining <= 0) return Promise.resolve();
-    return new Promise((resolve) => {
-      configWaiters.push(resolve);
+    if (remaining <= 0) return resolved(undefined);
+    return NewPromise((resolve) => {
+      ArrPush(configWaiters, resolve);
       // Never reject. A rejection here would leave the fetch hook's catch with
       // committed still false — i.e. an in-scope request passing through
       // UNSCREENED, which is the one outcome this file does not have. A page
@@ -761,7 +1170,7 @@
     configArrived = true;
     const waiters = configWaiters;
     configWaiters = [];
-    for (const resolve of waiters) resolve();
+    for (let i = 0; i < waiters.length; i++) waiters[i]();
   }
 
   // The frame's base URL, or '' if there is none to read. Read fresh on every
@@ -769,8 +1178,10 @@
   // document_start, and the browser resolves against whatever is current.
   function currentBaseURI() {
     try {
-      return (typeof document !== 'undefined' && document &&
-        typeof document.baseURI === 'string') ? document.baseURI : '';
+      if (typeof document === 'undefined' || !document) return '';
+      let base;
+      try { base = NodeGet(document, 'baseURI'); } catch { base = document.baseURI; }
+      return typeof base === 'string' ? base : '';
     } catch {
       return '';
     }
@@ -804,18 +1215,19 @@
     try {
       // Request object, URL, or string — all coerce via the URL constructor.
       raw = typeof input === 'string' ? input
+        : brandReq(input) ? ReqGet(input, 'url')
         : (input && typeof input.url === 'string') ? input.url
         : String(input);
     } catch {
       return null;
     }
     try {
-      return new URL(raw, location.href);
+      return parseUrl(raw, location.href);
     } catch { /* opaque-scheme frame — try the base it inherited */ }
     const base = currentBaseURI();
     if (!base) return null;
     try {
-      return new URL(raw, base);
+      return parseUrl(raw, base);
     } catch {
       return null;
     }
@@ -828,10 +1240,10 @@
   function hostOfHref(href) {
     if (typeof href !== 'string' || href === '') return '';
     let u;
-    try { u = new URL(href); } catch { return ''; }
-    if (u.hostname) return u.hostname.toLowerCase();
+    try { u = parseUrl(href); } catch { return ''; }
+    if (u.hostname) return StrLower(u.hostname);
     try {
-      if (u.origin && u.origin !== 'null') return new URL(u.origin).hostname.toLowerCase();
+      if (u.origin && u.origin !== 'null') return StrLower(parseUrl(u.origin).hostname);
     } catch { /* not an origin we can parse */ }
     return '';
   }
@@ -953,7 +1365,7 @@
   // HONEST.md, among them a raw POST of file bytes that declares no type at
   // all (an untyped ArrayBuffer or a plain string), which is indistinguishable
   // from telemetry by anything the page hands us.
-  const SCOPE = Object.freeze({ AI: 'ai', UPLOAD: 'upload' });
+  const SCOPE = ObjFreeze({ AI: 'ai', UPLOAD: 'upload' });
 
   // Header-name prefixes by which a page declares "these bytes are an object
   // being written to storage". Matched as prefixes on the lowercased name;
@@ -983,8 +1395,10 @@
   const UNSIGNED_PAYLOAD = 'unsigned-payload';
 
   function anyHeaderStartsWith(headers, prefixes) {
-    for (const name of Object.keys(headers)) {
-      if (prefixes.some((prefix) => name.startsWith(prefix))) return true;
+    const names = ObjKeys(headers);
+    for (let i = 0; i < names.length; i++) {
+      const name = names[i];
+      if (ArrSome(prefixes, (prefix) => StrStartsWith(name, prefix))) return true;
     }
     return false;
   }
@@ -994,19 +1408,20 @@
   // markers rather than page-chosen header names. Unreadable input stays in
   // scope conservatively instead of becoming an unscreened upload.
   function markUploadHeader(out, name) {
-    const lower = String(name).toLowerCase();
-    const marker = OBJECT_WRITE_HEADERS.find(prefix => lower.startsWith(prefix));
+    const lower = StrLower(String(name));
+    const marker = ArrFind(OBJECT_WRITE_HEADERS, prefix => StrStartsWith(lower, prefix));
     if (marker) out[marker] = '';
   }
   function readUploadHeaderMarkers(init, request) {
     const out = {};
     try {
       const headers = init?.headers || request?.headers;
-      if (typeof Headers !== 'undefined' && headers instanceof Headers) {
-        for (const name of headers.keys()) markUploadHeader(out, name);
-      } else if (Array.isArray(headers)) {
-        for (const pair of headers) {
-          if (!Array.isArray(pair)) throw new Error('unknown header pair');
+      if (brandHeaders(headers)) {
+        HeadersEach(headers, (name) => markUploadHeader(out, name));
+      } else if (isArray(headers)) {
+        for (let i = 0; i < headers.length; i++) {
+          const pair = headers[i];
+          if (!isArray(pair)) throw new Error('unknown header pair');
           markUploadHeader(out, pair[0]);
         }
       } else if (headers != null && typeof headers[Symbol.iterator] === 'function') {
@@ -1014,9 +1429,9 @@
         // brand-checks even a cross-realm Map. Other iterables may be one-shot:
         // do not consume them and silently strip the original call's headers.
         // The catch keeps unknown iterables conservatively in upload scope.
-        for (const name of Map.prototype.keys.call(headers)) markUploadHeader(out, name);
+        MapEach(headers, (name) => markUploadHeader(out, name));
       } else {
-        for (const name of Object.keys(headers || {})) markUploadHeader(out, name);
+        { const names = ObjKeys(headers || {}); for (let i = 0; i < names.length; i++) markUploadHeader(out, names[i]); }
       }
     } catch {
       out[OBJECT_WRITE_HEADERS[0]] = '';
@@ -1027,9 +1442,9 @@
   function declaresBodyIntegrity(headers) {
     try {
       const h = headers || {};
-      if (INTEGRITY_HEADERS.some((name) => typeof h[name] === 'string' && h[name] !== '')) return true;
+      if (ArrSome(INTEGRITY_HEADERS, (name) => typeof h[name] === 'string' && h[name] !== '')) return true;
       const amz = h['x-amz-content-sha256'];
-      return typeof amz === 'string' && amz !== '' && amz.toLowerCase() !== UNSIGNED_PAYLOAD;
+      return typeof amz === 'string' && amz !== '' && StrLower(amz) !== UNSIGNED_PAYLOAD;
     } catch {
       // Unreadable headers on a request we are about to rewrite: assume the
       // commitment exists. The cost is a block; the alternative is a corrupted
@@ -1046,7 +1461,7 @@
   // send, and holding them is the failure the predicate is biased against.
   // A text file a page uploads still gets caught, by its FILE object (below),
   // not by its type.
-  const FILE_MEDIA_TYPES = new Set([
+  const FILE_MEDIA_TYPES = newSet([
     'multipart/form-data', 'multipart/mixed', 'multipart/related',
     'application/octet-stream', 'application/offset+octet-stream', // raw bytes; tus PATCH
     'application/pdf', 'application/rtf', 'text/rtf', 'text/csv',
@@ -1063,21 +1478,19 @@
   function isFileMediaType(ct) {
     const mt = mediaType(ct);
     if (!mt) return false;
-    return FILE_MEDIA_TYPES.has(mt) || FILE_MEDIA_PREFIXES.some((p) => mt.startsWith(p));
+    return SetHas(FILE_MEDIA_TYPES, mt) || ArrSome(FILE_MEDIA_PREFIXES, (p) => StrStartsWith(mt, p));
   }
 
-  // Brand by tag as well as by `instanceof`: a File or FormData made in
-  // another frame of the same page is not an instance of THIS realm's class,
-  // and missing it would pass a user's file through untouched.
-  function tagOf(v) {
-    try { return Object.prototype.toString.call(v); } catch { return ''; }
-  }
+  // Branded by the platform's own getter (taken at load), in ANY realm: a File
+  // or FormData made in another frame of the same page is not an instance of
+  // THIS realm's class, and missing it would pass a user's file through
+  // untouched. Not by `instanceof` (a page can replace `Symbol.hasInstance`) and
+  // not by `Object.prototype.toString` (a page can replace a class's tag).
   function isFileObject(v) {
-    return (typeof File !== 'undefined' && v instanceof File) || tagOf(v) === '[object File]';
+    return brandFile(v);
   }
   function isBlobObject(v) {
-    if (isFileObject(v)) return true;
-    return (typeof Blob !== 'undefined' && v instanceof Blob) || tagOf(v) === '[object Blob]';
+    return brandBlob(v);
   }
 
   // The realm's own FormData iterator, taken before any page script runs
@@ -1086,7 +1499,7 @@
   // behalf: the entry list is walked by the platform, and only each entry's
   // TYPE is looked at.
   const FORMDATA_FOREACH = (typeof FormData !== 'undefined' && FormData.prototype &&
-    typeof FormData.prototype.forEach === 'function') ? FormData.prototype.forEach : null;
+    typeof FormData.prototype.forEach === 'function') ? FormData.prototype.forEach : null; // read at load
 
   // Does this body carry a user's file? Reads TYPES only — never a string
   // value, never a byte, never a field name — and serializes nothing, so it is
@@ -1096,24 +1509,22 @@
   function bodyCarriesFile(body) {
     if (body == null || typeof body === 'string') return false;
     if (isFileObject(body)) return true;
-    const tag = tagOf(body);
-    if ((typeof FormData !== 'undefined' && body instanceof FormData) || tag === '[object FormData]') {
+    if (brandForm(body)) {
       try {
         if (!FORMDATA_FOREACH) return true;
         let found = false;
-        FORMDATA_FOREACH.call(body, (value) => { if (!found && isBlobObject(value)) found = true; });
+        reflectApply(FORMDATA_FOREACH, body, [(value) => { if (!found && isBlobObject(value)) found = true; }]);
         return found;
       } catch {
         return true;
       }
     }
     if (isBlobObject(body)) {
-      try { return isFileMediaType(body.type); } catch { return true; }
+      try { return isFileMediaType(BlobGet(body, 'type')); } catch { return true; }
     }
     // A stream can only be read by consuming it, so nobody can say what is in
     // it. A streamed upload is held and then refused as uncapturable.
-    if ((typeof ReadableStream !== 'undefined' && body instanceof ReadableStream) ||
-        tag === '[object ReadableStream]') {
+    if (brandStream(body)) {
       return true;
     }
     return false;
@@ -1142,7 +1553,7 @@
       // Windows). A rename now degrades to "screened by the body rule".
       if (isAiHost(url.hostname) && isScreenedPath(url.hostname, url.pathname)) return false;
       if (!hasBody()) return false;
-      const verb = String(method || 'GET').toUpperCase();
+      const verb = StrUpper(String(method || 'GET'));
       if (verb === 'PUT') return true;
       if (verb !== 'POST' && verb !== 'PATCH') return false;
       const headers = headersOf() || {};
@@ -1229,7 +1640,7 @@
   let failOpenFlag = false;
   let failOpenUntilMs = 0;
   function failOpenActive() {
-    return failOpenFlag === true && Number.isFinite(failOpenUntilMs) && Date.now() < failOpenUntilMs;
+    return failOpenFlag === true && NumIsFinite(failOpenUntilMs) && Date.now() < failOpenUntilMs;
   }
   // Tell the content script (→ service worker) that a request just left
   // unscreened, so it lands in the same tally an `unchecked` receipt does.
@@ -1238,7 +1649,7 @@
     try {
       // Over the private channel, like everything else. With no channel the
       // tally is simply not told; the send itself is unaffected.
-      if (workerPort !== null) portSend(workerPort, { type: 'SONOMOS_UNCHECKED', cause: String(cause).slice(0, 64) });
+      if (workerPort !== null) portSend(workerPort, { type: 'SONOMOS_UNCHECKED', cause: Slice(String(cause), 0, 64) });
     } catch { /* page gone — the send itself is unaffected */ }
   }
   // Consent is decided by the content script (shared/data-consent.js rules,
@@ -1249,7 +1660,7 @@
   // Firefox, where every copy needs consent, starts closed before the first
   // push; the content script and worker still refuse every transfer until
   // consent is real, so a not-yet-pushed value never opens anything.
-  const DEFAULT_DATA_SHARING_ALLOWED = !/Firefox\//.test(globalThis.navigator?.userAgent || '');
+  const DEFAULT_DATA_SHARING_ALLOWED = !ReTest(/Firefox\//, globalThis.navigator?.userAgent || '');
   let dataSharingAllowed = DEFAULT_DATA_SHARING_ALLOWED;
   // LOCKE NOT SET UP: this browser has never reached the Locke desktop app
   // (and IT did not install the extension). Until it does, the extension
@@ -1293,12 +1704,12 @@
 
   function logfmt(fields) {
     let out = '';
-    for (const key of Object.keys(fields)) {
+    for (let _i4 = 0, _a4 = ObjKeys(fields); _i4 < _a4.length; _i4++) { const key = _a4[_i4];
       const value = fields[key];
       if (value === undefined || value === null) continue;
       const s = String(value);
-      out += ` ${key}=${/[\s"=]/.test(s) ? JSON.stringify(s) : s}`;
-    }
+      out += ` ${key}=${ReTest(/[\s"=]/, s) ? JSON.stringify(s) : s}`;
+     }
     return out;
   }
 
@@ -1316,8 +1727,8 @@
   // header value can reach the console whole by accident.
   function mediaType(ct) {
     if (typeof ct !== 'string') return null;
-    const i = ct.indexOf(';');
-    return (i < 0 ? ct : ct.slice(0, i)).trim().toLowerCase() || null;
+    const i = IndexOf(ct, ';');
+    return StrLower(StrTrim(i < 0 ? ct : Slice(ct, 0, i))) || null;
   }
 
   // Strings that originated OUTSIDE this file — the screener's reason, a
@@ -1326,7 +1737,7 @@
   // diagnostic into a dump.
   function clip(s, max = 120) {
     if (typeof s !== 'string') return null;
-    return s.length > max ? `${s.slice(0, max)}…` : s;
+    return s.length > max ? `${Slice(s, 0, max)}…` : s;
   }
 
   // Reasons that must be heard even with debugLogging off, although the
@@ -1339,10 +1750,10 @@
   // (Bridge src/capture_pause.rs). A paused send is not the fail-open window.
   const PAUSED_REASON = 'protection paused by the user';
 
-  const LOUD = new Set(['unchecked-fail-open', 'allow-unchecked', 'redact-unchecked', 'redact-withheld']);
+  const LOUD = newSet(['unchecked-fail-open', 'allow-unchecked', 'redact-unchecked', 'redact-withheld']);
 
   function levelFor(action, reason) {
-    return action === 'block' || LOUD.has(reason) ? 'warn' : 'debug';
+    return action === 'block' || SetHas(LOUD, reason) ? 'warn' : 'debug';
   }
 
   // Cap on the body we copy out, so a giant upload can't balloon memory or
@@ -1374,7 +1785,7 @@
   // ceiling named is unactionable advice — see `blockMessage`'s
   // `receipt-too-large` branch, which names both this limit and what they
   // actually sent.
-  const REDACT_REPLY_BODY_LIMIT = Math.floor((1024 * 1024 * 3) / 4) - 4096;
+  const REDACT_REPLY_BODY_LIMIT = MathFloor((1024 * 1024 * 3) / 4) - 4096;
 
   const textEncoder = new TextEncoder();
   const textDecoder = new TextDecoder();
@@ -1386,17 +1797,16 @@
   const B64_CHUNK = 0x8000;
 
   function b64FromBytes(bytes) {
+    const n = TaLength(bytes);
     let bin = '';
-    for (let i = 0; i < bytes.length; i += B64_CHUNK) {
-      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + B64_CHUNK));
-    }
+    for (let i = 0; i < n; i++) bin += StrFromCharCode(bytes[i]);
     return btoa(bin);
   }
 
   function bytesFromB64(s) {
     const bin = atob(s);
     const out = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    for (let i = 0; i < bin.length; i++) out[i] = StrCharCode(bin, i);
     return out;
   }
 
@@ -1443,7 +1853,7 @@
   // `Object.prototype` cannot make a missing field of a real message read as
   // something it chose.
   let nextCallId = 1;
-  const pending = new Map(); // callId → resolve(verdict|null)
+  const pending = Object.create(null); // callId → resolve(verdict|null); no prototype to consult
 
   const PORT_OFFER = 'SONOMOS_PORT_OFFER';
   const PORT_BOUND = 'SONOMOS_BOUND';
@@ -1468,7 +1878,7 @@
     if (isArray(value)) {
       const copy = [];
       const n = value.length;
-      for (let i = 0; i < n; i++) copy[i] = scrub(value[i], depth + 1);
+      for (let i = 0; i < n; i++) ArrPush(copy, scrub(value[i], depth + 1));
       return copy;
     }
     const copy = objectCreate(null);
@@ -1487,12 +1897,12 @@
     lockeNotSetUp = false;
     failOpenFlag = false;
     failOpenUntilMs = 0;
-    disabledHosts = new Set();
+    disabledHosts = newSet([]);
     allowedProviders = null;
     dataSharingAllowed = DEFAULT_DATA_SHARING_ALLOWED;
     dataConsentGeneration++;
     // Anything already waiting on that port will not be answered by it.
-    for (const resolve of pending.values()) resolve(null, true);
+    { const ids = ObjKeys(pending); for (let i = 0; i < ids.length; i++) pending[ids[i]](null, true); }
   }
 
   function onPortMessage(event) {
@@ -1502,7 +1912,7 @@
     if (!d || typeof d !== 'object') return;
     if (d.type === 'SONOMOS_CONFIG') { applyConfig(d.config); return; }
     if (d.type !== 'SONOMOS_VERDICT' || typeof d.callId !== 'number') return;
-    const resolve = pending.get(d.callId);
+    const resolve = pending[d.callId];
     if (resolve) resolve(d.verdict ?? null);
   }
 
@@ -1575,7 +1985,7 @@
       if (!dataSharingAllowed) {
         dataConsentGeneration++;
         // A late native allow must not release a request held across revoke.
-        for (const resolve of pending.values()) resolve({ ok: false, code: 'data-consent-required' });
+        { const ids = ObjKeys(pending); for (let i = 0; i < ids.length; i++) pending[ids[i]]({ ok: false, code: 'data-consent-required' }); }
       }
     }
     if (typeof config.lockeNotSetUp === 'boolean') lockeNotSetUp = config.lockeNotSetUp;
@@ -1584,8 +1994,8 @@
       failOpenUntilMs = typeof config.failOpenUntilMs === 'number' ? config.failOpenUntilMs : 0;
     }
     const t = config.enforceTimeoutMs;
-    if (typeof t === 'number' && Number.isFinite(t)) {
-      enforceTimeoutMs = Math.min(Math.max(Math.round(t), MIN_ENFORCE_TIMEOUT_MS), MAX_ENFORCE_TIMEOUT_MS);
+    if (typeof t === 'number' && NumIsFinite(t)) {
+      enforceTimeoutMs = MathMin(MathMax(MathRound(t), MIN_ENFORCE_TIMEOUT_MS), MAX_ENFORCE_TIMEOUT_MS);
     }
     if (typeof config.debugLogging === 'boolean') debugSetting = config.debugLogging;
     // Only an actual array replaces the set. An absent key leaves it alone, so
@@ -1593,13 +2003,13 @@
     // switched off back into scope; an empty array is a real answer ("nothing
     // is off") and does clear it.
     if (isArray(config.disabledWebHosts)) {
-      const next = new Set();
+      const next = newSet([]);
       const list = config.disabledWebHosts;
       for (let i = 0; i < list.length && i < MAX_DISABLED_HOSTS; i++) {
         const entry = list[i];
         if (typeof entry !== 'string') continue;
-        const host = entry.replace(/\.+$/, '').toLowerCase();
-        if (host !== '') next.add(host);
+        const host = StrLower(StrReplace(entry, /\.+$/, ''));
+        if (host !== '') SetAdd(next, host);
       }
       disabledHosts = next;
     }
@@ -1609,15 +2019,15 @@
     // nothing. Reading an empty allowlist as "screen nothing" would turn a
     // cleared policy into a silent, total loss of coverage.
     if (isArray(config.allowedProviders)) {
-      const next = new Set();
+      const next = newSet([]);
       const list = config.allowedProviders;
       for (let i = 0; i < list.length && i < MAX_ALLOWED_PROVIDERS; i++) {
         const entry = list[i];
         if (typeof entry !== 'string') continue;
-        const id = entry.trim().toLowerCase();
-        if (id !== '') next.add(id);
+        const id = StrLower(StrTrim(entry));
+        if (id !== '') SetAdd(next, id);
       }
-      allowedProviders = next.size > 0 ? next : null;
+      allowedProviders = SetSize(next) > 0 ? next : null;
     }
     // The channel has answered, so nothing waits on it again — including a
     // push that carried no disabledWebHosts key. "Arrived" is about the
@@ -1627,10 +2037,10 @@
     debug('config-applied', {
       enforceTimeoutMs,
       debugLogging: debugSetting,
-      disabledHosts: disabledHosts.size,
+      disabledHosts: SetSize(disabledHosts),
       // `all` rather than 0, so a policy that excluded every provider is not
       // rendered the same way as no policy at all.
-      allowedProviders: allowedProviders === null ? 'all' : [...allowedProviders].join(',')
+      allowedProviders: allowedProviders === null ? 'all' : ArrJoin(SetKeys(allowedProviders), ',')
     });
   }
 
@@ -1651,11 +2061,11 @@
   //   { outcome: 'verdict' | 'timeout' | 'channel-failed',
   //     verdict, elapsedMs, timeoutMs }
   function enforce(requestB64, provider, consentGeneration, coverage) {
-    if (!dataSharingAllowed || consentGeneration !== dataConsentGeneration) return Promise.resolve({ outcome: 'verdict', verdict: { ok: false, code: 'data-consent-required' }, elapsedMs: 0, timeoutMs: enforceTimeoutMs });
+    if (!dataSharingAllowed || consentGeneration !== dataConsentGeneration) return resolved(rec({ outcome: 'verdict', verdict: { ok: false, code: 'data-consent-required' }, elapsedMs: 0, timeoutMs: enforceTimeoutMs }));
     // The port we hold is not the content script's: nothing is asked, nothing
     // is believed, and the request is refused as a channel failure.
-    if (distrusted) return Promise.resolve({ outcome: 'channel-failed', verdict: null, elapsedMs: 0, timeoutMs: enforceTimeoutMs });
-    return new Promise((resolve) => {
+    if (distrusted) return resolved(rec({ outcome: 'channel-failed', verdict: null, elapsedMs: 0, timeoutMs: enforceTimeoutMs }));
+    return NewPromise((resolve) => {
       const callId = nextCallId++;
       const startedAt = Date.now();
       // Snapshot the ceiling: a config push mid-flight must not move the
@@ -1666,13 +2076,13 @@
       const finish = (outcome, verdict) => {
         if (settled) return;
         settled = true;
-        pending.delete(callId);
+        delete pending[callId];
         clearTimeout(timer);
         if (bindTimer !== null) clearTimeout(bindTimer);
-        resolve({ outcome, verdict: verdict ?? null, elapsedMs: Date.now() - startedAt, timeoutMs });
+        resolve(rec({ outcome, verdict: verdict ?? null, elapsedMs: Date.now() - startedAt, timeoutMs }));
       };
       const timer = setTimeout(() => finish('timeout', null), timeoutMs);
-      pending.set(callId, (verdict, failed) => (failed === true ? finish('channel-failed', null) : finish('verdict', verdict)));
+      pending[callId] = (verdict, failed) => (failed === true ? finish('channel-failed', null) : finish('verdict', verdict));
       const post = () => {
         if (settled) return;
         try {
@@ -1688,8 +2098,8 @@
       // No port yet: wait for the handshake, but not forever. A frame the
       // content script never reached would otherwise hold the request for the
       // whole enforce ceiling and then blame the desktop app.
-      bindWaiters.push(post);
-      bindTimer = setTimeout(() => finish('channel-failed', null), Math.min(BIND_WAIT_MS, timeoutMs));
+      ArrPush(bindWaiters, post);
+      bindTimer = setTimeout(() => finish('channel-failed', null), MathMin(BIND_WAIT_MS, timeoutMs));
     });
   }
 
@@ -1722,7 +2132,7 @@
   // that inference is what keeps this honest against a sender too old to send
   // the flag at all.
   function unscreenedList(receipt) {
-    return Array.isArray(receipt.unscreened) ? receipt.unscreened : [];
+    return isArray(receipt.unscreened) ? receipt.unscreened : [];
   }
 
   // `file: application/pdf, text` — the screener's own kind list, rebuilt here
@@ -1731,14 +2141,14 @@
   // because they arrive from off-file.
   function summarizeUnscreened(items) {
     const parts = [];
-    for (const item of items) {
-      if (!item || typeof item !== 'object') { parts.push('unknown'); continue; }
+    for (let _i5 = 0, _a5 = items; _i5 < _a5.length; _i5++) { const item = _a5[_i5];
+      if (!item || typeof item !== 'object') { ArrPush(parts, 'unknown'); continue; }
       const kind = clip(String(item.kind ?? 'unknown'), 24);
       const mediaType = typeof item.media_type === 'string' ? clip(item.media_type, 64) : null;
       const one = mediaType ? `${kind}: ${mediaType}` : kind;
-      if (!parts.includes(one)) parts.push(one);
-    }
-    return parts.join(', ');
+      if (!Includes(parts, one)) ArrPush(parts, one);
+     }
+    return ArrJoin(parts, ', ');
   }
 
   // ── infrastructure vs policy ────────────────────────────────────────────
@@ -1789,7 +2199,7 @@
 
   function isInfrastructureReason(reason) {
     return typeof reason === 'string' &&
-      INFRASTRUCTURE_REASONS.some((fragment) => reason.includes(fragment));
+      ArrSome(INFRASTRUCTURE_REASONS, (fragment) => Includes(reason, fragment));
   }
 
   // THE REAL CLASSIFIER — matches shared/constants.js::isInfrastructureBlock
@@ -1868,7 +2278,7 @@
   // opposed to a malformed answer (our/guard bug) or consent. Under the
   // desktop app's fail-open window these send the original (known chat turns only — see FILE_HELD); otherwise they
   // block as before. Absent codes fall to `native-call-failed` = unavailable.
-  const RELAY_CODES_KEEP_BLOCKING = new Set([
+  const RELAY_CODES_KEEP_BLOCKING = newSet([
     'data-consent-required', 'bridge-empty', 'bridge-unknown-response',
     'bridge-protocol-mismatch', 'capture-error', 'bad-request',
     // A host that ever sends the file-held answer as a code: never a release.
@@ -1901,7 +2311,7 @@
   const FAIL_OPEN_B64 = (x) => {
     if (x.length % 4 !== 0) return undefined;
     const val = (c) => {
-      const n = c.charCodeAt(0);
+      const n = StrCharCode(c, 0);
       if (n >= 65 && n <= 90) return n - 65;
       if (n >= 97 && n <= 122) return n - 71;
       if (n >= 48 && n <= 57) return n + 4;
@@ -1912,7 +2322,7 @@
     const quads = x.length / 4;
     const out = [];
     for (let qi = 0; qi < quads; qi++) {
-      const q = x.slice(qi * 4, qi * 4 + 4);
+      const q = Slice(x, qi * 4, qi * 4 + 4);
       let pad = 0;
       while (pad < 4 && q[3 - pad] === '=') pad++;
       if (pad > 2 || (pad > 0 && qi + 1 !== quads)) return undefined;
@@ -1923,19 +2333,19 @@
         n = n * 64 + v;
       }
       if ((pad === 1 && n % 256 !== 0) || (pad === 2 && n % 65536 !== 0)) return undefined;
-      const bytes = [Math.floor(n / 65536) % 256, Math.floor(n / 256) % 256, n % 256];
-      out.push(...bytes.slice(0, 3 - pad));
+      const bytes = [MathFloor(n / 65536) % 256, MathFloor(n / 256) % 256, n % 256];
+      for (let b = 0; b < 3 - pad; b++) ArrPush(out, bytes[b]);
     }
-    return new Uint8Array(out);
+    return BytesFrom(out);
   };
 
   // claude.ai Connect RPC message schemas, field by field as seen on the wire
   // (LibreWolf HAR, 2026-11-22): [number, kind, repeated]. Proxy and Bridge
   // fail_open_shape.rs state the same table (claude_ai_rpc_schemas_are_pinned).
   const FAIL_OPEN_RPC = (() => {
-    const one = (pairs) => pairs.map(([n, k]) => [n, k, false]);
+    const one = (pairs) => ArrMap(pairs, (pr) => [pr[0], pr[1], false]);
     const CAI_MUTATION = one([[1, 'word'], [2, 'count']]);
-    const CAI_CAPABILITIES = one([1, 2, 3, 6, 8, 10, 22, 24, 28, 33, 57].map((n) => [n, 'flag']));
+    const CAI_CAPABILITIES = one(ArrMap([1, 2, 3, 6, 8, 10, 22, 24, 28, 33, 57], (n) => [n, 'flag']));
     const CAI_HEADER = one([[1, CAI_MUTATION], [2, 'word'], [3, 'small'], [7, CAI_CAPABILITIES], [14, 'word'],
       [15, 'nonce'], [19, 'flag']]);
     const CAI_MODEL = one([[2, 'word']]);
@@ -1950,7 +2360,7 @@
     const CAI_LOCALE_ACTION = one([[1, CAI_LOCALE]]);
     const CAI_PERFORM = one([[1, CAI_HEADER], [2, CAI_SEND], [15, CAI_LOCALE_ACTION]]);
     const CAI_CURSOR = one([[1, 'word']]);
-    const CAI_TIMELINE_CAPABILITIES = one([6, 22, 24, 28, 33, 46, 47, 61].map((n) => [n, 'small']));
+    const CAI_TIMELINE_CAPABILITIES = one(ArrMap([6, 22, 24, 28, 33, 46, 47, 61], (n) => [n, 'small']));
     const CAI_TIMELINE = one([[1, 'word'], [2, CAI_CURSOR], [3, 'small'], [4, CAI_TIMELINE_CAPABILITIES],
       [5, 'word'], [6, 'small'], [8, 'zone'], [15, 'small']]);
     const CAI_REPORT_VIEWING = one([[1, 'word'], [2, 'word'], [3, 'flag']]);
@@ -2024,7 +2434,7 @@
     const MIME_TOPS = ['application/', 'image/', 'text/', 'audio/', 'video/', 'font/', 'model/'];
     const GEMINI_PATH = '/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate';
     const fatal = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-    const hasOwn = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
+    const hasOwn = (o, k) => ownProp(o, k);
 
     // Budgets. `opaque` is what is left of the settings budget (the whole
     // request, or the one message/block/item under judgement); `authored` is
@@ -2051,7 +2461,7 @@
     const utf8Len = (s) => {
       let n = 0;
       for (let i = 0; i < s.length; i++) {
-        const c = s.charCodeAt(i);
+        const c = StrCharCode(s, i);
         if (c < 0x80) n += 1;
         else if (c < 0x800) n += 2;
         else if (c >= 0xd800 && c <= 0xdbff) { n += 4; i++; }
@@ -2063,12 +2473,12 @@
     // What serde_json would accept: depth under its 128 recursion limit, no
     // lone-surrogate escape, no number that overflows a double.
     const sane = (v, depth) => {
-      if (typeof v === 'string') return !LONE_SURROGATE.test(v);
-      if (typeof v === 'number') return Number.isFinite(v);
+      if (typeof v === 'string') return !ReTest(LONE_SURROGATE, v);
+      if (typeof v === 'number') return NumIsFinite(v);
       if (v === null || typeof v !== 'object') return true;
       if (depth + 1 >= 128) return false;
-      if (Array.isArray(v)) return v.every((x) => sane(x, depth + 1));
-      return Object.keys(v).every((k) => !LONE_SURROGATE.test(k) && sane(v[k], depth + 1));
+      if (isArray(v)) return ArrEvery(v, (x) => sane(x, depth + 1));
+      return ArrEvery(ObjKeys(v), (k) => !ReTest(LONE_SURROGATE, k) && sane(v[k], depth + 1));
     };
     // A repeated key in any object of already-valid JSON text. JSON.parse keeps
     // the last one and cannot see it; the Rust reader refuses it, so must this.
@@ -2077,17 +2487,17 @@
       let prev = '';
       const re = /"(?:[^"\\]|\\[\s\S])*"|[{}[\],]/g;
       let m;
-      while ((m = re.exec(text)) !== null) {
+      while ((m = ReExec(re, text)) !== null) {
         const t = m[0];
-        if (t === '{') stack.push(new Set());
-        else if (t === '[') stack.push(null);
-        else if (t === '}' || t === ']') stack.pop();
+        if (t === '{') ArrPush(stack, newSet([]));
+        else if (t === '[') ArrPush(stack, null);
+        else if (t === '}' || t === ']') ArrPop(stack);
         else if (t[0] === '"') {
           const top = stack[stack.length - 1];
           if (top && (prev === '{' || prev === ',')) {
             const key = JSON.parse(t);
-            if (top.has(key)) return true;
-            top.add(key);
+            if (SetHas(top, key)) return true;
+            SetAdd(top, key);
           }
         }
         prev = t[0] === '"' ? '"' : t;
@@ -2101,30 +2511,30 @@
       return sane(v, 0) ? { v } : undefined;
     };
 
-    const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+    const isObj = (v) => v !== null && typeof v === 'object' && !isArray(v);
     const get = (o, k) => (hasOwn(o, k) ? o[k] : undefined);
     const isStr = (v) => typeof v === 'string';
     const strOrAbsent = (v) => v === undefined || v === null || typeof v === 'string';
     const asStr = (v) => (typeof v === 'string' ? v : undefined);
     const noneOr = (v, f) => v === undefined || f(v);
-    const lower = (s) => s.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
-    const isAscii = (s) => /^[\x00-\x7f]*$/.test(s);
+    const lower = (s) => StrReplace(s, /[A-Z]/g, (c) => StrFromCharCode(StrCharCode(c, 0) + 32));
+    const isAscii = (s) => ReTest(/^[\x00-\x7f]*$/, s);
     // Keys on these surfaces are ASCII; one that is not could fold to an
     // attachment key somewhere this rule does not look, so it counts as one.
     const denyKey = (key) => {
       if (!isAscii(key)) return true;
       const k = lower(key);
-      return DENY.some((d) => k.includes(d));
+      return ArrSome(DENY, (d) => Includes(k, d));
     };
     const empty = (v) => {
       if (v === null || v === false) return true;
       if (typeof v === 'string') return v.length === 0;
-      if (Array.isArray(v)) return v.length === 0;
-      if (isObj(v)) return Object.keys(v).length === 0;
+      if (isArray(v)) return v.length === 0;
+      if (isObj(v)) return ObjKeys(v).length === 0;
       return false;
     };
     const emptyOrAbsent = (v) => v === undefined || empty(v);
-    const onlyKeys = (o, allowed) => Object.keys(o).every((k) => allowed.includes(k));
+    const onlyKeys = (o, allowed) => ArrEvery(ObjKeys(o), (k) => Includes(allowed, k));
 
     // Rust's char::is_whitespace (Unicode White_Space; not JS's, which adds U+FEFF and drops U+0085).
     const isWs = (c) => (c >= 9 && c <= 13) || c === 32 || c === 0x85 || c === 0xa0 || c === 0x1680 ||
@@ -2132,32 +2542,32 @@
     const rtrim = (s) => {
       let a = 0;
       let b = s.length;
-      while (a < b && isWs(s.charCodeAt(a))) a++;
-      while (b > a && isWs(s.charCodeAt(b - 1))) b--;
-      return s.slice(a, b);
+      while (a < b && isWs(StrCharCode(s, a))) a++;
+      while (b > a && isWs(StrCharCode(s, b - 1))) b--;
+      return Slice(s, a, b);
     };
     const trimStart = (s) => {
       let a = 0;
-      while (a < s.length && isWs(s.charCodeAt(a))) a++;
-      return s.slice(a);
+      while (a < s.length && isWs(StrCharCode(s, a))) a++;
+      return Slice(s, a);
     };
 
     // `data:<type>;base64,…`
     const dataUri = (s) => {
       const t = trimStart(s);
-      return lower(t.slice(0, 5)) === 'data:' && lower(t).includes(';base64,');
+      return lower(Slice(t, 0, 5)) === 'data:' && Includes(lower(t), ';base64,');
     };
     // At least `min` bytes of only the base64 alphabets (standard and URL-safe, padded).
-    const base64Run = (s, min) => s.length >= min && /^[A-Za-z0-9+/\-_=]*$/.test(s);
+    const base64Run = (s, min) => s.length >= min && ReTest(/^[A-Za-z0-9+/\-_=]*$/, s);
     // A settings string: short, not a data URI, not a long bare base64 run.
     const opaqueStringOk = (s) => utf8Len(s) <= MAX_OPAQUE_STRING && !dataUri(s) && !base64Run(s, MAX_OPAQUE_BASE64);
 
     // Settings, ids and metadata: short strings, short arrays, no attachment key.
     const opaque = (v) => {
       if (typeof v === 'string') return opaqueStringOk(v) && spend(utf8Len(v));
-      if (Array.isArray(v)) return v.length <= MAX_OPAQUE_ARRAY && v.every(opaque);
+      if (isArray(v)) return v.length <= MAX_OPAQUE_ARRAY && ArrEvery(v, opaque);
       if (isObj(v)) {
-        return Object.keys(v).every((k) => (!denyKey(k) || empty(v[k])) && spend(utf8Len(k)) && opaque(v[k]));
+        return ArrEvery(ObjKeys(v), (k) => (!denyKey(k) || empty(v[k])) && spend(utf8Len(k)) && opaque(v[k]));
       }
       return spend(8);
     };
@@ -2168,14 +2578,14 @@
     // long bare base64, no non-ASCII key; bounded by MAX_AUTHORED.
     const authoredWalk = (v) => {
       if (typeof v === 'string') return !dataUri(v) && !base64Run(v, MAX_OPAQUE_STRING) && take(authoredB, utf8Len(v));
-      if (Array.isArray(v)) return v.every(authoredWalk);
+      if (isArray(v)) return ArrEvery(v, authoredWalk);
       if (isObj(v)) {
-        const keys = Object.keys(v);
+        const keys = ObjKeys(v);
         const dataV = get(v, 'data');
-        const blob = keys.some((k) => MIME.includes(lower(k)) && typeof v[k] === 'string') &&
+        const blob = ArrSome(keys, (k) => Includes(MIME, lower(k)) && typeof v[k] === 'string') &&
           typeof dataV === 'string' && dataV !== '';
-        return !blob && keys.every((k) => isAscii(k) &&
-          (!INLINE.includes(lower(k)) || empty(v[k])) && take(authoredB, utf8Len(k)) && authoredWalk(v[k]));
+        return !blob && ArrEvery(keys, (k) => isAscii(k) &&
+          (!Includes(INLINE, lower(k)) || empty(v[k])) && take(authoredB, utf8Len(k)) && authoredWalk(v[k]));
       }
       return take(authoredB, 8);
     };
@@ -2199,25 +2609,25 @@
     const isTrimSpace = (c) => c === 32 || c === 9 || c === 10 || c === 12 || c === 13;
     const encLine = (s, from, to) => {
       let i = from;
-      while (i < to && s.charCodeAt(i) === 32) i++;
+      while (i < to && StrCharCode(s, i) === 32) i++;
       let j = i;
-      while (j < to && s.charCodeAt(j) >= 48 && s.charCodeAt(j) <= 57) j++;
-      if (j > i && j < to && (s.charCodeAt(j) === 9 || s.charCodeAt(j) === 0x2192)) from = j + 1;
-      while (from < to && isTrimSpace(s.charCodeAt(from))) from++;
+      while (j < to && StrCharCode(s, j) >= 48 && StrCharCode(s, j) <= 57) j++;
+      if (j > i && j < to && (StrCharCode(s, j) === 9 || StrCharCode(s, j) === 0x2192)) from = j + 1;
+      while (from < to && isTrimSpace(StrCharCode(s, from))) from++;
       let encoded = 0, short = 0, other = 0, token = 0;
       const end = () => {
         if (token >= MIN_WRAPPED_LINE) encoded += token; else short += token;
         token = 0;
       };
       for (let k = from; k < to; k++) {
-        const c = s.charCodeAt(k);
+        const c = StrCharCode(s, k);
         if (isB64(c)) { token++; continue; }
         end();
         // Rust counts bytes: a non-ASCII character is 2-4 'other' bytes.
         if (!isWrapper(c)) other += c < 0x80 ? 1 : c < 0x800 || (c >= 0xD800 && c <= 0xDFFF) ? 2 : 3;
       }
       end();
-      if (s.startsWith('-----', from) && from + 5 <= to) {
+      if (StrStartsWith(s, '-----', from) && from + 5 <= to) {
         encRun.lines = 0;
       } else if (encoded > 0 && other === 0 && short <= MAX_LINE_SHORT) {
         encRun.lines += encoded;
@@ -2229,8 +2639,8 @@
     const encLines = (s) => {
       let start = 0;
       for (let i = 0; i < s.length; i++) {
-        const c = s.charCodeAt(i);
-        if (c === 10) { encLine(s, start, i); start = i + 1; } else if (c === 92 && s.charCodeAt(i + 1) === 110) {
+        const c = StrCharCode(s, i);
+        if (c === 10) { encLine(s, start, i); start = i + 1; } else if (c === 92 && StrCharCode(s, i + 1) === 110) {
           encLine(s, start, i); i++; start = i + 1;
         }
       }
@@ -2250,7 +2660,7 @@
     const toolTextOk = (s) => {
       encLines(s);
       for (let i = 0; i < s.length; i++) {
-        const c = s.charCodeAt(i);
+        const c = StrCharCode(s, i);
         if (isB64(c)) {
           encRun.token++;
         } else {
@@ -2265,8 +2675,7 @@
     // A provider-minted token (signature, encrypted reasoning): a string, not past MAX_MODEL_TOKEN.
     const modelToken = (v) => v === undefined || v === null || (typeof v === 'string' && utf8Len(v) <= MAX_MODEL_TOKEN);
 
-    const restOpaque = (o, skip) => Object.keys(o).filter((k) => !skip.includes(k))
-      .every((k) => (!denyKey(k) || empty(o[k])) && spend(utf8Len(k)) && opaque(o[k]));
+    const restOpaque = (o, skip) => ArrEvery(ArrFilter(ObjKeys(o), (k) => !Includes(skip, k)), (k) => (!denyKey(k) || empty(o[k])) && spend(utf8Len(k)) && opaque(o[k]));
 
     // ── Anthropic API ──
     const textBlock = (b) => item(() => isObj(b) && get(b, 'type') === 'text' && isStr(get(b, 'text')) &&
@@ -2295,7 +2704,7 @@
           if (!onlyKeys(b, ['type', 'tool_use_id', 'content', 'is_error', 'cache_control'])) return false;
           const c = get(b, 'content');
           const contentOk = c === undefined || (typeof c === 'string' && toolTextOk(c)) ||
-            (Array.isArray(c) && c.every((p) => (textBlock(p) && toolText(get(p, 'text'))) || toolReference(p)));
+            (isArray(c) && ArrEvery(c, (p) => (textBlock(p) && toolText(get(p, 'text'))) || toolReference(p)));
           return contentOk && restOpaque(b, ['content']);
         }
         default: return false;
@@ -2306,17 +2715,17 @@
       const role = asStr(get(m, 'role'));
       if (!(role === 'user' || role === 'assistant' || role === 'system')) return false;
       const c = get(m, 'content');
-      const contentOk = typeof c === 'string' || (Array.isArray(c) && c.every(anthropicBlock));
+      const contentOk = typeof c === 'string' || (isArray(c) && ArrEvery(c, anthropicBlock));
       return contentOk && restOpaque(m, ['role', 'content']);
     });
     const anthropic = (o) => {
       if (!isObj(o)) return false;
       const msgs = get(o, 'messages');
-      if (!Array.isArray(msgs)) return false;
+      if (!isArray(msgs)) return false;
       const sys = get(o, 'system');
       const systemOk = sys === undefined || sys === null || typeof sys === 'string' ||
-        (Array.isArray(sys) && sys.every(textBlock));
-      return systemOk && onlyKeys(o, ANTHROPIC_PARAMS) && msgs.every(anthropicMessage) &&
+        (isArray(sys) && ArrEvery(sys, textBlock));
+      return systemOk && onlyKeys(o, ANTHROPIC_PARAMS) && ArrEvery(msgs, anthropicMessage) &&
         noneOr(get(o, 'tools'), authored) && noneOr(get(o, 'tool_choice'), authored) &&
         restOpaque(o, ['messages', 'system', 'tools', 'tool_choice']);
     };
@@ -2324,10 +2733,10 @@
     // ── claude.ai ──
     const claudeAiRoute = (p) => {
       const pre = '/api/organizations/';
-      if (!p.startsWith(pre)) return null;
-      const seg = p.slice(pre.length).split('/');
+      if (!StrStartsWith(p, pre)) return null;
+      const seg = StrSplit(Slice(p, pre.length), '/');
       if (seg.length !== 4) return null;
-      const [org, cc, conv, leaf] = seg;
+      const _d6 = seg, org = At(_d6, 0), cc = At(_d6, 1), conv = At(_d6, 2), leaf = At(_d6, 3);
       if (org === '' || conv === '' || cc !== 'chat_conversations') return null;
       if (leaf === 'completion' || leaf === 'retry_completion' || leaf === 'title') return leaf;
       return null;
@@ -2336,7 +2745,7 @@
       if (!isObj(o)) return false;
       if (route === 'title') {
         return onlyKeys(o, ['message_content', 'recent_titles']) && isStr(get(o, 'message_content')) &&
-          noneOr(get(o, 'recent_titles'), (t) => Array.isArray(t) && t.length <= MAX_OPAQUE_ARRAY && t.every(isStr));
+          noneOr(get(o, 'recent_titles'), (t) => isArray(t) && t.length <= MAX_OPAQUE_ARRAY && ArrEvery(t, isStr));
       }
       const promptOk = route === 'completion' ? isStr(get(o, 'prompt')) : strOrAbsent(get(o, 'prompt'));
       return promptOk && emptyOrAbsent(get(o, 'sync_sources')) && noneOr(get(o, 'tools'), authored) &&
@@ -2349,26 +2758,26 @@
       const c = get(m, 'content');
       if (!isObj(c)) return false;
       const contentOk = onlyKeys(c, ['content_type', 'parts']) && get(c, 'content_type') === 'text' &&
-        Array.isArray(get(c, 'parts')) && get(c, 'parts').every(isStr);
+        isArray(get(c, 'parts')) && ArrEvery(get(c, 'parts'), isStr);
       return contentOk && restOpaque(m, ['content']);
     });
     const chatgpt = (o, send) => {
       if (!isObj(o)) return false;
       if (!send) return !hasOwn(o, 'messages') && restOpaque(o, []);
       const msgs = get(o, 'messages');
-      if (!Array.isArray(msgs)) return false;
-      return msgs.length > 0 && msgs.every(chatgptMessage) && restOpaque(o, ['messages']);
+      if (!isArray(msgs)) return false;
+      return msgs.length > 0 && ArrEvery(msgs, chatgptMessage) && restOpaque(o, ['messages']);
     };
 
     // ── Gemini web ──
     // application/x-www-form-urlencoded decoding; undefined on a bad escape or
     // non-UTF-8 result. Byte-wise, as the Rust is (a "%+f" escape included).
     const formDecode = (s) => {
-      const b = new TextEncoder().encode(s);
+      const b = TextEnc(new TextEncoder(), s);
       const out = [];
       const hexv = (c) => (c >= 48 && c <= 57 ? c - 48 : c >= 97 && c <= 102 ? c - 87 : c >= 65 && c <= 70 ? c - 55 : -1);
       for (let i = 0; i < b.length; i++) {
-        if (b[i] === 0x2b) out.push(0x20);
+        if (b[i] === 0x2b) ArrPush(out, 0x20);
         else if (b[i] === 0x25) {
           if (i + 3 > b.length) return undefined;
           const x = b[i + 1];
@@ -2377,19 +2786,19 @@
           // u8::from_str_radix accepts one leading '+'.
           if (x === 0x2b) { const d = hexv(y); if (d < 0) return undefined; v = d; }
           else { const h = hexv(x); const l = hexv(y); if (h < 0 || l < 0) return undefined; v = h * 16 + l; }
-          out.push(v);
+          ArrPush(out, v);
           i += 2;
-        } else out.push(b[i]);
+        } else ArrPush(out, b[i]);
       }
-      try { return fatal.decode(new Uint8Array(out)); } catch { return undefined; }
+      try { return TextDec(fatal, BytesFrom(out)); } catch { return undefined; }
     };
     // An uploaded file's reference: its upload path (`/…`) or its MIME type.
     const geminiUploadRef = (v) => {
       if (typeof v === 'string') {
-        return v.startsWith('/') || MIME_TOPS.some((t) => lower(v).startsWith(t));
+        return StrStartsWith(v, '/') || ArrSome(MIME_TOPS, (t) => StrStartsWith(lower(v), t));
       }
-      if (Array.isArray(v)) return v.some(geminiUploadRef);
-      if (isObj(v)) return Object.keys(v).some((k) => geminiUploadRef(v[k]));
+      if (isArray(v)) return ArrSome(v, geminiUploadRef);
+      if (isObj(v)) return ArrSome(ObjKeys(v), (k) => geminiUploadRef(v[k]));
       return false;
     };
     // A Gemini web form: `f.req` once and `at` (the page's own token), nothing
@@ -2399,53 +2808,53 @@
       let at = false;
       // The page ends its form with `&` (2026-11): an empty pair is no field.
       // Each field at most once: a repeated `at` would be an unbounded channel.
-      for (const pair of body.split('&').filter((x) => x !== '')) {
-        const eq = pair.indexOf('=');
-        const k = formDecode(eq < 0 ? pair : pair.slice(0, eq));
-        const v = formDecode(eq < 0 ? '' : pair.slice(eq + 1));
+      for (let _i7 = 0, _a7 = ArrFilter(StrSplit(body, '&'), (x) => x !== ''); _i7 < _a7.length; _i7++) { const pair = _a7[_i7];
+        const eq = IndexOf(pair, '=');
+        const k = formDecode(eq < 0 ? pair : Slice(pair, 0, eq));
+        const v = formDecode(eq < 0 ? '' : Slice(pair, eq + 1));
         if (k === 'f.req' && v !== undefined && freq === undefined) freq = v;
         else if (k === 'at' && v !== undefined && !at && utf8Len(v) <= MAX_OPAQUE_STRING) at = true;
         else return undefined;
-      }
+       }
       return freq;
     };
     const geminiWeb = (body) => {
       const freq = geminiForm(body);
       if (freq === undefined) return false;
       const po = parseJson(freq);
-      if (!po || !Array.isArray(po.v) || po.v.length < 2) return false;
-      const [first, inner, ...rest] = po.v;
-      if (first !== null || !rest.every(opaque)) return false;
+      if (!po || !isArray(po.v) || po.v.length < 2) return false;
+      const _d8 = po.v, first = At(_d8, 0), inner = At(_d8, 1), rest = Slice(_d8, 2);
+      if (first !== null || !ArrEvery(rest, opaque)) return false;
       if (typeof inner !== 'string') return false;
       const pi = parseJson(inner);
-      if (!pi || !Array.isArray(pi.v) || pi.v.length < 1) return false;
-      const [turn, ...others] = pi.v;
-      const turnOk = Array.isArray(turn) && turn.length >= 1 && typeof turn[0] === 'string' &&
-        turn.slice(1).every((x) => x === null || typeof x === 'boolean' || typeof x === 'number');
-      return turnOk && others.every((x) => opaque(x) && !geminiUploadRef(x));
+      if (!pi || !isArray(pi.v) || pi.v.length < 1) return false;
+      const _d9 = pi.v, turn = At(_d9, 0), others = Slice(_d9, 1);
+      const turnOk = isArray(turn) && turn.length >= 1 && typeof turn[0] === 'string' &&
+        ArrEvery(Slice(turn, 1), (x) => x === null || typeof x === 'boolean' || typeof x === 'number');
+      return turnOk && ArrEvery(others, (x) => opaque(x) && !geminiUploadRef(x));
     };
 
     // ── duck.ai ──
     const duck = (o) => {
       if (!isObj(o)) return false;
       const msgs = get(o, 'messages');
-      if (!Array.isArray(msgs)) return false;
-      return msgs.every((m) => {
+      if (!isArray(msgs)) return false;
+      return ArrEvery(msgs, (m) => {
         if (!isObj(m) || !onlyKeys(m, ['role', 'content'])) return false;
         const role = asStr(get(m, 'role'));
         if (!(role === 'user' || role === 'assistant')) return false;
         const c = get(m, 'content');
         if (typeof c === 'string') return true;
-        return Array.isArray(c) && c.every((p) => isObj(p) && onlyKeys(p, ['type', 'text']) &&
+        return isArray(c) && ArrEvery(c, (p) => isObj(p) && onlyKeys(p, ['type', 'text']) &&
           get(p, 'type') === 'text' && isStr(get(p, 'text')));
       }) && restOpaque(o, ['messages']);
     };
 
     // ── OpenAI chat completions ──
-    const toolCallsOk = (v) => Array.isArray(v) && v.every((c) => isObj(c) &&
+    const toolCallsOk = (v) => isArray(v) && ArrEvery(v, (c) => isObj(c) &&
       onlyKeys(c, ['id', 'type', 'function', 'custom']) &&
-      ['function', 'custom'].every((k) => noneOr(get(c, k), (f) => isObj(f) &&
-        onlyKeys(f, ['name', 'arguments', 'input']) && Object.keys(f).every((x) => isStr(f[x])))));
+      ArrEvery(['function', 'custom'], (k) => noneOr(get(c, k), (f) => isObj(f) &&
+        onlyKeys(f, ['name', 'arguments', 'input']) && ArrEvery(ObjKeys(f), (x) => isStr(f[x])))));
     const chatPart = (p) => {
       if (!isObj(p)) return false;
       const t = asStr(get(p, 'type'));
@@ -2456,32 +2865,32 @@
     const chatCompletions = (o) => {
       if (!isObj(o)) return false;
       const msgs = get(o, 'messages');
-      if (!Array.isArray(msgs)) return false;
-      return msgs.every((m) => item(() => {
+      if (!isArray(msgs)) return false;
+      return ArrEvery(msgs, (m) => item(() => {
         if (!isObj(m)) return false;
         if (!onlyKeys(m, ['role', 'content', 'name', 'tool_calls', 'tool_call_id', 'refusal'])) return false;
         if (!isStr(get(m, 'role'))) return false;
         const c = get(m, 'content');
         const contentOk = c === undefined || c === null || typeof c === 'string' ||
-          (Array.isArray(c) && c.every(chatPart));
+          (isArray(c) && ArrEvery(c, chatPart));
         // A tool-role message is a tool's output.
         const role = get(m, 'role');
         const toolOk = !(role === 'tool' || role === 'function') ||
           (typeof c === 'string' ? toolTextOk(c)
-            : Array.isArray(c) ? c.every((p) => get(p, 'type') !== 'text' || toolText(get(p, 'text')))
+            : isArray(c) ? ArrEvery(c, (p) => get(p, 'type') !== 'text' || toolText(get(p, 'text')))
               : true);
         return contentOk && restOpaque(m, ['content', 'tool_calls']) && noneOr(get(m, 'tool_calls'), toolCallsOk) &&
           toolOk;
       })) && onlyKeys(o, CHAT_PARAMS) &&
-        ['tools', 'functions', 'tool_choice'].every((k) => noneOr(get(o, k), authored)) &&
+        ArrEvery(['tools', 'functions', 'tool_choice'], (k) => noneOr(get(o, k), authored)) &&
         restOpaque(o, ['messages', 'tools', 'functions', 'tool_choice']);
     };
 
     // ── OpenAI Responses / Codex ──
     const inputTextParts = (v) => {
       if (typeof v === 'string') return true;
-      if (!Array.isArray(v)) return false;
-      return v.every((p) => {
+      if (!isArray(v)) return false;
+      return ArrEvery(v, (p) => {
         if (!isObj(p) || !onlyKeys(p, ['type', 'text', 'annotations', 'logprobs'])) return false;
         const t = asStr(get(p, 'type'));
         return (t === 'input_text' || t === 'output_text' || t === 'text' || t === 'summary_text') &&
@@ -2491,7 +2900,7 @@
     // inputTextParts for a tool's output: each text is toolTextOk.
     const outputTextParts = (v) => {
       if (typeof v === 'string') return toolTextOk(v);
-      if (Array.isArray(v)) return inputTextParts(v) && v.every((p) => toolText(get(p, 'text')));
+      if (isArray(v)) return inputTextParts(v) && ArrEvery(v, (p) => toolText(get(p, 'text')));
       return false;
     };
     const responseItem = (o) => item(() => {
@@ -2514,7 +2923,7 @@
         case 'custom_tool_call':
         case 'local_shell_call':
           return onlyKeys(o, ['type', 'id', 'call_id', 'name', 'arguments', 'input', 'action', 'status']) &&
-            Object.keys(o).filter((k) => k !== 'action').every((k) => typeof o[k] === 'string' || o[k] === null) &&
+            ArrEvery(ArrFilter(ObjKeys(o), (k) => k !== 'action'), (k) => typeof o[k] === 'string' || o[k] === null) &&
             noneOr(get(o, 'action'), opaque);
         case 'function_call_output':
         case 'custom_tool_call_output':
@@ -2532,7 +2941,7 @@
       if (!isObj(o)) return false;
       if (ws && get(o, 'type') !== 'response.create') return false;
       const input = get(o, 'input');
-      const inputOk = typeof input === 'string' || (Array.isArray(input) && input.every(responseItem));
+      const inputOk = typeof input === 'string' || (isArray(input) && ArrEvery(input, responseItem));
       return inputOk && onlyKeys(o, RESPONSES_PARAMS) && strOrAbsent(get(o, 'instructions')) &&
         noneOr(get(o, 'tools'), authored) && noneOr(get(o, 'tool_choice'), authored) &&
         restOpaque(o, ['input', 'instructions', 'tools', 'tool_choice']);
@@ -2540,13 +2949,13 @@
 
     // ── Gemini API ──
     const geminiApiRoute = (p) => {
-      if (!p.startsWith('/')) return false;
-      const seg = p.slice(1).split('/');
+      if (!StrStartsWith(p, '/')) return false;
+      const seg = StrSplit(Slice(p, 1), '/');
       if (seg.length !== 3 || seg[1] !== 'models') return false;
       const model = seg[2];
-      const c = model.indexOf(':');
-      if (!seg[0].startsWith('v') || c < 0) return false;
-      const verb = model.slice(c + 1);
+      const c = IndexOf(model, ':');
+      if (!StrStartsWith(seg[0], 'v') || c < 0) return false;
+      const verb = Slice(model, c + 1);
       return c > 0 && (verb === 'generateContent' || verb === 'streamGenerateContent' || verb === 'countTokens');
     };
     // {name, args, id}: the model's call; its args walked as authored JSON.
@@ -2558,21 +2967,21 @@
       onlyKeys(f, ['name', 'response', 'id', 'parts', 'willContinue', 'scheduling']) &&
       isStr(get(f, 'name')) &&
       noneOr(get(f, 'response'), (r) => isObj(r) && authored(r)) &&
-      noneOr(get(f, 'parts'), (parts) => Array.isArray(parts) &&
-        parts.every((p) => isObj(p) && onlyKeys(p, ['text']) && toolText(get(p, 'text')))) &&
+      noneOr(get(f, 'parts'), (parts) => isArray(parts) &&
+        ArrEvery(parts, (p) => isObj(p) && onlyKeys(p, ['text']) && toolText(get(p, 'text')))) &&
       restOpaque(f, ['name', 'response', 'parts']));
     const geminiApi = (o) => {
       if (!isObj(o)) return false;
       const contents = get(o, 'contents');
-      if (!Array.isArray(contents)) return false;
+      if (!isArray(contents)) return false;
       const contentOk = (c) => isObj(c) && onlyKeys(c, ['role', 'parts']) && strOrAbsent(get(c, 'role')) &&
-        Array.isArray(get(c, 'parts')) && get(c, 'parts').every((p) => isObj(p) && Object.keys(p).length > 0 &&
+        isArray(get(c, 'parts')) && ArrEvery(get(c, 'parts'), (p) => isObj(p) && ObjKeys(p).length > 0 &&
           onlyKeys(p, ['text', 'thought', 'thoughtSignature', 'functionCall', 'functionResponse']) &&
           strOrAbsent(get(p, 'text')) && modelToken(get(p, 'thoughtSignature')) &&
           noneOr(get(p, 'thought'), (t) => typeof t === 'boolean') &&
           noneOr(get(p, 'functionCall'), geminiFunctionCall) &&
           noneOr(get(p, 'functionResponse'), geminiFunctionResponse));
-      return contents.every(contentOk) && noneOr(get(o, 'systemInstruction'), contentOk) &&
+      return ArrEvery(contents, contentOk) && noneOr(get(o, 'systemInstruction'), contentOk) &&
         onlyKeys(o, GEMINI_PARAMS) && noneOr(get(o, 'tools'), authored) &&
         restOpaque(o, ['contents', 'systemInstruction', 'tools']);
     };
@@ -2601,15 +3010,15 @@
     ];
     const absentNullOr = (v, f) => v === undefined || v === null || f(v);
     // An anti-abuse token: base64 (standard or URL-safe), padding, `~`.
-    const tokenOk = (v, max) => typeof v === 'string' && v.length <= max && /^[A-Za-z0-9+/=_~-]+$/.test(v);
+    const tokenOk = (v, max) => typeof v === 'string' && v.length <= max && ReTest(/^[A-Za-z0-9+/=_~-]+$/, v);
     // A short id or setting word: letters, digits, `-`, `_`, `.` (a timezone
     // also `/` and `+`); at most MAX_WORD bytes.
     const wordOk = (v, tz) => typeof v === 'string' && v.length <= MAX_WORD &&
-      (tz ? /^[A-Za-z0-9._/+-]+$/ : /^[A-Za-z0-9._-]+$/).test(v);
+      ReTest(tz ? /^[A-Za-z0-9._/+-]+$/ : /^[A-Za-z0-9._-]+$/, v);
     const word = (v) => wordOk(v, false);
     // A short opaque token the server minted: a word that may also hold
     // standard base64's `+`, `/` and `=`.
-    const tokenWordOk = (v) => typeof v === 'string' && v.length <= MAX_WORD && /^[A-Za-z0-9._+/=-]+$/.test(v);
+    const tokenWordOk = (v) => typeof v === 'string' && v.length <= MAX_WORD && ReTest(/^[A-Za-z0-9._+/=-]+$/, v);
     const sentinelPrepare = (v) => isObj(v) && onlyKeys(v, ['p']) && tokenOk(get(v, 'p'), SENTINEL_P);
     const sentinelFinalize = (v) => isObj(v) &&
       onlyKeys(v, ['prepare_token', 'proofofwork', 'turnstile']) &&
@@ -2623,17 +3032,17 @@
       absentNullOr(get(v, 'conversation_origin'), word) &&
       absentNullOr(get(v, 'gizmo_id'), word) &&
       absentNullOr(get(v, 'requested_default_model'), word) &&
-      absentNullOr(get(v, 'system_hints'), (x) => Array.isArray(x) && x.length <= MAX_SHORT_LIST && x.every(word)) &&
+      absentNullOr(get(v, 'system_hints'), (x) => isArray(x) && x.length <= MAX_SHORT_LIST && ArrEvery(x, word)) &&
       absentNullOr(get(v, 'timezone'), (x) => wordOk(x, true)) &&
       absentNullOr(get(v, 'timezone_offset_min'), (x) => typeof x === 'number');
     // ChatGPT's live-update socket: /ws/user/<id>, or behind one shard segment.
     const chatgptWsRoute = (p) => {
-      const seg = p.split('/');
-      const tail = seg.length === 5 && word(seg[1]) ? seg.slice(2) : seg.slice(1);
+      const seg = StrSplit(p, '/');
+      const tail = seg.length === 5 && word(seg[1]) ? Slice(seg, 2) : Slice(seg, 1);
       return seg[0] === '' && tail.length === 3 && tail[0] === 'ws' && tail[1] === 'user' && word(tail[2]);
     };
     const presenceState = (x) => x === 'foreground' || x === 'background';
-    const chatgptWs = (v) => Array.isArray(v) && v.length > 0 && v.length <= MAX_SHORT_LIST && v.every((c) => {
+    const chatgptWs = (v) => isArray(v) && v.length > 0 && v.length <= MAX_SHORT_LIST && ArrEvery(v, (c) => {
       if (!isObj(c)) return false;
       const cmd = get(c, 'command');
       if (!isObj(cmd)) return false;
@@ -2654,7 +3063,7 @@
     const settingsTree = (v) => {
       if (v === null || typeof v === 'boolean' || typeof v === 'number') return true;
       if (typeof v === 'string') return word(v);
-      if (Array.isArray(v)) return v.every(settingsTree);
+      if (isArray(v)) return ArrEvery(v, settingsTree);
       return false;
     };
     // Gemini web's listed settings RPCs: f.req=[[[rpcid, "<args>", null, "generic"], …]].
@@ -2664,15 +3073,15 @@
       const po = parseJson(freq);
       if (po === undefined) return false;
       const outer = po.v;
-      if (!Array.isArray(outer) || outer.length !== 1 || !Array.isArray(outer[0])) return false;
+      if (!isArray(outer) || outer.length !== 1 || !isArray(outer[0])) return false;
       const calls = outer[0];
-      return calls.length > 0 && calls.length <= MAX_RPC_CALLS && calls.every((c) => {
-        if (!Array.isArray(c) || c.length !== 4) return false;
+      return calls.length > 0 && calls.length <= MAX_RPC_CALLS && ArrEvery(calls, (c) => {
+        if (!isArray(c) || c.length !== 4) return false;
         const id = c[0];
         const args = c[1];
         const tag = c[3];
-        if (!GEMINI_RPCS.includes(id) || typeof args !== 'string' || c[2] !== null || typeof tag !== 'string') return false;
-        if (!(tag === 'generic' || /^[0-9]{1,4}$/.test(tag))) return false;
+        if (!Includes(GEMINI_RPCS, id) || typeof args !== 'string' || c[2] !== null || typeof tag !== 'string') return false;
+        if (!(tag === 'generic' || ReTest(/^[0-9]{1,4}$/, tag))) return false;
         if (utf8Len(args) > MAX_RPC_ARGS) return false;
         const pa = parseJson(args);
         return pa !== undefined && settingsTree(pa.v);
@@ -2681,16 +3090,16 @@
     // Gemini web's attestation handshake: ["<client id>"].
     const waaCreate = (body) => {
       const r = parseJson(body);
-      return r !== undefined && Array.isArray(r.v) && r.v.length === 1 && tokenOk(r.v[0], MAX_WORD);
+      return r !== undefined && isArray(r.v) && r.v.length === 1 && tokenOk(r.v[0], MAX_WORD);
     };
     // Google's cookie rotation: [<n>, "<digits>"].
-    const rotateCookies = (v) => Array.isArray(v) && v.length === 2 && typeof v[0] === 'number' &&
-      typeof v[1] === 'string' && v[1].length <= 32 && /^[0-9-]+$/.test(v[1]);
+    const rotateCookies = (v) => isArray(v) && v.length === 2 && typeof v[0] === 'number' &&
+      typeof v[1] === 'string' && v[1].length <= 32 && ReTest(/^[0-9-]+$/, v[1]);
     // Claude Code's bodyless configuration reads (the proxy's; parity only).
     const claudeCodeConfigRoute = (p) => {
       if (p === '/api/claude_cli/bootstrap' || p === '/api/claude_code/policy_limits' ||
         p === '/api/claude_code/settings' || p === '/api/claude_code_penguin_mode') return true;
-      const seg = p.split('/');
+      const seg = StrSplit(p, '/');
       return seg.length === 6 && seg[0] === '' && seg[1] === 'api' && seg[2] === 'organizations' &&
         word(seg[3]) && seg[4] === 'model_selector' && seg[5] === 'cc';
     };
@@ -2708,7 +3117,7 @@
     const pbVarint = (b, st) => {
       let x = 0;
       for (let k = 0; k < 5; k++) {
-        if (st.i >= b.length) return undefined;
+        if (st.i >= TaLength(b)) return undefined;
         const c = b[st.i++];
         x += (c & 0x7f) * 2 ** (7 * k);
         if ((c & 0x80) === 0) return (k === 0 || c !== 0) && x <= 0xffffffff ? x : undefined;
@@ -2720,26 +3129,27 @@
     const pbFields = (b) => {
       const out = [];
       const st = { i: 0 };
-      while (st.i < b.length) {
+      const blen = TaLength(b);
+      while (st.i < blen) {
         const tag = pbVarint(b, st);
         if (tag === undefined) return undefined;
-        const field = Math.floor(tag / 8);
+        const field = MathFloor(tag / 8);
         const wire = tag % 8;
         if (field === 0) return undefined;
         if (wire === 0) {
           const v = pbVarint(b, st);
           if (v === undefined) return undefined;
-          out.push([field, 'v', v]);
+          ArrPush(out, [field, 'v', v]);
         } else if (wire === 2) {
           const n = pbVarint(b, st);
-          if (n === undefined || st.i + n > b.length) return undefined;
-          out.push([field, 'l', b.subarray(st.i, st.i + n)]);
+          if (n === undefined || st.i + n > blen) return undefined;
+          ArrPush(out, [field, 'l', Subarray(b, st.i, st.i + n)]);
           st.i += n;
         } else return undefined;
       }
       return out;
     };
-    const utf8 = (b) => { try { return fatal.decode(b); } catch { return undefined; } };
+    const utf8 = (b) => { try { return TextDec(fatal, b); } catch { return undefined; } };
     const TOOL_KEY_BYTE = (c) => (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) ||
       c === 45 || c === 95 || c === 46 || c === 58;
     const pbKindOk = (kind, w, v) => {
@@ -2751,12 +3161,12 @@
       if (kind === 'zone') return wordOk(utf8(v), true);
       if (kind === 'token') return tokenWordOk(utf8(v));
       if (kind === 'text') return utf8(v) !== undefined;
-      if (kind === 'nonce') return v.length > 0 && v.length <= MAX_RPC_NONCE;
-      if (kind === 'toolKey') return v.length > 0 && v.length <= MAX_TOOL_KEY && v.every(TOOL_KEY_BYTE);
-      if (kind === 'empty') return v.length === 0;
-      if (kind === 'optWord') return v.length === 0 || wordOk(utf8(v), false);
-      if (kind === 'attest') return v.length > 0 && v.length <= MAX_ATTEST && v.every(ATTEST_BYTE);
-      return Array.isArray(kind) && pbMsg(v, kind) !== undefined;
+      if (kind === 'nonce') return TaLength(v) > 0 && TaLength(v) <= MAX_RPC_NONCE;
+      if (kind === 'toolKey') return TaLength(v) > 0 && TaLength(v) <= MAX_TOOL_KEY && TaEvery(v, TOOL_KEY_BYTE);
+      if (kind === 'empty') return TaLength(v) === 0;
+      if (kind === 'optWord') return TaLength(v) === 0 || wordOk(utf8(v), false);
+      if (kind === 'attest') return TaLength(v) > 0 && TaLength(v) <= MAX_ATTEST && TaEvery(v, ATTEST_BYTE);
+      return isArray(kind) && pbMsg(v, kind) !== undefined;
     };
     // `b` is a message of `schema`'s fields ([number, kind, repeated]); the
     // field numbers it holds.
@@ -2764,14 +3174,14 @@
       const fs = pbFields(b);
       if (fs === undefined) return undefined;
       const seen = [];
-      for (const [n, w, v] of fs) {
-        const f = schema.find((x) => x[0] === n);
+      for (let _i10 = 0, _a10 = fs; _i10 < _a10.length; _i10++) { const _e10 = _a10[_i10]; const n = At(_e10, 0), w = At(_e10, 1), v = At(_e10, 2);
+        const f = ArrFind(schema, (x) => x[0] === n);
         if (!f) return undefined;
-        const times = seen.filter((x) => x === n).length;
+        const times = ArrFilter(seen, (x) => x === n).length;
         if (times >= (f[2] ? MAX_RPC_REPEATED : 1)) return undefined;
         if (!pbKindOk(f[1], w, v)) return undefined;
-        seen.push(n);
-      }
+        ArrPush(seen, n);
+       }
       return seen;
     };
     const { CAI_PERFORM, CAI_TIMELINE, CAI_REPORT_VIEWING, CAI_CREDENTIALS } = FAIL_OPEN_RPC;
@@ -2780,9 +3190,9 @@
     // A Connect streaming request's one message: one envelope, flags 0, its
     // length exactly the rest.
     const connectMessage = (b) => {
-      if (b.length < 5) return undefined;
-      const len = new DataView(b.buffer, b.byteOffset, b.byteLength).getUint32(1);
-      return b[0] === 0 && len === b.length - 5 ? b.subarray(5) : undefined;
+      if (TaLength(b) < 5) return undefined;
+      const len = DvGetUint32(new DataView(TaBuffer(b), TaByteOffset(b), TaByteLength(b)), 1);
+      return b[0] === 0 && len === TaLength(b) - 5 ? Subarray(b, 5) : undefined;
     };
     // A claude.ai Connect RPC request: true/false on one of its routes,
     // undefined on any other. Only protobuf is read: the browser sends JSON
@@ -2794,19 +3204,19 @@
         const f = pbMsg(bytes, CAI_CREDENTIALS);
         return proto && f !== undefined && f.length === 1 && f[0] === 1;
       }
-      if (!path.startsWith(CAI_RPC)) return undefined;
-      const m = path.slice(CAI_RPC.length);
+      if (!StrStartsWith(path, CAI_RPC)) return undefined;
+      const m = Slice(path, CAI_RPC.length);
       if (m === 'PerformAction') {
         if (!proto) return false;
         const f = pbMsg(bytes, CAI_PERFORM);
-        return f !== undefined && f.includes(1) && (f.includes(2) !== f.includes(15));
+        return f !== undefined && Includes(f, 1) && (Includes(f, 2) !== Includes(f, 15));
       }
       if (m === 'StreamTimeline') {
         if (media !== 'application/connect+proto') return false;
         const msg = connectMessage(bytes);
         return msg !== undefined && pbMsg(msg, CAI_TIMELINE) !== undefined;
       }
-      if (m === 'GetNewConversationDefaults') return proto && bytes.length === 0;
+      if (m === 'GetNewConversationDefaults') return proto && TaLength(bytes) === 0;
       if (m === 'ReportViewing') return proto && pbMsg(bytes, CAI_REPORT_VIEWING) !== undefined;
       return false;
     };
@@ -2827,25 +3237,25 @@
     // A WebChannel POST form: count, optionally ofs, req<i>___data__ for every
     // i below count, each read by `frame`; an empty pair is no field.
     const webchannelForm = (formBody, frame) => {
-      const digits = (x, max) => x.length <= max && /^[0-9]+$/.test(x);
+      const digits = (x, max) => x.length <= max && ReTest(/^[0-9]+$/, x);
       let count;
       let ofs = false;
       const frames = [];
-      for (const pair of formBody.split('&').filter((x) => x !== '')) {
-        const eq = pair.indexOf('=');
-        const k = formDecode(eq < 0 ? pair : pair.slice(0, eq));
-        const v = formDecode(eq < 0 ? '' : pair.slice(eq + 1));
+      for (let _i11 = 0, _a11 = ArrFilter(StrSplit(formBody, '&'), (x) => x !== ''); _i11 < _a11.length; _i11++) { const pair = _a11[_i11];
+        const eq = IndexOf(pair, '=');
+        const k = formDecode(eq < 0 ? pair : Slice(pair, 0, eq));
+        const v = formDecode(eq < 0 ? '' : Slice(pair, eq + 1));
         if (k === undefined || v === undefined) return false;
         if (k === 'count' && count === undefined && digits(v, 2)) { count = Number(v); continue; }
         if (k === 'ofs' && !ofs && digits(v, 9)) { ofs = true; continue; }
-        const mm = /^req(.*)___data__$/.exec(k);
+        const mm = ReExec(/^req(.*)___data__$/, k);
         if (!mm || !digits(mm[1], 2)) return false;
         const i = Number(mm[1]);
-        if (frames.some(([j]) => j === i)) return false;
-        frames.push([i, v]);
-      }
+        if (ArrSome(frames, (f) => f[0] === i)) return false;
+        ArrPush(frames, [i, v]);
+       }
       return count !== undefined && count <= MAX_WC_FRAMES && frames.length === count &&
-        frames.every(([i, v]) => i < count && frame(v));
+        ArrEvery(frames, (f) => f[0] < count && frame(f[1]));
     };
     const geminiPsFrame = (v) => {
       const b = FAIL_OPEN_B64(v);
@@ -2863,11 +3273,11 @@
     // The query string is settings too: short, each value a setting, no
     // parameter named for an attachment.
     const queryOk = (query, max) => {
-      const q = query.split('#')[0];
-      return utf8Len(q) <= max && q.split('&').filter((p) => p !== '').every((pair) => {
-        const eq = pair.indexOf('=');
-        const k = formDecode(eq < 0 ? pair : pair.slice(0, eq));
-        const v = formDecode(eq < 0 ? '' : pair.slice(eq + 1));
+      const q = StrSplit(query, '#')[0];
+      return utf8Len(q) <= max && ArrEvery(ArrFilter(StrSplit(q, '&'), (p) => p !== ''), (pair) => {
+        const eq = IndexOf(pair, '=');
+        const k = formDecode(eq < 0 ? pair : Slice(pair, 0, eq));
+        const v = formDecode(eq < 0 ? '' : Slice(pair, eq + 1));
         if (k === undefined || v === undefined) return false;
         return (!denyKey(k) || v === '') && opaqueStringOk(v);
       });
@@ -2876,36 +3286,37 @@
     // ── framing: any doubt is a hold ──
     const releasable = () => {
       opaqueB.left = MAX_OPAQUE_TOTAL;
-      if (raw == null || typeof raw.subarray !== 'function' || typeof raw.length !== 'number') return false;
+      if (raw == null || !IsView(raw)) return false;
+      const rawLen = TaLength(raw);
       let split = -1;
-      for (let i = 0; i + 3 < raw.length; i++) {
+      for (let i = 0; i + 3 < rawLen; i++) {
         if (raw[i] === 13 && raw[i + 1] === 10 && raw[i + 2] === 13 && raw[i + 3] === 10) { split = i; break; }
       }
       if (split < 0) return false;
-      const head = fatal.decode(raw.subarray(0, split));
-      if (raw.length - (split + 4) > MAX_RELEASABLE_BODY) return false;
-      const bytes = raw.subarray(split + 4);
+      const head = TextDec(fatal, Subarray(raw, 0, split));
+      if (rawLen - (split + 4) > MAX_RELEASABLE_BODY) return false;
+      const bytes = Subarray(raw, split + 4);
       // The body as text; undefined when it is not UTF-8 (only a protobuf
       // route reads such a body — every other shape holds it).
       let body;
-      try { body = fatal.decode(bytes); } catch { body = undefined; }
-      const lines = head.split('\r\n');
-      const parts = lines[0].split(' ');
+      try { body = TextDec(fatal, bytes); } catch { body = undefined; }
+      const lines = StrSplit(head, '\r\n');
+      const parts = StrSplit(lines[0], ' ');
       if (parts.length !== 3) return false;
-      const [method, target, version] = parts;
-      if (version !== 'HTTP/1.1' || !target.startsWith('/')) return false;
-      const qi = target.indexOf('?');
-      const path = (qi < 0 ? target : target.slice(0, qi)).split('#')[0];
+      const _d12 = parts, method = At(_d12, 0), target = At(_d12, 1), version = At(_d12, 2);
+      if (version !== 'HTTP/1.1' || !StrStartsWith(target, '/')) return false;
+      const qi = IndexOf(target, '?');
+      const path = StrSplit(qi < 0 ? target : Slice(target, 0, qi), '#')[0];
       let host;
       let ct;
       let ce = false;
-      for (const line of lines.slice(1)) {
-        if (line.includes('\n') || line.includes('\r')) return false;
-        const c = line.indexOf(':');
+      for (let _i13 = 0, _a13 = Slice(lines, 1); _i13 < _a13.length; _i13++) { const line = _a13[_i13];
+        if (Includes(line, '\n') || Includes(line, '\r')) return false;
+        const c = IndexOf(line, ':');
         if (c < 0) return false;
-        const name = line.slice(0, c);
-        if (!/^[A-Za-z0-9-]+$/.test(name)) return false;
-        const value = lower(rtrim(line.slice(c + 1)));
+        const name = Slice(line, 0, c);
+        if (!ReTest(/^[A-Za-z0-9-]+$/, name)) return false;
+        const value = lower(rtrim(Slice(line, c + 1)));
         switch (lower(name)) {
           case 'host': if (host !== undefined) return false; host = value; break;
           case 'content-type': if (ct !== undefined) return false; ct = value; break;
@@ -2913,21 +3324,21 @@
           case 'transfer-encoding': return false;
           default:
         }
-      }
+       }
       if (ce || host === undefined) return false;
-      if (host.endsWith(':443')) host = host.slice(0, -4);
-      if (host === '' || host.includes(':')) return false;
+      if (StrEndsWith(host, ':443')) host = Slice(host, 0, -4);
+      if (host === '' || Includes(host, ':')) return false;
       // Gemini's WebChannel handshake carries its auth headers in the query.
       const maxQuery = `${host}${path}` === GEMINI_PS_HOST + GEMINI_PS_ROUTE ? MAX_WEBCHANNEL_QUERY : MAX_QUERY;
-      if (!queryOk(qi < 0 ? '' : target.slice(qi + 1), maxQuery)) return false;
+      if (!queryOk(qi < 0 ? '' : Slice(target, qi + 1), maxQuery)) return false;
       let media;
       if (ct !== undefined) {
-        const it = ct.split(';');
+        const it = StrSplit(ct, ';');
         media = rtrim(it[0]);
-        for (const param of it.slice(1).map(rtrim)) {
+        for (let _i14 = 0, _a14 = ArrMap(Slice(it, 1), rtrim); _i14 < _a14.length; _i14++) { const param = _a14[_i14];
           if (param === '' || param === 'charset=utf-8' || param === 'charset="utf-8"') continue;
           return false;
-        }
+         }
       }
       // claude.ai's Connect RPC reads bytes; every other route reads text.
       const rpc = claudeRpc(method, host, path, media, bytes);
@@ -2955,8 +3366,8 @@
         if (p === '/backend-api/codex/responses') return j((v) => responses(v, false));
         // Logged in (/backend-api) and logged out (/backend-anon) send the same calls.
         let route;
-        if (p.startsWith('/backend-api')) route = p.slice('/backend-api'.length);
-        else if (p.startsWith('/backend-anon')) route = p.slice('/backend-anon'.length);
+        if (StrStartsWith(p, '/backend-api')) route = Slice(p, '/backend-api'.length);
+        else if (StrStartsWith(p, '/backend-anon')) route = Slice(p, '/backend-anon'.length);
         else return false;
         if (route === '/conversation' || route === '/f/conversation') return j((v) => chatgpt(v, true));
         if (route === '/conversation/prepare' || route === '/f/conversation/prepare') return j((v) => chatgpt(v, false));
@@ -3021,21 +3432,21 @@
   // Proxy src/fail_open_shape.rs `route_template`.
   function failOpenRouteTemplate(method, host, path) {
     const m = String(method || '');
-    let h = String(host || '').trim().toLowerCase();
-    if (h.endsWith(':443')) h = h.slice(0, -4);
+    let h = StrLower(StrTrim(String(host || '')));
+    if (StrEndsWith(h, ':443')) h = Slice(h, 0, -4);
     const p = String(path || '');
-    const seg = p.split('/');
-    const word = (s) => typeof s === 'string' && s.length <= 64 && /^[A-Za-z0-9._-]+$/.test(s);
+    const seg = StrSplit(p, '/');
+    const word = (s) => typeof s === 'string' && s.length <= 64 && ReTest(/^[A-Za-z0-9._-]+$/, s);
     if (m === 'POST' && h === 'api.anthropic.com') {
       if (p === '/v1/messages') return '/v1/messages';
       if (p === '/v1/messages/count_tokens') return '/v1/messages/count_tokens';
       return '-';
     }
     if (m === 'GET' && h === 'api.anthropic.com') {
-      for (const r of ['/api/claude_cli/bootstrap', '/api/claude_code/policy_limits', '/api/claude_code/settings',
-        '/api/claude_code_penguin_mode']) {
+      for (let _i15 = 0, _a15 = ['/api/claude_cli/bootstrap', '/api/claude_code/policy_limits', '/api/claude_code/settings',
+        '/api/claude_code_penguin_mode']; _i15 < _a15.length; _i15++) { const r = _a15[_i15];
         if (p === r) return r;
-      }
+       }
       if (seg.length === 6 && seg[0] === '' && seg[1] === 'api' && seg[2] === 'organizations' && word(seg[3]) &&
         seg[4] === 'model_selector' && seg[5] === 'cc') return '/api/organizations/:x/model_selector/cc';
       return '-';
@@ -3044,40 +3455,40 @@
       const cred = '/claudeai-rpc/anthropic.claudeai_b2b.v1.ConsoleService/ListAgentCredentialApprovalRequests';
       if (p === cred) return cred;
       const rpcBase = '/claudeai-rpc/anthropic.bard.api.v1alpha.ConversationService/';
-      for (const r of ['PerformAction', 'StreamTimeline', 'GetNewConversationDefaults', 'ReportViewing']) {
+      for (let _i16 = 0, _a16 = ['PerformAction', 'StreamTimeline', 'GetNewConversationDefaults', 'ReportViewing']; _i16 < _a16.length; _i16++) { const r = _a16[_i16];
         if (p === rpcBase + r) return rpcBase + r;
-      }
+       }
       if (seg.length === 7 && seg[0] === '' && seg[1] === 'api' && seg[2] === 'organizations' && seg[3] !== '' &&
         seg[4] === 'chat_conversations' && seg[5] !== '') {
-        for (const leaf of ['completion', 'retry_completion', 'title']) {
+        for (let _i17 = 0, _a17 = ['completion', 'retry_completion', 'title']; _i17 < _a17.length; _i17++) { const leaf = _a17[_i17];
           if (seg[6] === leaf) return `/api/organizations/:x/chat_conversations/:x/${leaf}`;
-        }
+         }
       }
       return '-';
     }
     if (m === 'POST' && (h === 'chatgpt.com' || h === 'chat.openai.com')) {
       if (p === '/backend-api/codex/responses') return '/backend-api/codex/responses';
-      for (const prefix of ['/backend-api', '/backend-anon']) {
-        for (const r of ['/conversation', '/f/conversation', '/conversation/prepare', '/f/conversation/prepare',
-          '/conversation/init', '/sentinel/chat-requirements/prepare', '/sentinel/chat-requirements/finalize']) {
+      for (let _i19 = 0, _a19 = ['/backend-api', '/backend-anon']; _i19 < _a19.length; _i19++) { const prefix = _a19[_i19];
+        for (let _i30 = 0, _a30 = ['/conversation', '/f/conversation', '/conversation/prepare', '/f/conversation/prepare',
+          '/conversation/init', '/sentinel/chat-requirements/prepare', '/sentinel/chat-requirements/finalize']; _i30 < _a30.length; _i30++) { const r = _a30[_i30];
           if (p === prefix + r) return prefix + r;
-        }
-      }
+         }
+       }
       return '-';
     }
     if (m === 'WS-SEND' && h === 'chatgpt.com' && p === '/backend-api/codex/responses') return '/backend-api/codex/responses';
     if (m === 'WS-SEND' && h === 'ws.chatgpt.com') {
       const sharded = seg.length === 5 && word(seg[1]);
-      const tail = sharded ? seg.slice(2) : seg.slice(1);
+      const tail = sharded ? Slice(seg, 2) : Slice(seg, 1);
       if (seg[0] === '' && tail.length === 3 && tail[0] === 'ws' && tail[1] === 'user' && word(tail[2])) {
         return sharded ? '/:x/ws/user/:x' : '/ws/user/:x';
       }
       return '-';
     }
     if (m === 'POST' && h === 'gemini.google.com') {
-      for (const r of ['/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate', '/_/BardChatUi/data/batchexecute']) {
+      for (let _i20 = 0, _a20 = ['/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate', '/_/BardChatUi/data/batchexecute']; _i20 < _a20.length; _i20++) { const r = _a20[_i20];
         if (p === r) return r;
-      }
+       }
       return '-';
     }
     if (m === 'POST' && h === 'waa-pa.clients6.google.com' && p === '/$rpc/google.internal.waa.v1.Waa/Create') {
@@ -3086,9 +3497,9 @@
     if (m === 'POST' && h === 'accounts.google.com' && p === '/RotateCookies') return '/RotateCookies';
     if (m === 'POST' && h === 'geminiweb-pa.clients6.google.com' && p === '/v1/processSession') return '/v1/processSession';
     if (m === 'POST' && h === 'signaler-pa.clients6.google.com') {
-      for (const r of ['/punctual/multi-watch/channel', '/punctual/v1/chooseServer', '/punctual/v1/refreshCreds']) {
+      for (let _i21 = 0, _a21 = ['/punctual/multi-watch/channel', '/punctual/v1/chooseServer', '/punctual/v1/refreshCreds']; _i21 < _a21.length; _i21++) { const r = _a21[_i21];
         if (p === r) return r;
-      }
+       }
       return '-';
     }
     if (m === 'POST' && (h === 'duck.ai' || h === 'duckduckgo.com') && p === '/duckchat/v1/chat') return '/duckchat/v1/chat';
@@ -3098,13 +3509,13 @@
       return '-';
     }
     if (m === 'POST' && h === 'generativelanguage.googleapis.com' && seg.length === 4 && seg[0] === '' &&
-      seg[1].startsWith('v') && seg[2] === 'models') {
-      const i = seg[3].indexOf(':');
+      StrStartsWith(seg[1], 'v') && seg[2] === 'models') {
+      const i = IndexOf(seg[3], ':');
       if (i > 0) {
-        const verb = seg[3].slice(i + 1);
-        for (const v of ['generateContent', 'streamGenerateContent', 'countTokens']) {
+        const verb = Slice(seg[3], i + 1);
+        for (let _i22 = 0, _a22 = ['generateContent', 'streamGenerateContent', 'countTokens']; _i22 < _a22.length; _i22++) { const v = _a22[_i22];
           if (verb === v) return `/:x/models/:x:${v}`;
-        }
+         }
       }
     }
     return '-';
@@ -3136,7 +3547,7 @@
   // `locke-not-set-up` is NOT on this list: it never reaches this rule.
   // decide() sends it, whatever the target, before anything else runs — see
   // "NOT SET UP IS NOT SCREENING AT ALL" at the top of this file.
-  const UNREACHABLE_RELAY_CODES = new Set(['locke-signed-out']);
+  const UNREACHABLE_RELAY_CODES = newSet(['locke-signed-out']);
 
   // Locke being signed out lets a request through only under the whole rule in
   // unreachableMayPass() below (open_web, API list loaded and not an AI API
@@ -3157,27 +3568,26 @@
   // so read `open_web` here. Same label-wise `*` rule as shared/constants.js.
   // If the generated list did not load (or is empty) the filter cannot be
   // trusted, and unreachableMayPass() refuses: no list, no pass.
-  const API_HOSTS_LOADED = Array.isArray(CATALOG.apiHosts)
+  const API_HOSTS_LOADED = isArray(CATALOG.apiHosts)
     && CATALOG.apiHosts.length > 0;
-  const API_HOSTS = (API_HOSTS_LOADED ? CATALOG.apiHosts : [])
-    .map((h) => String(h).replace(/\.+$/, '').toLowerCase()).filter(Boolean);
+  const API_HOSTS = ArrFilter(ArrMap(API_HOSTS_LOADED ? CATALOG.apiHosts : [], (h) => StrLower(StrReplace(String(h), /\.+$/, ''))), Boolean);
   function apiLabelMatches(p, l) {
-    const star = p.indexOf('*');
+    const star = IndexOf(p, '*');
     if (star === -1) return p === l;
-    const pre = p.slice(0, star); const suf = p.slice(star + 1);
-    if (suf.includes('*')) return false;
-    return l.length > pre.length + suf.length && l.startsWith(pre) && l.endsWith(suf);
+    const pre = Slice(p, 0, star); const suf = Slice(p, star + 1);
+    if (Includes(suf, '*')) return false;
+    return l.length > pre.length + suf.length && StrStartsWith(l, pre) && StrEndsWith(l, suf);
   }
   function isCatalogApiHost(host) {
-    const h = String(host || '').replace(/\.+$/, '').toLowerCase();
+    const h = StrLower(StrReplace(String(host || ''), /\.+$/, ''));
     if (h === '') return false;
-    const hl = h.split('.');
-    return API_HOSTS.some((e) => {
-      if (!e.includes('*')) return h === e || h.endsWith(`.${e}`);
-      const el = e.split('.');
+    const hl = StrSplit(h, '.');
+    return ArrSome(API_HOSTS, (e) => {
+      if (!Includes(e, '*')) return h === e || StrEndsWith(h, `.${e}`);
+      const el = StrSplit(e, '.');
       if (hl.length < el.length) return false;
-      const tail = hl.slice(hl.length - el.length);
-      return el.every((p, i) => apiLabelMatches(p, tail[i]));
+      const tail = Slice(hl, hl.length - el.length);
+      return ArrEvery(el, (p, i) => apiLabelMatches(p, tail[i]));
     });
   }
 
@@ -3206,41 +3616,44 @@
   // An IPv6 literal (no brackets) as eight 16-bit groups, or null if unreadable.
   function v6Groups(h) {
     let text = h;
-    const tail = /(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(text);
+    const tail = ReExec(/(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/, text);
     if (tail) {
-      const [x, y, z, w] = tail.slice(1).map(Number);
-      text = `${text.slice(0, tail.index)}${((x << 8) | y).toString(16)}:${((z << 8) | w).toString(16)}`;
+      const _d23 = ArrMap(Slice(tail, 1), Number), x = At(_d23, 0), y = At(_d23, 1), z = At(_d23, 2), w = At(_d23, 3);
+      text = `${Slice(text, 0, tail.index)}${NumToString((x << 8) | y, 16)}:${NumToString((z << 8) | w, 16)}`;
     }
-    const halves = text.split('::');
+    const halves = StrSplit(text, '::');
     if (halves.length > 2) return null;
-    const head = halves[0] === '' ? [] : halves[0].split(':');
-    const rest = halves.length === 2 ? (halves[1] === '' ? [] : halves[1].split(':')) : [];
+    const head = halves[0] === '' ? [] : StrSplit(halves[0], ':');
+    const rest = halves.length === 2 ? (halves[1] === '' ? [] : StrSplit(halves[1], ':')) : [];
     if (halves.length === 1 && head.length !== 8) return null;
     const fill = 8 - head.length - rest.length;
     if (fill < (halves.length === 2 ? 1 : 0)) return null;
-    const groups = [...head, ...new Array(halves.length === 2 ? fill : 0).fill('0'), ...rest]
-      .map((g) => (/^[0-9a-f]{1,4}$/.test(g) ? parseInt(g, 16) : NaN));
-    return groups.length === 8 && groups.every((g) => !Number.isNaN(g)) ? groups : null;
+    const all = [];
+    for (let i = 0; i < head.length; i++) ArrPush(all, head[i]);
+    for (let i = 0; i < (halves.length === 2 ? fill : 0); i++) ArrPush(all, '0');
+    for (let i = 0; i < rest.length; i++) ArrPush(all, rest[i]);
+    const groups = ArrMap(all, (g) => (ReTest(/^[0-9a-f]{1,4}$/, g) ? parseInt(g, 16) : NaN));
+    return groups.length === 8 && ArrEvery(groups, (g) => !NumIsNaN(g)) ? groups : null;
   }
   function isLoopbackOrPrivateHost(host) {
-    let h = String(host || '').replace(/\.+$/, '').toLowerCase();
+    let h = StrLower(StrReplace(String(host || ''), /\.+$/, ''));
     if (h === '' ) return true; // nothing to judge: do not pass it
-    if (h === 'localhost' || LOCAL_NAME_SUFFIXES.some((x) => h.endsWith(x))) return true;
-    const m4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h);
+    if (h === 'localhost' || ArrSome(LOCAL_NAME_SUFFIXES, (x) => StrEndsWith(h, x))) return true;
+    const m4 = ReExec(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/, h);
     if (m4) return isPrivateV4(Number(m4[1]), Number(m4[2]));
-    if (h.startsWith('[') && h.endsWith(']')) h = h.slice(1, -1);
-    if (!h.includes(':')) return !h.includes('.'); // a single-label name is a LAN box
+    if (StrStartsWith(h, '[') && StrEndsWith(h, ']')) h = Slice(h, 1, -1);
+    if (!Includes(h, ':')) return !Includes(h, '.'); // a single-label name is a LAN box
     const g = v6Groups(h);
     if (!g) return true; // not an address we can read: do not pass it
     const first = g[0];
     if ((first & 0xfe00) === 0xfc00 || (first & 0xffc0) === 0xfe80) return true;
     if ((first & 0xffc0) === 0xfec0) return true;                  // fec0::/10 (site-local)
     const embedded = () => isPrivateV4(g[6] >> 8, g[6] & 0xff);
-    const zeros = (n) => g.slice(0, n).every((x) => x === 0);
+    const zeros = (n) => ArrEvery(Slice(g, 0, n), (x) => x === 0);
     if (zeros(5) && g[5] === 0xffff) return embedded();            // ::ffff:a.b.c.d (mapped)
     if (zeros(4) && g[4] === 0xffff && g[5] === 0) return embedded(); // ::ffff:0:a.b.c.d (SIIT)
     if (zeros(6)) return g[6] === 0 && g[7] <= 1 ? true : embedded(); // ::, ::1, ::a.b.c.d (compatible)
-    if (g[0] === 0x64 && g[1] === 0xff9b && g.slice(2, 6).every((x) => x === 0)) return embedded(); // NAT64
+    if (g[0] === 0x64 && g[1] === 0xff9b && ArrEvery(Slice(g, 2, 6), (x) => x === 0)) return embedded(); // NAT64
     if (g[0] === 0x64 && g[1] === 0xff9b && g[2] === 1) return true; // 64:ff9b:1::/48 (RFC 8215, local-use)
     if (g[0] === 0x2002) return isPrivateV4(g[1] >> 8, g[1] & 0xff); // 6to4
     return false;
@@ -3334,7 +3747,7 @@
     if (res.outcome === 'verdict' && failOpenActive()) {
       const v0 = res.verdict;
       if (!v0) return releasable ? failOpenSend('verdict-missing', waitedMs) : held('verdict-missing');
-      if (v0.ok !== true && !RELAY_CODES_KEEP_BLOCKING.has(v0.code)) {
+      if (v0.ok !== true && !SetHas(RELAY_CODES_KEEP_BLOCKING, v0.code)) {
         const cause = `relay-${clip(v0.code) || 'unknown'}`;
         return releasable ? failOpenSend(cause, waitedMs) : held(cause);
       }
@@ -3456,7 +3869,7 @@
       // (see unreachableMayPass). The page's own request goes out untouched. It is distinguishable from a screened `allow` and from the
       // user's fail-open window (`unchecked-fail-open`) by its reason, and it
       // is not tallied as an unchecked send: it is not an AI host.
-      if (UNREACHABLE_RELAY_CODES.has(v.code) && unreachableMayPass(coverage, scope, url)) {
+      if (SetHas(UNREACHABLE_RELAY_CODES, v.code) && unreachableMayPass(coverage, scope, url)) {
         return {
           action: 'send',
           reason: 'locke-unreachable-unclassified',
@@ -3628,7 +4041,7 @@
   // else in the form — the file, its filename, the object `key` (which very
   // often contains the filename), any metadata field — is screened. Only
   // ever applied on the upload path, never to an AI host's own request.
-  const SIGNED_FORM_FIELDS = new Set([
+  const SIGNED_FORM_FIELDS = newSet([
     'policy', 'signature', 'signature_algorithm', 'api_key', 'timestamp',
     'awsaccesskeyid', 'x-amz-signature', 'x-amz-credential', 'x-amz-security-token',
     'x-amz-algorithm', 'x-amz-date',
@@ -3638,22 +4051,20 @@
   // What makes a form SIGNED: a signature field. Without one, no field is
   // left out, whatever it is called — a form that merely has a `timestamp`
   // is screened whole, as before.
-  const FORM_SIGNATURE_FIELDS = new Set(['signature', 'x-amz-signature', 'x-goog-signature']);
+  const FORM_SIGNATURE_FIELDS = newSet(['signature', 'x-amz-signature', 'x-goog-signature']);
 
   // A copy of `form` without its signing fields, or null when the body is not
   // a FormData or is not a signed form (the caller then screens it as it is).
   function unsignedFormCopy(form) {
     if (!FORMDATA_FOREACH || form == null || typeof form !== 'object') return null;
-    if (!((typeof FormData !== 'undefined' && form instanceof FormData) || tagOf(form) === '[object FormData]')) {
-      return null;
-    }
+    if (!brandForm(form)) return null;
     let signed = false;
     const copy = new FormData();
-    FORMDATA_FOREACH.call(form, (value, name) => {
-      const lower = String(name).toLowerCase();
-      if (FORM_SIGNATURE_FIELDS.has(lower)) signed = true;
-      if (!SIGNED_FORM_FIELDS.has(lower)) copy.append(name, value);
-    });
+    reflectApply(FORMDATA_FOREACH, form, [(value, name) => {
+      const lower = StrLower(String(name));
+      if (SetHas(FORM_SIGNATURE_FIELDS, lower)) signed = true;
+      if (!SetHas(SIGNED_FORM_FIELDS, lower)) FormCall(copy, 'append', [name, value]);
+    }]);
     return signed ? copy : null;
   }
 
@@ -3972,15 +4383,16 @@
   // binary and must never round-trip through a string. Returns null on a
   // malformed request (no header/body split) → the caller blocks.
   function splitRebuilt(bytes) {
-    for (let i = 0; i + 3 < bytes.length; i++) {
+    const blen = TaLength(bytes);
+    for (let i = 0; i + 3 < blen; i++) {
       if (bytes[i] === 13 && bytes[i + 1] === 10 && bytes[i + 2] === 13 && bytes[i + 3] === 10) {
-        const head = textDecoder.decode(bytes.subarray(0, i));
+        const head = TextDec(textDecoder, Subarray(bytes, 0, i));
         let contentType = null;
-        for (const line of head.split('\r\n').slice(1)) {
-          const m = /^content-type\s*:\s*(.*)$/i.exec(line);
-          if (m) { contentType = m[1].trim(); break; }
-        }
-        return { body: bytes.subarray(i + 4), contentType };
+        for (let _i24 = 0, _a24 = Slice(StrSplit(head, '\r\n'), 1); _i24 < _a24.length; _i24++) { const line = _a24[_i24];
+          const m = ReExec(/^content-type\s*:\s*(.*)$/i, line);
+          if (m) { contentType = StrTrim(m[1]); break; }
+         }
+        return { body: Subarray(bytes, i + 4), contentType };
       }
     }
     return null;
@@ -3995,40 +4407,81 @@
   // The header set is snapshotted as a `Headers` here rather than at release.
   // That also applies the platform's validation before the first wait, instead
   // of discovering a malformed header only after screening.
-  const FETCH_INIT_MEMBERS = Object.freeze([
+  const FETCH_INIT_MEMBERS = ObjFreeze([
     'method', 'headers', 'body', 'referrer', 'referrerPolicy', 'mode',
     'credentials', 'cache', 'redirect', 'integrity', 'keepalive', 'signal',
     'window', 'duplex', 'priority', 'attributionReporting', 'browsingTopics'
   ]);
 
+  // A fresh Headers built from whatever the page passed, without the iterator
+  // protocol (a page can replace `Headers.prototype[Symbol.iterator]`, and the
+  // constructor would then fill the copy from the page's list).
+  function makeHeaders(src) {
+    const h = new Headers();
+    if (src === undefined) return h;
+    if (src === null) return new Headers(src); // the platform's own TypeError
+    const add = (k, v) => { HdrCall(h, 'append', [k, v]); };
+    if (brandHeaders(src)) { HeadersEach(src, add); return h; }
+    if (isArray(src)) {
+      for (let i = 0; i < src.length; i++) {
+        const pair = src[i];
+        if (!isArray(pair) || pair.length !== 2) return new Headers(src); // the platform's own error
+        add(pair[0], pair[1]);
+      }
+      return h;
+    }
+    if (brandMap(src)) { MapEach(src, add); return h; }
+    if (typeof src === 'object') {
+      const keys = ObjKeys(src);
+      for (let i = 0; i < keys.length; i++) add(keys[i], src[keys[i]]);
+      return h;
+    }
+    return new Headers(src);
+  }
+  // A document body (legacy XHR): only a real Node answers `nodeType`.
+  function isDocument(body) {
+    try { return NodeGet(body, 'nodeType') === 9; } catch { /* not a platform Node */ }
+    // A page's own object that says it is a document is held, never screened.
+    return ownProp(body, 'nodeType') && body.nodeType === 9;
+  }
+  // A new null-prototype record holding `a`'s own properties then `b`'s.
+  function mergeInit(a, b) {
+    const out = objectCreate(null);
+    const ka = ObjKeys(a || {});
+    for (let i = 0; i < ka.length; i++) out[ka[i]] = a[ka[i]];
+    const kb = ObjKeys(b || {});
+    for (let i = 0; i < kb.length; i++) out[kb[i]] = b[kb[i]];
+    return out;
+  }
+
   function freezeFetchCall(input, init) {
-    const frozenInit = {};
+    const frozenInit = objectCreate(null);
     if (init != null) {
       const source = Object(init);
-      for (const member of FETCH_INIT_MEMBERS) {
+      for (let _i25 = 0, _a25 = FETCH_INIT_MEMBERS; _i25 < _a25.length; _i25++) { const member = _a25[_i25];
         if (member in source) frozenInit[member] = source[member];
-      }
+       }
     }
     const hasInitBody = 'body' in frozenInit;
     const body = hasInitBody ? freezeBody(frozenInit.body) : undefined;
     if (hasInitBody) frozenInit.body = body;
     const headerMap = readHeaders(frozenInit, null);
-    if ('headers' in frozenInit) frozenInit.headers = new Headers(frozenInit.headers);
+    if ('headers' in frozenInit) frozenInit.headers = makeHeaders(frozenInit.headers);
 
-    const isRequest = typeof Request !== 'undefined' && input instanceof Request;
+    const isRequest = brandReq(input);
     if (isRequest) {
       const request = new Request(input, frozenInit);
       return {
         input: request,
         isRequest: true,
-        init: {},
-        headers: new Headers(request.headers),
+        init: objectCreate(null),
+        headers: makeHeaders(ReqGet(request, 'headers')),
         headerMap: readHeaders(null, request),
         hasInitBody: false,
         body: undefined,
         uncapturableBody: hasInitBody && (
-          (typeof ReadableStream !== 'undefined' && body instanceof ReadableStream) ||
-          (body && typeof body === 'object' && body.nodeType === 9)
+          brandStream(body) ||
+          (body && typeof body === 'object' && isDocument(body))
         ) ? body : null
       };
     }
@@ -4044,7 +4497,7 @@
       // failed ones remain failed and never cross an async boundary in scope.
       frozenInput = input;
     }
-    const headers = new Headers(frozenInit.headers || {});
+    const headers = makeHeaders(frozenInit.headers || {});
     frozenInit.headers = headers;
     return {
       input: frozenInput, isRequest: false, init: frozenInit, headers, headerMap,
@@ -4070,27 +4523,27 @@
     try {
       const raw = synthesizeRequest(method, url, headers, null, new Uint8Array(0), false);
       const coverage = coverageFor(url, scope);
-      const res = await enforce(b64FromBytes(raw), providerFor(url, scope), consentGeneration, coverage);
+      const res = await pin(enforce(b64FromBytes(raw), providerFor(url, scope), consentGeneration, coverage));
       const d = decide(res, coverage, scope, url, false, true); // bodyless: no file can ride a query
       if (d.action === 'redact') {
         const target = rebuiltTarget(res.verdict.receipt.requestB64);
         const next = target ? sameEndpoint(url, target) : null;
         if (!next) {
           say('warn', 'redact-malformed', { action: 'block', scope: 'url-query' });
-          return { block: 'redact-malformed' };
+          return rec({ block: 'redact-malformed' });
         }
         say(levelFor('redact', d.reason), d.reason, { action: 'redact', ...d.fields, scope: 'url-query' });
-        return { url: next };
+        return rec({ url: next });
       }
       if (d.action === 'block' && d.reason === 'decision-block') {
         say(levelFor('block', d.reason), d.reason, { action: 'block', ...d.fields, scope: 'url-query' });
-        return { block: d.reason, fields: d.fields };
+        return rec({ block: d.reason, fields: d.fields });
       }
       say('debug', 'url-query-pass', { action: 'send', guard: d.reason });
-      return {};
+      return rec({});
     } catch (e) {
       say('debug', 'url-query-pass', { action: 'send', detail: clip(e && e.message) });
-      return {};
+      return rec({});
     }
   }
 
@@ -4099,8 +4552,9 @@
     try {
       const bytes = bytesFromB64(requestB64);
       let end = 0;
-      while (end + 1 < bytes.length && !(bytes[end] === 13 && bytes[end + 1] === 10)) end++;
-      const parts = textDecoder.decode(bytes.subarray(0, end)).split(' ');
+      const blen = TaLength(bytes);
+      while (end + 1 < blen && !(bytes[end] === 13 && bytes[end + 1] === 10)) end++;
+      const parts = StrSplit(TextDec(textDecoder, Subarray(bytes, 0, end)), ' ');
       return parts.length === 3 ? parts[1] : null;
     } catch {
       return null;
@@ -4111,10 +4565,10 @@
   // rebuilt target may change the query and nothing else.
   function sameEndpoint(url, target) {
     try {
-      const next = new URL(target, url);
+      const next = parseUrl(target, url.href);
       if (next.origin !== url.origin || next.pathname !== url.pathname) return null;
-      next.hash = url.hash;
-      return next;
+      // Same endpoint, the page's own fragment back on.
+      return parseUrl(StrSplit(next.href, '#')[0] + url.hash);
     } catch {
       return null;
     }
@@ -4122,13 +4576,13 @@
 
   // releaseFrozenFetch at a different URL: the snapshot's every other field.
   function releaseFetchAt(frozen, nextUrl) {
-    if (frozen.isRequest) return origFetch.call(window, new Request(nextUrl.href, frozen.input));
-    return origFetch.call(window, nextUrl.href, frozen.init);
+    if (frozen.isRequest) return reflectApply(origFetch, window, [new Request(nextUrl.href, frozen.input)]);
+    return reflectApply(origFetch, window, [nextUrl.href, frozen.init]);
   }
 
   function releaseFrozenFetch(frozen) {
-    if (frozen.isRequest) return origFetch.call(window, frozen.input);
-    return origFetch.call(window, frozen.input, frozen.init);
+    if (frozen.isRequest) return reflectApply(origFetch, window, [frozen.input]);
+    return reflectApply(origFetch, window, [frozen.input, frozen.init]);
   }
 
   // Re-issue a fetch from the snapshot, with the approved body as BYTES — never
@@ -4144,18 +4598,18 @@
   // which copies exactly those fields off the input. The browser recomputes
   // framing (Content-Length).
   function releaseFetch(frozen, bodyBytes, contentType) {
-    const headers = new Headers(frozen.headers);
-    if (contentType) headers.set('content-type', contentType);
-    const init = { ...frozen.init, body: bodyBytes, headers };
+    const headers = makeHeaders(frozen.headers);
+    if (contentType) HdrCall(headers, 'set', ['content-type', contentType]);
+    const init = mergeInit(frozen.init, { body: bodyBytes, headers });
     if (frozen.isRequest) {
       // `init` still applies when `input` is a Request — it overrides the
       // Request's own fields, and fetch(new Request(url), { method: 'POST',
       // body }) is a legal call shape. Dropping it here rebuilt a GET with a
       // body, which throws before any [sonomos] line could name the block,
       // and silently lost the page's signal/credentials/mode on the resend.
-      return origFetch.call(window, new Request(frozen.input, init));
+      return reflectApply(origFetch, window, [new Request(frozen.input, init)]);
     }
-    return origFetch.call(window, frozen.input, init);
+    return reflectApply(origFetch, window, [frozen.input, init]);
   }
 
   // Fail-closed block for an in-scope XHR: cancel it rather than let an
@@ -4199,7 +4653,7 @@
   // Every own property blockXhr stamps on a refused XHR, named once so the
   // `open` wrapper can clear exactly these and nothing else. See the reuse note
   // there for why clearing them is not optional.
-  const BLOCK_PROPS = Object.freeze([
+  const BLOCK_PROPS = ObjFreeze([
     'readyState',
     'sonomosBlocked',
     'sonomosBlockReason',
@@ -4260,7 +4714,7 @@
   // support log, months later, indistinguishable from one we stopped.
   function abortHeldXhr(xhr) {
     try {
-      Object.defineProperty(xhr, 'readyState', {
+      ObjDefine(xhr, 'readyState', {
         value: 4, writable: false, enumerable: true, configurable: true
       });
     } catch { /* a frozen or exotic XHR — the events below still stand */ }
@@ -4299,7 +4753,7 @@
       // knowing the names in advance. Non-writable so the page cannot rewrite
       // our account of why we refused it.
       const own = { enumerable: true, configurable: true, writable: false };
-      Object.defineProperties(xhr, {
+      ObjDefineAll(xhr, {
         sonomosBlocked: { ...own, value: true },
         sonomosBlockReason: { ...own, value: reason },
         sonomosBlockKind: { ...own, value: blockKind(reason) },
@@ -4331,7 +4785,7 @@
     // as one using the handler, and it must be freed even on an XHR whose
     // events we cannot fire at all.
     try {
-      Object.defineProperty(xhr, 'readyState', {
+      ObjDefine(xhr, 'readyState', {
         value: 4, writable: false, enumerable: true, configurable: true
       });
     } catch { /* a frozen or exotic XHR — the events below still stand */ }
@@ -4386,18 +4840,23 @@
   // send — while `resendFetch` below has always read it as a replace, so the
   // two halves of this file disagreed about what the request even was.
   function readHeaders(init, requestObj) {
-    const out = {};
+    const out = objectCreate(null);
+    const setHdr = (k, v) => { out[StrLower(String(k))] = String(v); };
     const absorb = (h) => {
       if (!h) return;
       try {
-        if (typeof h.forEach === 'function' && !Array.isArray(h)) {
-          h.forEach((v, k) => { out[String(k).toLowerCase()] = String(v); });
-        } else if (Array.isArray(h)) {
-          for (const pair of h) {
-            if (pair && pair.length === 2) out[String(pair[0]).toLowerCase()] = String(pair[1]);
+        if (brandHeaders(h)) {
+          HeadersEach(h, setHdr);
+        } else if (isArray(h)) {
+          for (let i = 0; i < h.length; i++) {
+            const pair = h[i];
+            if (pair && pair.length === 2) setHdr(pair[0], pair[1]);
           }
+        } else if (brandMap(h)) {
+          MapEach(h, setHdr);
         } else if (typeof h === 'object') {
-          for (const k of Object.keys(h)) out[k.toLowerCase()] = String(h[k]);
+          const keys = ObjKeys(h);
+          for (let i = 0; i < keys.length; i++) setHdr(keys[i], h[keys[i]]);
         }
       } catch { /* ignore malformed header containers */ }
     };
@@ -4405,7 +4864,7 @@
       absorb(init.headers);
       return out;
     }
-    if (requestObj && requestObj.headers) absorb(requestObj.headers);
+    if (requestObj && brandReq(requestObj)) absorb(ReqGet(requestObj, 'headers'));
     return out;
   }
 
@@ -4423,21 +4882,21 @@
   // uncapturable, because "blocked" on its own has never been enough to debug
   // from — a streamed body, an oversized one and an unreadable one are three
   // different bugs with three different fixes.
-  const NO_BODY = Object.freeze({ hadBody: false, bytes: null, effectiveCt: null, reason: 'no-body' });
+  const NO_BODY = ObjFreeze(rec({ hadBody: false, bytes: null, effectiveCt: null, reason: 'no-body' }));
 
   function uncapturable(reason) {
-    return { hadBody: true, bytes: null, effectiveCt: null, reason };
+    return rec({ hadBody: true, bytes: null, effectiveCt: null, reason });
   }
 
   function capped(bytes, effectiveCt) {
-    if (bytes.byteLength > MAX_BODY) {
+    if (TaByteLength(bytes) > MAX_BODY) {
       // Oversize → fail closed. Carry the length so the line can say how far
       // over the cap it went, rather than just that it was over.
       const over = uncapturable('uncapturable-oversize');
-      over.byteLength = bytes.byteLength;
+      over.byteLength = TaByteLength(bytes);
       return over;
     }
-    return { hadBody: true, bytes, effectiveCt: effectiveCt || null, reason: null };
+    return rec({ hadBody: true, bytes, effectiveCt: effectiveCt || null, reason: null });
   }
 
   // ── freezing a mutable body ─────────────────────────────────────────────
@@ -4464,23 +4923,27 @@
   function freezeBody(body) {
     if (body == null || typeof body === 'string') return body;
     try {
-      if (typeof FormData !== 'undefined' && body instanceof FormData) {
+      if (brandForm(body)) {
         // Entry values are strings and Blobs, both immutable, so copying the
         // entry LIST is enough — the parts themselves cannot change under us.
         const copy = new FormData();
-        body.forEach((value, name) => { copy.append(name, value); });
+        FormCall(body, 'forEach', [(value, name) => { FormCall(copy, 'append', [name, value]); }]);
         return copy;
       }
-      if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams) {
-        return new URLSearchParams(body);
+      if (brandParams(body)) {
+        return new URLSearchParams(ParamsCall(body, 'toString'));
       }
       // Byte-exact whatever the view's element type is, and off the page's
       // buffer — a DataView or an Int32Array shares memory the same way a
       // Uint8Array does.
-      if (ArrayBuffer.isView(body)) {
-        return new Uint8Array(body.buffer, body.byteOffset, body.byteLength).slice();
+      if (IsView(body)) {
+        return Slice(new Uint8Array(ViewBuffer(body), ViewOffset(body), ViewLength(body)));
       }
-      if (body instanceof ArrayBuffer) return body.slice(0);
+      if (brandBuffer(body)) {
+        const copy = new Uint8Array(ByteLength(body));
+        TaSet(copy, new Uint8Array(body));
+        return TaBuffer(copy);
+      }
     } catch { /* a body we cannot copy — capture answers for it below */ }
     return body;
   }
@@ -4491,24 +4954,24 @@
       if (body.length === 0) return NO_BODY;
       // Exact UTF-8 bytes; the browser's default Content-Type for a string
       // body when the caller sets none.
-      return capped(textEncoder.encode(body), 'text/plain;charset=UTF-8');
+      return capped(TextEnc(textEncoder, body), 'text/plain;charset=UTF-8');
     }
     try {
       // A ReadableStream can only be read by consuming it — capturing would
       // eat the page's body. In scope, uncapturable → fail closed.
-      if (typeof ReadableStream !== 'undefined' && body instanceof ReadableStream) {
+      if (brandStream(body)) {
         return uncapturable('uncapturable-stream');
       }
       // A Document body (legacy XHR) is serialized by the XHR machinery in
       // ways Response won't reproduce — fail closed rather than screen the
       // wrong bytes.
-      if (typeof body === 'object' && body.nodeType === 9) return uncapturable('uncapturable-document');
+      if (typeof body === 'object' && isDocument(body)) return uncapturable('uncapturable-document');
       // Blob / ArrayBuffer / TypedArray / URLSearchParams / FormData:
       // serialize exactly once. For FormData this fixes the multipart
       // boundary; the matching Content-Type comes from the same Response.
       const resp = new Response(body);
-      const effectiveCt = resp.headers.get('content-type');
-      const buf = await resp.arrayBuffer();
+      const effectiveCt = HdrCall(RespGet(resp, 'headers'), 'get', ['content-type']);
+      const buf = await pin(RespCall(resp, 'arrayBuffer'));
       return capped(new Uint8Array(buf), effectiveCt);
     } catch {
       return uncapturable('uncapturable-unreadable'); // in scope, fail closed
@@ -4627,20 +5090,20 @@
   // out on the page's own original URL, which this file never modifies.
   function synthesizeRequest(method, url, headers, effectiveCt, bodyBytes, dropQuery) {
     const lines = [
-      `${String(method || 'GET').toUpperCase()} ${url.pathname}${dropQuery ? '' : url.search} HTTP/1.1`,
+      `${StrUpper(String(method || 'GET'))} ${url.pathname}${dropQuery ? '' : url.search} HTTP/1.1`,
       `Host: ${url.host}`
     ];
-    for (const name of Object.keys(headers)) {
+    for (let _i28 = 0, _a28 = ObjKeys(headers); _i28 < _a28.length; _i28++) { const name = _a28[_i28];
       if (name === 'host' || name === 'content-length') continue;
-      lines.push(`${name}: ${headers[name]}`);
-    }
+      ArrPush(lines, `${name}: ${headers[name]}`);
+     }
     if (!headers['content-type'] && effectiveCt) {
-      lines.push(`content-type: ${effectiveCt}`);
+      ArrPush(lines, `content-type: ${effectiveCt}`);
     }
-    const head = textEncoder.encode(lines.join('\r\n') + '\r\n\r\n');
-    const raw = new Uint8Array(head.byteLength + bodyBytes.byteLength);
-    raw.set(head, 0);
-    raw.set(bodyBytes, head.byteLength);
+    const head = TextEnc(textEncoder, ArrJoin(lines, '\r\n') + '\r\n\r\n');
+    const raw = new Uint8Array(TaByteLength(head) + TaByteLength(bodyBytes));
+    TaSet(raw, head, 0);
+    TaSet(raw, bodyBytes, TaByteLength(head));
     return raw;
   }
 
@@ -4653,9 +5116,11 @@
   // capture below reads the clone to find out.
   function requestMayHaveBody(req) {
     if (!req || typeof req !== 'object') return false;
-    if (req.body != null) return true;
-    if ('body' in req) return false; // implemented and null → truly no body
-    const m = String(req.method || 'GET').toUpperCase();
+    // Not a platform Request: only the page's own object says what it carries,
+    // and any claim of a body counts (the call will fail natively anyway).
+    if (!brandReq(req)) return req.body != null;
+    if (reqBodyImplemented) return ReqGet(req, 'body') != null; // implemented and null → truly no body
+    const m = StrUpper(String(ReqGet(req, 'method') || 'GET'));
     return m !== 'GET' && m !== 'HEAD';
   }
 
@@ -4677,7 +5142,7 @@
   const origFetch = window.fetch;
   if (typeof origFetch === 'function') {
     window.fetch = async function (input, init) {
-      if (lockeNotSetUp) return origFetch.apply(this, arguments);
+      if (lockeNotSetUp) return reflectApply(origFetch, this, arguments);
       if (!dataSharingAllowed) {
         // Route using metadata only. Do not freeze/clone/serialize the body,
         // and do not inspect out-of-scope content while consent is absent.
@@ -4689,13 +5154,13 @@
         // be classified without sending it to the desktop app, which is what
         // the user hasn't agreed to, and refusing it would break every site.
         const url = resolveUrl(input);
-        const method = init?.method || input?.method || 'GET';
+        const method = init?.method || (brandReq(input) ? ReqGet(input, 'method') : input?.method) || 'GET';
         if (hasFetchBody(input, init) && (!url ? pageIsAiSurface() : (isCapturePathUrl(url) ||
             isUploadScope(url, method, () => readUploadHeaderMarkers(init, input), () => true,
               () => (init != null && 'body' in Object(init) ? init.body : undefined))))) {
           throw new TypeError(blockMessage('data-consent-required'));
         }
-        return origFetch.apply(this, arguments);
+        return reflectApply(origFetch, this, arguments);
       }
       const consentGeneration = dataConsentGeneration;
       const frozen = freezeFetchCall(input, init);
@@ -4712,10 +5177,10 @@
       try {
         const url = resolveUrl(frozen.input);
         fillUrl(shape, url);
-        const reqObj = (typeof frozen.input === 'object' && frozen.input) ? frozen.input : null;
+        const reqObj = frozen.isRequest ? frozen.input : null;
         const method = frozen.isRequest
-          ? frozen.input.method
-          : (frozen.init.method || (reqObj && reqObj.method) || 'GET');
+          ? ReqGet(frozen.input, 'method')
+          : (frozen.init.method || 'GET');
         // Headers are read at most once, and only when something asks — the
         // upload test consults them only for a cross-origin bodied POST, so a
         // busy chat page's hundreds of ordinary requests never pay for it.
@@ -4746,7 +5211,7 @@
         // cannot mutate it while we wait); nothing leaves this closure until
         // the consent check below has run against the real value.
         if (scope && !configArrived && hasFetchBody(frozen.input, frozen.init)) {
-          await waitForFirstConfig();
+          await pin(waitForFirstConfig());
           // Re-ask the WHOLE chokepoint, not just the disable set: the admin
           // allowlist arrives in the same config and is just as subtractive.
           if (scope === SCOPE.AI && !isScreenedHost(url.hostname)) scope = null;
@@ -4764,16 +5229,16 @@
           blockReason = 'data-consent-required';
         } else if (scope) {
           if (scope === SCOPE.UPLOAD) markUpload(shape);
-          shape.method = String(method).toUpperCase();
+          shape.method = StrUpper(String(method));
           const headers = headersOf();
           shape.ct = mediaType(headers['content-type']);
           const initBody = frozen.hasInitBody ? frozen.body : undefined;
           let cap;
           if (frozen.uncapturableBody) {
-            cap = await captureBodyBytes(frozen.uncapturableBody);
+            cap = await pin(captureBodyBytes(frozen.uncapturableBody));
           } else if (initBody !== undefined && initBody !== null) {
-            cap = await captureBodyBytes(initBody);
-          } else if (reqObj && typeof reqObj.clone === 'function' && requestMayHaveBody(reqObj)) {
+            cap = await pin(captureBodyBytes(initBody));
+          } else if (reqObj && requestMayHaveBody(reqObj)) {
             // Body carried on the Request object — clone so the held original
             // stays sendable, and read the exact bytes (binary-safe). A
             // Request's body is immutable once constructed, so this one needs
@@ -4782,10 +5247,10 @@
             // carried it.
             try {
               let reqCt = null;
-              try { reqCt = reqObj.headers ? reqObj.headers.get('content-type') : null; } catch { /* no readable headers */ }
-              const bytes = new Uint8Array(await reqObj.clone().arrayBuffer());
+              try { reqCt = HdrCall(ReqGet(reqObj, 'headers'), 'get', ['content-type']); } catch { /* no readable headers */ }
+              const bytes = new Uint8Array(await pin(ReqCall(ReqCall(reqObj, 'clone'), 'arrayBuffer')));
               // Firefox (no `Request.body`): a bodyless POST reads zero bytes.
-              cap = bytes.byteLength === 0 && !('body' in reqObj) ? NO_BODY : capped(bytes, reqCt);
+              cap = TaByteLength(bytes) === 0 && !reqBodyImplemented ? NO_BODY : capped(bytes, reqCt);
             } catch {
               cap = uncapturable('uncapturable-request-clone'); // in scope, fail closed
             }
@@ -4799,7 +5264,7 @@
               // Bodyless with a query: the prompt can ride in the URL (Google
               // AI Mode sends `GET /async/folif?…&q=<prompt>`). The guard
               // decides; see screenBodylessQuery.
-              const q = await screenBodylessQuery(method, url, headers, scope, say, consentGeneration);
+              const q = await pin(screenBodylessQuery(method, url, headers, scope, say, consentGeneration));
               if (q.block) {
                 committed = true; action = 'block'; blockReason = q.block; blockFields = q.fields || {};
               } else if (q.url) {
@@ -4819,7 +5284,7 @@
               blockFields = { bytes: cap.byteLength ?? null, ...(blockReason !== cap.reason ? { cause: cap.reason } : {}) };
               sayUncapturable(say, cap, blockReason);
             } else {
-              shape.bytes = cap.bytes.byteLength;
+              shape.bytes = TaByteLength(cap.bytes);
               if (!shape.ct) shape.ct = mediaType(cap.effectiveCt);
               // What a clean allow releases: these bytes, under the same
               // Content-Type they are screened under — the one the page set, or
@@ -4833,7 +5298,7 @@
               // (see unsignedFormCopy); an allow still releases the page's own
               // form above, byte for byte.
               const unsigned = scope === SCOPE.UPLOAD ? unsignedFormCopy(initBody) : null;
-              const screen = unsigned ? await captureBodyBytes(unsigned) : cap;
+              const screen = unsigned ? await pin(captureBodyBytes(unsigned)) : cap;
               if (screen.bytes == null) throw new Error('signed form copy was not capturable');
               const raw = synthesizeRequest(method, url, headers, screen.effectiveCt, screen.bytes,
                 scope === SCOPE.UPLOAD);
@@ -4853,7 +5318,7 @@
                 const built = rebuildFrom(res.verdict.receipt.requestB64);
                 if (built.rebuilt) {
                   rebuilt = built.rebuilt;
-                  extra = { ...extra, rebuiltCt: mediaType(built.rebuilt.contentType), rebuiltBytes: built.rebuilt.body.byteLength };
+                  extra = { ...extra, rebuiltCt: mediaType(built.rebuilt.contentType), rebuiltBytes: TaByteLength(built.rebuilt.body) };
                 } else {
                   action = 'block'; // malformed rebuild → fail closed
                   reason = built.reason;
@@ -4927,9 +5392,9 @@
       // moment the object stops describing the refused request and starts
       // describing a new one. Before origOpen, so nothing observes the stale
       // pair even briefly.
-      for (const prop of BLOCK_PROPS) {
+      for (let _i29 = 0, _a29 = BLOCK_PROPS; _i29 < _a29.length; _i29++) { const prop = _a29[_i29];
         try { delete this[prop]; } catch { /* non-configurable — nothing we can undo */ }
-      }
+       }
       try {
         // A FRESH state object every time, and its identity is this request's
         // generation — the thing a deferred branch checks to find out whether
@@ -4944,9 +5409,9 @@
           // or URL userinfo for a request we cannot screen without consent.
           routed.search = ''; routed.hash = ''; routed.username = ''; routed.password = '';
         }
-        weakSet(xhrStates, this, { method, url: routed, headers: {}, consentMissing: !dataSharingAllowed, consentGeneration: dataConsentGeneration, async: arguments[2] !== false });
+        weakSet(xhrStates, this, { method, url: routed, headers: {}, consentMissing: !dataSharingAllowed, consentGeneration: dataConsentGeneration, async: !(arguments.length > 2 && arguments[2] === false) });
       } catch { /* ignore */ }
-      return origOpen.apply(this, arguments);
+      return reflectApply(origOpen, this, arguments);
     };
 
     XHR.prototype.setRequestHeader = function (name, value) {
@@ -4961,11 +5426,11 @@
       if (s && s.held === true) throw invalidState('setRequestHeader');
       try {
         if (s) {
-          if (dataSharingAllowed && !s.consentMissing && s.consentGeneration === dataConsentGeneration) s.headers[String(name).toLowerCase()] = String(value);
+          if (dataSharingAllowed && !s.consentMissing && s.consentGeneration === dataConsentGeneration) s.headers[StrLower(String(name))] = String(value);
           else markUploadHeader(s.headers, name);
         }
       } catch { /* ignore */ }
-      return origSetHeader.apply(this, arguments);
+      return reflectApply(origSetHeader, this, arguments);
     };
 
     // ── abort ───────────────────────────────────────────────────────────────
@@ -4993,7 +5458,7 @@
           const s = weakGet(xhrStates, this);
           if (s) { held = s.held === true; s.aborted = true; s.held = false; }
         } catch { /* ignore */ }
-        const result = origAbort.apply(this, arguments);
+        const result = reflectApply(origAbort, this, arguments);
         if (held) abortHeldXhr(this);
         return result;
       };
@@ -5015,17 +5480,17 @@
       const level = levelFor('redact', reason);
       if (!rebuilt.contentType || rebuilt.contentType === pageCt) {
         say(level, reason, { action: 'redact', ...extra });
-        origSend.call(xhr, rebuilt.body);
+        reflectApply(origSend, xhr, [rebuilt.body]);
       } else if (!pageCt) {
         try {
-          origSetHeader.call(xhr, 'Content-Type', rebuilt.contentType);
+          reflectApply(origSetHeader, xhr, ['Content-Type', rebuilt.contentType]);
         } catch {
           say('warn', 'redact-ct-set-failed', { action: 'block', rebuiltCt });
           blockXhr(xhr, 'redact-ct-set-failed');
           return;
         }
         say(level, reason, { action: 'redact', ...extra, rebuiltCt });
-        origSend.call(xhr, rebuilt.body);
+        reflectApply(origSend, xhr, [rebuilt.body]);
       } else {
         say('warn', 'redact-ct-conflict', {
           action: 'block',
@@ -5051,7 +5516,7 @@
       // second screening round trip against the same object, after which
       // whichever verdict landed last would answer for a request it never saw.
       if (s && s.held === true) throw invalidState('send');
-      if (lockeNotSetUp) return origSend.apply(this, arguments);
+      if (lockeNotSetUp) return reflectApply(origSend, this, arguments);
       // Same two-step scope as the fetch hook, in the same order: the
       // cross-origin object-write test first, ordinary capture for everything
       // it declines. `body` is not consulted here — the bodyless case is
@@ -5071,7 +5536,7 @@
         fillUrl(shape, s && s.url);
         if (scope === SCOPE.UPLOAD) markUpload(shape);
         if (s) {
-          shape.method = String(s.method || 'GET').toUpperCase();
+          shape.method = StrUpper(String(s.method || 'GET'));
           shape.ct = mediaType(s.headers && s.headers['content-type']);
         }
       } catch { /* diagnostics must never be the thing that throws */ }
@@ -5079,7 +5544,7 @@
 
       if (body == null || body === '') { // nothing to scan → untouched
         say('debug', 'no-body', { action: 'send' });
-        return origSend.apply(this, arguments);
+        return reflectApply(origSend, this, arguments);
       }
       // A bodied send whose target we could not record or resolve — open()
       // never ran through our wrapper, or the URL would not parse. Every page
@@ -5092,7 +5557,7 @@
       }
       if (!scope) { // a host the user switched off, or not http(s) → untouched
         say('debug', 'not-in-scope', { action: 'send' });
-        return origSend.apply(this, arguments);
+        return reflectApply(origSend, this, arguments);
       }
 
       // Two refusals that only the old scope (a capture path) earns. Without
@@ -5106,7 +5571,7 @@
         s.consentGeneration !== dataConsentGeneration;
       if ((consentMissing || !s.async) && !capturePath) {
         say('debug', 'not-in-scope', { action: 'send' });
-        return origSend.apply(this, arguments);
+        return reflectApply(origSend, this, arguments);
       }
       if (consentMissing) {
         blockXhr(this, 'data-consent-required');
@@ -5179,6 +5644,7 @@
       };
 
       (async () => {
+      try {
         // The same page-start race the fetch hook handles: the disable set
         // had not arrived when send() ran. It can
         // only be asked here, after the synchronous branches above — a sync
@@ -5214,23 +5680,23 @@
               coverageFor(s.url, scope) !== COVERAGE.CAPTURE_PATH) {
             say('debug', 'not-in-scope', { action: 'send' });
             releaseXhr(xhr);
-            origSend.call(xhr, frozen);
+            reflectApply(origSend, xhr, [frozen]);
             return;
           }
           if (abandoned()) return;
           if (scope === SCOPE.AI && !isScreenedHost(s.url.hostname)) { // switched off or policy-excluded after all
             say('debug', 'not-in-scope', { action: 'send' });
             releaseXhr(xhr);
-            origSend.call(xhr, frozen);
+            reflectApply(origSend, xhr, [frozen]);
             return;
           }
         }
-        const cap = await captureBodyBytes(frozen);
+        const cap = await pin(captureBodyBytes(frozen));
         if (abandoned()) return;
         if (!cap.hadBody) { // empty after all → untouched
           say('debug', 'no-body', { action: 'send' });
           releaseXhr(xhr);
-          origSend.call(xhr, frozen);
+          reflectApply(origSend, xhr, [frozen]);
           return;
         }
         if (cap.bytes == null) { // uncapturable → fail closed (fail-open holds it too, zh#370)
@@ -5239,12 +5705,12 @@
           blockXhr(xhr, why, { bytes: cap.byteLength ?? null });
           return;
         }
-        shape.bytes = cap.bytes.byteLength;
+        shape.bytes = TaByteLength(cap.bytes);
         if (!shape.ct) shape.ct = mediaType(cap.effectiveCt);
         // A signed upload form is screened without its signing fields; an
         // allow still sends the page's own (frozen) form.
         const unsigned = scope === SCOPE.UPLOAD ? unsignedFormCopy(frozen) : null;
-        const screen = unsigned ? await captureBodyBytes(unsigned) : cap;
+        const screen = unsigned ? await pin(captureBodyBytes(unsigned)) : cap;
         if (abandoned()) return;
         if (screen.bytes == null) throw new Error('signed form copy was not capturable');
         const raw = synthesizeRequest(s.method, s.url, s.headers, screen.effectiveCt, screen.bytes,
@@ -5261,7 +5727,7 @@
         } else if (d.action === 'send') {
           say(levelFor('send', d.reason), d.reason, { action: 'send', ...d.fields });
           releaseXhr(xhr);
-          origSend.call(xhr, frozen);
+          reflectApply(origSend, xhr, [frozen]);
         } else if (d.action === 'redact') {
           const built = rebuildFrom(res.verdict.receipt.requestB64);
           if (!built.rebuilt) { // malformed rebuild → fail closed
@@ -5271,20 +5737,21 @@
           }
           resendXhr(xhr, s.headers['content-type'] || null, built.rebuilt, say, d.reason, {
             ...d.fields,
-            rebuiltBytes: built.rebuilt.body.byteLength
+            rebuiltBytes: TaByteLength(built.rebuilt.body)
           });
         } else {
           say('warn', d.reason, { action: 'block', ...d.fields });
           blockXhr(xhr, d.reason, { bytes: shape.bytes, ...d.fields });
         }
-      })().catch((e) => {
+      } catch (e) {
         // Even our own failure must not answer for a request that stopped being
         // ours: blocking here would abort a successor the page has already
         // opened, or stamp a Locke refusal on a send the user cancelled.
         if (abandoned()) return;
         say('warn', 'internal-error', { action: 'block', detail: clip(e && e.message) });
         blockXhr(xhr, 'internal-error');
-      });
+      }
+      })();
     };
   }
 
@@ -5325,7 +5792,7 @@
     const origSendBeacon = beaconOwner.sendBeacon;
     try {
       beaconOwner.sendBeacon = function (url, data) {
-        if (lockeNotSetUp) return origSendBeacon.apply(this, arguments);
+        if (lockeNotSetUp) return reflectApply(origSendBeacon, this, arguments);
         const shape = newShape('beacon');
         shape.method = 'POST'; // sendBeacon is always a POST
         let target = null;
@@ -5385,7 +5852,7 @@
           }
         }
         say('debug', hasData ? 'not-in-scope' : 'no-body', { action: 'send' });
-        return origSendBeacon.apply(this, arguments);
+        return reflectApply(origSendBeacon, this, arguments);
       };
     } catch { /* sendBeacon not writable here — nothing to install */ }
   }
@@ -5428,7 +5895,7 @@
   if (origFetchLater) {
     try {
       window.fetchLater = function (input, init) {
-        if (lockeNotSetUp) return origFetchLater.apply(this, arguments);
+        if (lockeNotSetUp) return reflectApply(origFetchLater, this, arguments);
         const shape = newShape('fetch-later');
         let refuse = null;
         try {
@@ -5436,7 +5903,7 @@
           fillUrl(shape, url);
           const reqObj = (typeof input === 'object' && input) ? input : null;
           const method = (init && init.method) || (reqObj && reqObj.method) || 'GET';
-          shape.method = String(method).toUpperCase();
+          shape.method = StrUpper(String(method));
           const hasBody = () => hasFetchBody(input, init);
           let headerCache = null;
           const headersOf = () => (headerCache ??= dataSharingAllowed
@@ -5464,7 +5931,7 @@
           // uncommitted branch and passes through.
           const say = reporter(shape, Date.now());
           say('debug', 'internal-error-out-of-scope', { action: 'send', detail: clip(e && e.message) });
-          return origFetchLater.apply(this, arguments);
+          return reflectApply(origFetchLater, this, arguments);
         }
         const say = reporter(shape, Date.now());
         if (refuse) {
@@ -5475,7 +5942,7 @@
           throw new TypeError(blockMessage(dReason, null));
         }
         say('debug', 'not-in-scope', { action: 'send' });
-        return origFetchLater.apply(this, arguments);
+        return reflectApply(origFetchLater, this, arguments);
       };
     } catch { /* fetchLater not writable here — nothing to install */ }
   }
@@ -5521,7 +5988,7 @@
     const origWsClose = typeof wsProto.close === 'function' ? wsProto.close : null;
     const wsAccessor = (name) => {
       try {
-        const d = Object.getOwnPropertyDescriptor(wsProto, name);
+        const d = ObjDescriptor(wsProto, name);
         return d && typeof d.get === 'function' ? d : null;
       } catch { return null; }
     };
@@ -5536,12 +6003,12 @@
     const WS_BLOCK_CLOSE_REASON = 'blocked by Sonomos';
     const wsStates = new WeakMap();
 
-    const wsReady = (sock) => (wsReadyDesc ? wsReadyDesc.get.call(sock) : sock.readyState);
+    const wsReady = (sock) => (wsReadyDesc ? reflectApply(wsReadyDesc.get, sock, []) : sock.readyState);
     const wsStateOf = (sock) => {
-      let st = wsStates.get(sock);
+      let st = weakGet(wsStates, sock);
       if (!st) {
         st = { queue: [], queuedBytes: 0, discardedBytes: 0, pumping: false, closeArgs: null, refused: false };
-        wsStates.set(sock, st);
+        weakSet(wsStates, sock, st);
       }
       return st;
     };
@@ -5550,38 +6017,37 @@
     // catalog, the disable set and the allowlists are all keyed on host and
     // path, and `wss:` is to `https:` what `ws:` is to `http:`.
     const wsHttpUrl = (sock) => {
-      const raw = wsUrlDesc ? wsUrlDesc.get.call(sock) : sock.url;
-      const u = new URL(String(raw));
+      const raw = wsUrlDesc ? reflectApply(wsUrlDesc.get, sock, []) : sock.url;
+      const u = parseUrl(String(raw));
       const scheme = u.protocol === 'wss:' || u.protocol === 'https:' ? 'https:'
         : (u.protocol === 'ws:' || u.protocol === 'http:' ? 'http:' : null);
       if (!scheme) return null;
-      return new URL(`${scheme}//${u.host}${u.pathname}${u.search}`);
+      return parseUrl(`${scheme}//${u.host}${u.pathname}${u.search}`);
     };
 
     // A synchronous copy of what the page sent: a native socket copies the
     // bytes at send() time, so a buffer the page reuses afterwards must not
     // change what we screen or release. A Blob is immutable and is read later.
     const wsSnapshot = (data) => {
-      const tag = tagOf(data);
-      if (tag === '[object ArrayBuffer]' || tag === '[object SharedArrayBuffer]') {
-        const bytes = new Uint8Array(data.byteLength);
-        bytes.set(new Uint8Array(data));
-        return { text: null, bytes, blob: null, size: bytes.byteLength };
+      if (brandBuffer(data)) {
+        const bytes = new Uint8Array(ByteLength(data));
+        TaSet(bytes, new Uint8Array(data));
+        return { text: null, bytes, blob: null, size: TaByteLength(bytes) };
       }
-      if (ArrayBuffer.isView(data)) {
-        const bytes = new Uint8Array(data.byteLength);
-        bytes.set(new Uint8Array(data.buffer, data.byteOffset, data.byteLength));
-        return { text: null, bytes, blob: null, size: bytes.byteLength };
+      if (IsView(data)) {
+        const bytes = new Uint8Array(ViewLength(data));
+        TaSet(bytes, new Uint8Array(ViewBuffer(data), ViewOffset(data), ViewLength(data)));
+        return { text: null, bytes, blob: null, size: TaByteLength(bytes) };
       }
-      if (isBlobObject(data)) return { text: null, bytes: null, blob: data, size: Number(data.size) || 0 };
+      if (isBlobObject(data)) return { text: null, bytes: null, blob: data, size: Number(BlobGet(data, 'size')) || 0 };
       const text = String(data);
-      const bytes = textEncoder.encode(text);
-      return { text, bytes, blob: null, size: bytes.byteLength };
+      const bytes = TextEnc(textEncoder, text);
+      return { text, bytes, blob: null, size: TaByteLength(bytes) };
     };
 
     // What an allow releases: the page's own value for text and Blob frames,
     // the snapshot for buffers (see wsSnapshot).
-    const wsOriginal = (snap) => (snap.text !== null ? snap.text : (snap.blob || snap.bytes.buffer));
+    const wsOriginal = (snap) => (snap.text !== null ? snap.text : (snap.blob || TaBuffer(snap.bytes)));
 
     const wsDomError = (name, message) => {
       try { if (typeof DOMException === 'function') return new DOMException(message, name); } catch { /* fall through */ }
@@ -5594,7 +6060,7 @@
       st.refused = true;
       try {
         const own = { enumerable: true, configurable: true, writable: false };
-        Object.defineProperties(sock, {
+        ObjDefineAll(sock, {
           sonomosBlocked: { ...own, value: true },
           sonomosBlockReason: { ...own, value: reason },
           sonomosBlockKind: { ...own, value: blockKind(reason) },
@@ -5602,7 +6068,7 @@
         });
       } catch { /* exotic socket — the console line still stands */ }
       try { sock.dispatchEvent(new Event('error')); } catch { /* no events here */ }
-      try { if (origWsClose) origWsClose.call(sock, WS_BLOCK_CLOSE_CODE, WS_BLOCK_CLOSE_REASON); } catch { /* already closed */ }
+      try { if (origWsClose) reflectApply(origWsClose, sock, [WS_BLOCK_CLOSE_CODE, WS_BLOCK_CLOSE_REASON]); } catch { /* already closed */ }
     }
 
     // Screen one frame. Resolves { action: 'send' | 'block', payload, reason, fields }.
@@ -5610,28 +6076,28 @@
     async function wsScreen(url, snap, consentGeneration, say) {
       if (!configArrived) {
         await waitForFirstConfig();
-        if (!isScreenedHost(url.hostname)) return { action: 'send', payload: wsOriginal(snap) };
+        if (!isScreenedHost(url.hostname)) return rec({ action: 'send', payload: wsOriginal(snap) });
       }
       const consentGone = () => !dataSharingAllowed || consentGeneration !== dataConsentGeneration;
       if (consentGone()) {
-        if (coverageFor(url, SCOPE.AI) !== COVERAGE.CAPTURE_PATH) return { action: 'send', payload: wsOriginal(snap) };
-        return { action: 'block', reason: 'data-consent-required' };
+        if (coverageFor(url, SCOPE.AI) !== COVERAGE.CAPTURE_PATH) return rec({ action: 'send', payload: wsOriginal(snap) });
+        return rec({ action: 'block', reason: 'data-consent-required' });
       }
       let cap;
       if (snap.blob) {
-        try { cap = capped(new Uint8Array(await snap.blob.arrayBuffer()), null); } catch { cap = uncapturable('uncapturable-unreadable'); }
+        try { cap = capped(new Uint8Array(await pin(BlobCall(snap.blob, 'arrayBuffer'))), null); } catch { cap = uncapturable('uncapturable-unreadable'); }
       } else {
         cap = capped(snap.bytes, null);
       }
-      if (cap.bytes != null && cap.bytes.byteLength === 0) {
+      if (cap.bytes != null && TaByteLength(cap.bytes) === 0) {
         say('debug', 'no-body', { action: 'send' });
-        return { action: 'send', payload: wsOriginal(snap) };
+        return rec({ action: 'send', payload: wsOriginal(snap) });
       }
-      if (consentGone()) return { action: 'block', reason: 'data-consent-required' };
+      if (consentGone()) return rec({ action: 'block', reason: 'data-consent-required' });
       if (cap.bytes == null) {
         const why = uncapturableReason(cap); // fail-open holds it too (zh#370)
         sayUncapturable(say, cap, why);
-        return { action: 'block', reason: why, fields: { bytes: cap.byteLength ?? null } };
+        return rec({ action: 'block', reason: why, fields: { bytes: cap.byteLength ?? null } });
       }
       const raw = synthesizeRequest('WS-SEND', url, {}, null, cap.bytes, false);
       const coverage = coverageFor(url, SCOPE.AI);
@@ -5645,10 +6111,10 @@
       if (action === 'redact') {
         const built = rebuildFrom(res.verdict.receipt.requestB64);
         if (built.rebuilt) {
-          const body = built.rebuilt.body.slice();
+          const body = Slice(built.rebuilt.body);
           // A text frame stays a text frame: the page's protocol expects one.
-          payload = snap.text !== null ? textDecoder.decode(body) : body.buffer;
-          extra = { ...extra, rebuiltBytes: body.byteLength };
+          payload = snap.text !== null ? TextDec(textDecoder, body) : TaBuffer(body);
+          extra = { ...extra, rebuiltBytes: TaByteLength(body) };
           action = 'send';
         } else {
           action = 'block';
@@ -5656,7 +6122,7 @@
         }
       }
       say(levelFor(d.action, reason), reason, { action: d.action === 'redact' && action === 'send' ? 'redact' : action, ...extra });
-      return action === 'block' ? { action, reason, fields: { bytes: cap.bytes.byteLength, ...extra } } : { action: 'send', payload };
+      return action === 'block' ? rec({ action, reason, fields: { bytes: TaByteLength(cap.bytes), ...extra } }) : rec({ action: 'send', payload });
     }
 
     // Release the queue head-first, each frame only once its verdict is in.
@@ -5667,8 +6133,8 @@
         while (st.queue.length > 0) {
           const item = st.queue[0];
           let d;
-          try { d = await item.decision; } catch { d = { action: 'block', reason: 'internal-error' }; }
-          st.queue.shift();
+          try { d = await pin(item.decision); } catch { d = { action: 'block', reason: 'internal-error' }; }
+          ArrShift(st.queue);
           st.queuedBytes -= item.size;
           if (st.refused) continue;
           if (d.action === 'block') {
@@ -5677,22 +6143,22 @@
           }
           // A socket the server closed meanwhile discards this, as it would
           // have discarded the page's own late send.
-          try { origWsSend.call(sock, d.payload); } catch { /* socket gone */ }
+          try { reflectApply(origWsSend, sock, [d.payload]); } catch { /* socket gone */ }
         }
         st.pumping = false;
         if (st.closeArgs && !st.refused) {
           const args = st.closeArgs;
           st.closeArgs = null;
-          try { if (origWsClose) origWsClose.apply(sock, args); } catch { /* already closed */ }
+          try { if (origWsClose) reflectApply(origWsClose, sock, args); } catch { /* already closed */ }
         }
       })();
     }
 
     wsProto.send = function send(data) {
       let st;
-      try { st = wsStates.get(this) || null; } catch { st = null; }
+      try { st = weakGet(wsStates, this) || null; } catch { st = null; }
       let ready;
-      try { ready = wsReady(this); } catch { return origWsSend.apply(this, arguments); }
+      try { ready = wsReady(this); } catch { return reflectApply(origWsSend, this, arguments); }
       // We already told the page this socket is closing (a deferred close or a
       // refusal): a native CLOSING socket discards and counts, never throws.
       if (st && (st.closeArgs || st.refused) && ready <= WS_OPEN) {
@@ -5701,7 +6167,7 @@
       }
       // CONNECTING throws InvalidStateError and CLOSING/CLOSED discard: the
       // platform's own answers, untouched.
-      if (ready !== WS_OPEN || arguments.length === 0) return origWsSend.apply(this, arguments);
+      if (ready !== WS_OPEN || arguments.length === 0) return reflectApply(origWsSend, this, arguments);
       const queued = st !== null && st.queue.length > 0;
       let decision = null;
       let snap = null;
@@ -5716,12 +6182,12 @@
           // Same as fetch without consent: refuse only where the catalog
           // already says a prompt travels; everything else passes untouched.
           if (snap.size > 0 && (!url ? pageIsAiSurface() : isCapturePathUrl(url))) {
-            decision = Promise.resolve({ action: 'block', reason: 'data-consent-required' });
+            decision = resolved(rec({ action: 'block', reason: 'data-consent-required' }));
           }
         } else if (!url) {
           if (snap.size > 0) {
             warn('scope-unresolvable', { via: 'websocket', action: 'block' });
-            decision = Promise.resolve({ action: 'block', reason: 'scope-unresolvable' });
+            decision = resolved(rec({ action: 'block', reason: 'scope-unresolvable' }));
           }
         } else if (isScreenedUrl(url) && snap.size > 0) {
           const shape = newShape('websocket');
@@ -5730,22 +6196,26 @@
           shape.bytes = snap.blob ? null : snap.size;
           const say = reporter(shape, Date.now());
           const consentGeneration = dataConsentGeneration;
-          decision = wsScreen(url, snap, consentGeneration, say).catch((e) => {
-            say('warn', 'internal-error', { action: 'block', detail: clip(e && e.message) });
-            return { action: 'block', reason: 'internal-error' };
-          });
+          decision = (async () => {
+            try {
+              return await pin(wsScreen(url, snap, consentGeneration, say));
+            } catch (e) {
+              say('warn', 'internal-error', { action: 'block', detail: clip(e && e.message) });
+              return rec({ action: 'block', reason: 'internal-error' });
+            }
+          })();
         }
       } catch (e) {
         debug('internal-error-out-of-scope', { via: 'websocket', action: 'send', detail: clip(e && e.message) });
         decision = null;
       }
-      if (decision === null && !queued) return origWsSend.apply(this, arguments);
+      if (decision === null && !queued) return reflectApply(origWsSend, this, arguments);
       st = st || wsStateOf(this);
       const item = {
         size: snap ? snap.size : 0,
-        decision: decision || Promise.resolve({ action: 'send', payload: snap ? wsOriginal(snap) : data })
+        decision: decision || resolved(rec({ action: 'send', payload: snap ? wsOriginal(snap) : data }))
       };
-      st.queue.push(item);
+      ArrPush(st.queue, item);
       st.queuedBytes += item.size;
       wsPump(this, st);
       return undefined;
@@ -5754,46 +6224,48 @@
     if (origWsClose) {
       wsProto.close = function close(code, reason) {
         let st;
-        try { st = wsStates.get(this) || null; } catch { st = null; }
-        if (!st || st.refused || st.queue.length === 0) return origWsClose.apply(this, arguments);
+        try { st = weakGet(wsStates, this) || null; } catch { st = null; }
+        if (!st || st.refused || st.queue.length === 0) return reflectApply(origWsClose, this, arguments);
         if (st.closeArgs) return undefined; // second close() while closing: a no-op
         // The checks a native close() makes synchronously, made here because
         // the real call is deferred until the held frames are released.
         if (code !== undefined) {
           const n = Number(code);
-          if (!Number.isInteger(n) || (n !== 1000 && (n < 3000 || n > 4999))) {
+          if (!NumIsInteger(n) || (n !== 1000 && (n < 3000 || n > 4999))) {
             throw wsDomError('InvalidAccessError', `Failed to execute 'close' on 'WebSocket': The close code must be either 1000, or between 3000 and 4999. ${code} is neither.`);
           }
         }
-        if (reason !== undefined && textEncoder.encode(String(reason)).byteLength > 123) {
+        if (reason !== undefined && TaByteLength(TextEnc(textEncoder, String(reason))) > 123) {
           throw wsDomError('SyntaxError', "Failed to execute 'close' on 'WebSocket': The close reason must not be greater than 123 UTF-8 bytes.");
         }
-        st.closeArgs = Array.prototype.slice.call(arguments);
+        st.closeArgs = [];
+        for (let i = 0; i < arguments.length; i++) st.closeArgs[i] = arguments[i];
         return undefined;
       };
     }
 
     try {
       if (wsReadyDesc) {
-        Object.defineProperty(wsProto, 'readyState', {
+        ObjDefine(wsProto, 'readyState', {
           ...wsReadyDesc,
           get: function readyState() {
-            const r = wsReadyDesc.get.call(this);
-            const st = wsStates.get(this);
+            const r = reflectApply(wsReadyDesc.get, this, []);
+            const st = weakGet(wsStates, this);
             return st && st.closeArgs && r <= WS_OPEN ? WS_CLOSING : r;
           }
         });
       }
       if (wsBufferedDesc) {
-        Object.defineProperty(wsProto, 'bufferedAmount', {
+        ObjDefine(wsProto, 'bufferedAmount', {
           ...wsBufferedDesc,
           get: function bufferedAmount() {
-            const n = wsBufferedDesc.get.call(this);
-            const st = wsStates.get(this);
+            const n = reflectApply(wsBufferedDesc.get, this, []);
+            const st = weakGet(wsStates, this);
             return st ? n + st.queuedBytes + st.discardedBytes : n;
           }
         });
       }
     } catch { /* non-configurable accessors — send/close still hold frames */ }
   }
+  })();
 })();
