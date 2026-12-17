@@ -398,6 +398,16 @@ verdict means no send. The residuals we accept and document:
   - *A frame the page creates and scripts before the extension is injected
     into it* is not covered by the "before any page script" argument. In such
     a frame the page already holds that frame's untouched `fetch`.
+  - *Workers and service workers are not hooked at all.* The shim runs in the
+    page's own world. It is not injected into a `Worker`, `SharedWorker` or
+    `ServiceWorker`. A page can start a worker, even from a `blob:` address it
+    writes itself, and call `fetch` there. That request is **not screened**
+    and is not blocked. A reviewer showed it (a blob worker posting a
+    request the screener would have blocked: it reached the server). The same
+    is true of a service worker a site installs. This is a gap, not a
+    limitation we accept quietly; closing it needs a hook inside the worker,
+    which this extension cannot add, or screening that does not depend on the
+    page, which is the proxy's job on a team-locked PC.
   - *Built-ins a page replaces after load.* `[changed 2026-12-16]` This line
     used to say the rest of the shim "can break or confuse" if a page replaced
     `Map`, `Set`, `Promise`, `URL` and so on. That was too mild: a reviewer

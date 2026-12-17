@@ -17,7 +17,9 @@ strict SemVer.
   shim loads. Over 120 new tests replace each built-in after load with a
   function that lies; a test tool reports any call the shim still makes
   through a place a page could change. HONEST.md no longer says a replaced
-  built-in can only "break or confuse" the shim.
+  built-in can only "break or confuse" the shim, and now names Workers and
+  service workers among the things the shim does not hook (a request from a
+  blob Worker is not screened).
 - **On a team-locked PC the extension tells Locke it is running, and whether
   it may run in private windows.** It keeps one connection open to the Locke
   helper on the same PC and says so when it starts, when the private-window
