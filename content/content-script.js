@@ -62,6 +62,9 @@
   // screens nothing. Absent or unreadable reads false — screen as usual.
   const LOCKE_NOT_SET_UP_KEY = 'lockeNotSetUp';
   const UNCHECKED = 'SONOMOS_UNCHECKED';
+  // Worker -> this frame: "are you alive, from this run?" (shared/constants.js
+  // MSG.LIVE_PING). The reply echoes the run id; nothing else is said.
+  const LIVE_PING = 'liveTabPing';
   const COVERAGE_WORDS = new Set(['capture_path', 'catalog_host', 'open_web']);
 
   // Loaded by the manifest in THIS isolated world, independently of the
@@ -534,6 +537,20 @@
     for (const delay of OFFER_RETRY_MS) offerTimers.push(setTimeout(offerPort, delay));
     checkAnswered(OFFER_RETRY_MS[OFFER_RETRY_MS.length - 1] + GIVE_UP_AFTER_MS, 0);
   }
+
+  // The service worker's tab sweep (shared/tab-sweep.js) asks the top frame of
+  // every open tab whether this script is here. Only our own extension can send
+  // it, and the reply is the run id it came with and nothing else: no address,
+  // no page data, no state. A tab that does not answer gets reloaded.
+  try {
+    api.runtime.onMessage.addListener((message, sender, sendResponse) => {
+      if (!message || message.type !== LIVE_PING) return false;
+      if (!sender || sender.id !== api.runtime.id) return false;
+      if (typeof message.run !== 'string' || message.run.length === 0 || message.run.length > 64) return false;
+      try { sendResponse({ ok: true, run: message.run }); } catch { /* the sender went away */ }
+      return false;
+    });
+  } catch { /* no runtime messaging: the sweep sees a silent tab and reloads it */ }
 
   try {
     api.storage.onChanged.addListener((changes, area) => {

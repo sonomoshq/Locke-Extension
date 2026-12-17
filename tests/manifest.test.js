@@ -156,3 +156,16 @@ test('manifest: the generated host lists have not drifted from the catalog', asy
   assert.deepEqual(JSON.parse(declared).sort(), catalogHosts,
     'content/web-surfaces.generated.js is stale — run `npm run generate`');
 });
+
+test('manifest: the permissions are exactly the documented set, and `tabs` is there for the tab sweep only', async () => {
+  assert.deepEqual(manifest.permissions, ['storage', 'alarms', 'nativeMessaging', 'declarativeNetRequestWithHostAccess', 'tabs']);
+  // `tabs` is what lets the worker read tab addresses for the sweep before the
+  // first `private_allowed: true` (shared/tab-sweep.js, R14-1). Nothing in the
+  // worker may use it for anything else without this test and PERMISSIONS.md
+  // being changed together.
+  const worker = await readFile(new URL('../background/service-worker.js', import.meta.url), 'utf8');
+  const used = [...worker.matchAll(/ext\.tabs\.(\w+)/g)].map((m) => m[1]).sort();
+  assert.deepEqual([...new Set(used)], ['create', 'get', 'query', 'reload', 'sendMessage']);
+  const permissions = await readFile(new URL('../docs/security/PERMISSIONS.md', import.meta.url), 'utf8');
+  assert.match(permissions, /^### `tabs`$/m, 'PERMISSIONS.md justifies it');
+});

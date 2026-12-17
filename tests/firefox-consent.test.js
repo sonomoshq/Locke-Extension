@@ -251,7 +251,7 @@ test('manifest declares native request data and optional technical information w
   ]);
   assert.deepEqual(gecko.data_collection_permissions.optional, ['technicalAndInteraction']);
   assert.equal(gecko.strict_min_version, '128.0');
-  assert.deepEqual(manifest.permissions, ['storage', 'alarms', 'nativeMessaging', 'declarativeNetRequestWithHostAccess']);
+  assert.deepEqual(manifest.permissions, ['storage', 'alarms', 'nativeMessaging', 'declarativeNetRequestWithHostAccess', 'tabs']);
   assert.deepEqual(manifest.host_permissions, ['http://127.0.0.1/*', 'https://www.google.com/*']);
 });
 

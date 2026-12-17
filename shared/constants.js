@@ -534,7 +534,12 @@ export const MSG = Object.freeze({
   // Content script → service worker: the page script never answered the port we
   // offered (see content-script.js). Records that it happened; blocks nothing
   // by itself. No content.
-  CHANNEL_UNBOUND: 'channelUnbound'
+  CHANNEL_UNBOUND: 'channelUnbound',
+  // Service worker → the top frame of a tab: "is the page script of THIS
+  // extension, from THIS run, alive here?" Carries `run`, the worker's id for
+  // this start; the content script answers `{ ok: true, run }` with the same
+  // id. Nothing else rides it (shared/tab-sweep.js).
+  LIVE_PING: 'liveTabPing'
 });
 
 // The catalog's say in a capture decision, carried on every capture as
@@ -600,6 +605,25 @@ export const EXTENSION_LIVE_RECONNECT_MAX_MS = 60_000;
 // minutes and no reconnect storm.
 export const EXTENSION_LIVE_NO_ACK_STRIKES = 3;
 export const EXTENSION_LIVE_UNSUPPORTED_RETRY_MS = 300_000;
+
+// The tab sweep (shared/tab-sweep.js): before the extension says it is live
+// with private windows allowed, every open tab on a screened site is checked
+// for a live page script, and a tab without one is reloaded.
+//
+//   TAB_SWEEP_DEADLINE_MS   the whole sweep gives up after this, and the answer
+//                           is "not done" (so `private_allowed` stays false)
+//   TAB_SWEEP_LOAD_WAIT_MS  how long to wait for a tab that is still loading
+//   TAB_SWEEP_PING_TRIES    pings per tab before it is called silent
+//   TAB_SWEEP_PING_GAP_MS   gap between pings
+//   TAB_SWEEP_CONCURRENCY   tabs handled at once
+//   TAB_SWEEP_RETRY_MS      after a sweep that did not finish clean, the next
+//                           one is tried no sooner than this
+export const TAB_SWEEP_DEADLINE_MS = 25_000;
+export const TAB_SWEEP_LOAD_WAIT_MS = 10_000;
+export const TAB_SWEEP_PING_TRIES = 3;
+export const TAB_SWEEP_PING_GAP_MS = 300;
+export const TAB_SWEEP_CONCURRENCY = 6;
+export const TAB_SWEEP_RETRY_MS = 30_000;
 
 // Page-world (shim) ↔ content-script protocol. Tagged with a unique prefix so
 // we never confuse Sonomos messages with anything else a page might post.

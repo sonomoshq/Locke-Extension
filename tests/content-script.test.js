@@ -66,6 +66,7 @@ function makeWorld({ dialect = 'chromium', relay, local = {}, session = {}, mana
   const offers = [];       // the ports it offered
   let shimEnd = null;      // the shim's end of the adopted port, once bound
   const relayed = [];      // everything it handed the service worker
+  const runtimeListeners = []; // its runtime.onMessage listeners (the worker's tab sweep ping)
   const logs = [];
   const answer = relay || (async () => VERDICT);
 
@@ -89,6 +90,7 @@ function makeWorld({ dialect = 'chromium', relay, local = {}, session = {}, mana
     runtime: {
       id: extensionId,
       lastError: null,
+      onMessage: { addListener: (fn) => { runtimeListeners.push(fn); } },
       getURL: (path) => `chrome-extension://abcdefghijklmnop/${path}`,
       sendMessage(message, callback) {
         relayed.push(message);
@@ -113,6 +115,7 @@ function makeWorld({ dialect = 'chromium', relay, local = {}, session = {}, mana
     runtime: {
       id: extensionId,
       lastError: null,
+      onMessage: { addListener: (fn) => { runtimeListeners.push(fn); } },
       getURL: (path) => `moz-extension://0e2b6c1a-uuid/${path}`,
       sendMessage(message, options) {
         if (options !== undefined) throw new TypeError('Incorrect argument types for runtime.sendMessage');
@@ -214,7 +217,14 @@ function makeWorld({ dialect = 'chromium', relay, local = {}, session = {}, mana
     stored.dataSharingConsent = record;
     storageChanged({ dataSharingConsent: { newValue: record } }, 'local');
   };
-  return { sandbox, posted, relayed, logs, fromPage, fromWindow, verdicts, configs, warning, innerWindow, changeConsent,
+  // What the worker's tab sweep does: a message to this frame from the
+  // extension. `replies` is every response a listener gave.
+  const fromWorker = (message, sender = { id: extensionId }) => {
+    const replies = [];
+    for (const fn of runtimeListeners) fn(message, sender, (r) => replies.push(plain(r)));
+    return replies;
+  };
+  return { sandbox, posted, relayed, logs, fromPage, fromWindow, fromWorker, verdicts, configs, warning, innerWindow, changeConsent, runtimeListeners,
     windowListeners: listeners, windowPosts, offers, bind, shimEnd: () => shimEnd };
 }
 
@@ -872,5 +882,42 @@ for (const dialect of ['chromium', 'firefox']) {
       assert.equal(config.failOpenActive, expected, JSON.stringify(session));
       assert.equal(config.failOpenUntilMs, expected ? until : 0);
     }
+  });
+}
+
+// ── the tab sweep ping (R14-1) ─────────────────────────────────────
+//
+// The service worker asks the top frame of every open tab "is the page script
+// of this extension, from this run, alive here?" (shared/tab-sweep.js). A tab
+// that does not answer is reloaded. Only the extension itself can ask, the
+// answer is the run id it came with and nothing else, and a page cannot ask.
+
+for (const dialect of ['chromium', 'firefox']) {
+  test(`content-script (${dialect}): the sweep ping is answered with the same run id and nothing else`, () => {
+    const world = makeWorld({ dialect, extensionId: 'locke-id' });
+    assert.equal(world.runtimeListeners.length, 1);
+    assert.deepEqual(world.fromWorker({ type: 'liveTabPing', run: 'abc123def456' }, { id: 'locke-id' }), [{ ok: true, run: 'abc123def456' }]);
+  });
+
+  test(`content-script (${dialect}): the sweep ping is ignored from any other sender, with a bad run id, or of another kind`, () => {
+    const world = makeWorld({ dialect, extensionId: 'locke-id' });
+    const none = (message, sender) => assert.deepEqual(world.fromWorker(message, sender), [], JSON.stringify([message, sender]));
+    none({ type: 'liveTabPing', run: 'abc' }, { id: 'another-extension' });
+    none({ type: 'liveTabPing', run: 'abc' }, {});
+    none({ type: 'liveTabPing', run: 'abc' }, null);
+    none({ type: 'liveTabPing', run: '' }, { id: 'locke-id' });
+    none({ type: 'liveTabPing', run: 'x'.repeat(65) }, { id: 'locke-id' });
+    none({ type: 'liveTabPing', run: 12 }, { id: 'locke-id' });
+    none({ type: 'liveTabPing' }, { id: 'locke-id' });
+    none({ type: 'capture', run: 'abc' }, { id: 'locke-id' });
+    none(null, { id: 'locke-id' });
+    none('liveTabPing', { id: 'locke-id' });
+  });
+
+  test(`content-script (${dialect}): a page cannot ask the ping or hear the answer: nothing listens on window`, () => {
+    const world = makeWorld({ dialect, extensionId: 'locke-id' });
+    world.fromWindow({ type: 'liveTabPing', run: 'abc' });
+    assert.equal(world.windowListeners.length, 0);
+    assert.equal(world.relayed.length, 0);
   });
 }

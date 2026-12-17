@@ -497,3 +497,126 @@ test('extension-live: a message sent for another reason re-arms the beat; closin
   live.stop();
   assert.equal(clock.pending(), 0, 'stop() leaves nothing behind');
 });
+
+// ── the tab sweep gate (R14-1) ─────────────────────────────────────
+//
+// `private_allowed: true` is only said after every open tab on a screened site
+// has been checked for a live page script (shared/tab-sweep.js). Nothing is
+// sent, and no port is opened, until the sweep has finished; a sweep that did
+// not come back clean makes the message say false.
+
+function makeGated({ allowed = true, consent = true, gate } = {}) {
+  const host = makeHost();
+  const clock = makeClock();
+  const state = { allowed, consent, gateCalls: 0, events: [] };
+  const live = createExtensionLive({
+    connect: () => { state.events.push('connect'); return host.connect(); },
+    readPrivateAllowed: async () => state.allowed,
+    mayTalk: async () => state.consent,
+    gate: async () => { state.gateCalls += 1; state.events.push('gate-start'); const r = await gate(state); state.events.push('gate-end'); return r; },
+    now: clock.now,
+    setTimer: (fn, ms) => clock.setTimer(fn, ms),
+    clearTimer: (h) => clock.clearTimer(h)
+  });
+  return { live, host, clock, state };
+}
+
+test('tab sweep gate: no port is opened and nothing is sent until the sweep has finished', async () => {
+  let release;
+  const waiting = new Promise((resolve) => { release = resolve; });
+  const { live, host, state } = makeGated({ gate: () => waiting });
+  const first = live.announce();
+  await tick(); await tick();
+  assert.equal(host.connects, 0, 'no port while the sweep runs');
+  assert.deepEqual(state.events, ['gate-start']);
+  release(true);
+  await first;
+  assert.deepEqual(state.events, ['gate-start', 'gate-end', 'connect'], 'the port opens only after the sweep ended');
+  assert.deepEqual(host.ports[0].posted, [{ type: 'extension-live', v: 1, private_allowed: true }]);
+});
+
+test('tab sweep gate: a sweep that is not clean (or throws) makes the message say false, never true', async () => {
+  for (const result of [false, undefined, null, 'yes', 1]) {
+    const { live, host } = makeGated({ gate: async () => result });
+    await live.announce();
+    assert.equal(host.ports[0].posted[0].private_allowed, false, `gate said ${String(result)}`);
+  }
+  const { live, host } = makeGated({ gate: async () => { throw new Error('tabs api gone'); } });
+  await live.announce();
+  assert.equal(host.ports[0].posted[0].private_allowed, false, 'a throwing sweep is "not clean"');
+  // The hint logic still sees the browser's own answer (the member can fix THAT).
+  assert.equal(live.state().privateAllowed, true);
+});
+
+test('tab sweep gate: a clean sweep runs once; a dirty one is retried no sooner than 30 s later', async () => {
+  let clean = false;
+  const { live, host, clock, state } = makeGated({ gate: async () => clean });
+  await live.announce();
+  assert.equal(state.gateCalls, 1);
+  assert.equal(host.ports[0].posted.at(-1).private_allowed, false);
+  await live.announce();
+  assert.equal(state.gateCalls, 1, 'not again within the retry window');
+  assert.equal(host.ports[0].posted.at(-1).private_allowed, false);
+  await clock.advance(31_000);
+  clean = true;
+  await live.announce();
+  assert.equal(state.gateCalls, 2, 'tried again after the window');
+  assert.equal(host.ports[0].posted.at(-1).private_allowed, true);
+  await live.announce();
+  await live.announce();
+  assert.equal(state.gateCalls, 2, 'a clean result is kept for the rest of this start');
+  assert.equal(host.ports[0].posted.at(-1).private_allowed, true);
+});
+
+test('tab sweep gate: a start that would say false anyway does not sweep (nothing is reloaded for nothing)', async () => {
+  const { live, host, state } = makeGated({ allowed: false, gate: async () => true });
+  await live.announce();
+  assert.equal(state.gateCalls, 0);
+  assert.equal(host.ports[0].posted[0].private_allowed, false);
+  const unreadable = makeGated({ allowed: null, gate: async () => true });
+  await unreadable.live.announce();
+  assert.equal(unreadable.state.gateCalls, 0, 'an unreadable answer is "no"');
+});
+
+test('tab sweep gate: no data consent means no sweep either', async () => {
+  const { live, host, state } = makeGated({ consent: false, gate: async () => true });
+  await live.announce();
+  assert.equal(state.gateCalls, 0);
+  assert.equal(host.connects, 0);
+});
+
+test('tab sweep gate: the sweep waits until the member allows private windows, then runs before the first true', async () => {
+  const { live, host, state } = makeGated({ allowed: false, gate: async () => true });
+  await live.announce();
+  assert.equal(host.ports[0].posted.at(-1).private_allowed, false);
+  assert.equal(state.gateCalls, 0);
+  state.allowed = true;
+  state.events.length = 0;
+  await live.announce();
+  assert.deepEqual(state.events, ['gate-start', 'gate-end'], 'swept before saying true');
+  assert.equal(host.ports[0].posted.at(-1).private_allowed, true);
+});
+
+test('tab sweep gate: a new start is a new module instance, so it sweeps again', async () => {
+  const a = makeGated({ gate: async () => true });
+  await a.live.announce();
+  const b = makeGated({ gate: async () => true });
+  await b.live.announce();
+  assert.equal(a.state.gateCalls, 1);
+  assert.equal(b.state.gateCalls, 1);
+});
+
+test('tab sweep gate: while the host is being backed off nothing is swept (nothing is about to be sent)', async () => {
+  const host = makeHost({ connectThrows: true });
+  const clock = makeClock();
+  let calls = 0;
+  const live = createExtensionLive({
+    connect: () => host.connect(), readPrivateAllowed: async () => true, mayTalk: async () => true,
+    gate: async () => { calls += 1; return true; },
+    now: clock.now, setTimer: (fn, ms) => clock.setTimer(fn, ms), clearTimer: (h) => clock.clearTimer(h)
+  });
+  await live.announce();      // connect throws: back-off starts
+  const before = calls;
+  await live.announce();      // inside the back-off: refused, no sweep
+  assert.equal(calls, before);
+});

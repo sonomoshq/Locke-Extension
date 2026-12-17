@@ -44,6 +44,21 @@
 // back, and in that one case the gap can be a little over 25 s but is still
 // about 30 s.
 //
+// THE TAB SWEEP GATE (review R14-1). `private_allowed: true` is a promise that
+// this extension is looking at the browser's pages. A tab that was open before
+// the extension arrived (or before "Allow in Incognito" was ticked) has no page
+// script, because browsers inject content scripts only at page load, and a
+// prompt typed there would leave unscreened. So before the FIRST message of a
+// start that would say `true`, `gate()` runs (shared/tab-sweep.js: ping every
+// open tab on a screened site, reload the ones that do not answer). Nothing is
+// sent until it has finished. If it reports "not clean" (tabs could not be
+// listed, a reload failed, a tab is still silent, it ran out of time), the
+// message says `private_allowed: false`, never `true`, and the gate is tried
+// again no sooner than TAB_SWEEP_RETRY_MS later. A start that would say `false`
+// anyway does not sweep: nothing would be reloaded for a message that hands
+// nothing over. A new worker start has a new gate, so every later start sweeps
+// again.
+//
 // OLD HOSTS. A host from before this message either answers with an error,
 // answers something we do not know, or exits. None of that may hurt:
 //   * a non-ack reply closes the port and we try again in five minutes;
@@ -75,13 +90,15 @@ import {
   EXTENSION_LIVE_RECONNECT_BASE_MS,
   EXTENSION_LIVE_RECONNECT_MAX_MS,
   EXTENSION_LIVE_UNSUPPORTED_RETRY_MS,
-  EXTENSION_LIVE_VERSION
+  EXTENSION_LIVE_VERSION,
+  TAB_SWEEP_RETRY_MS
 } from './constants.js';
 
 export function createExtensionLive({
   connect,              // () => native port (ext.runtime.connectNative(host))
   readPrivateAllowed,   // async () => true | false | null (null: could not read)
   mayTalk = async () => true, // async () => boolean — the data-consent gate (screening consent)
+  gate = async () => true,    // async () => boolean — the tab sweep: true only when every tab that needs our page script has it
   lastError = () => null,     // () => the browser's native-port error, if any
   onChange = () => {},  // () => void — private_allowed or team_locked changed
   now = Date.now,
@@ -97,6 +114,9 @@ export function createExtensionLive({
   let nextAttemptAt = 0;    // not before this (ms since epoch)
   let retryTimer = null;
   let privateAllowed = null;
+  let reportAllowed = false; // what the wire says: privateAllowed AND the sweep came back clean
+  let gateOk = null;         // null: not run on this start; true: clean; false: not clean
+  let gateAt = 0;            // when the gate last ran (ms since epoch)
   let teamLocked = null;    // what the CURRENT port's latest ack said; else null
   let told = 'null|null';            // the (privateAllowed, teamLocked) pair onChange last heard
   let chain = Promise.resolve();
@@ -108,7 +128,7 @@ export function createExtensionLive({
     return {
       type: BRIDGE_MSG.EXTENSION_LIVE,
       v: EXTENSION_LIVE_VERSION,
-      private_allowed: privateAllowed === true
+      private_allowed: reportAllowed === true
     };
   }
 
@@ -271,6 +291,18 @@ export function createExtensionLive({
     return post();
   }
 
+  // The sweep, at most once per clean result and not more often than
+  // TAB_SWEEP_RETRY_MS after a dirty one.
+  async function passGate() {
+    if (gateOk === true) return true;
+    if (gateOk === false && now() - gateAt < TAB_SWEEP_RETRY_MS) return false;
+    let ok = false;
+    try { ok = (await gate()) === true; } catch { ok = false; }
+    gateOk = ok;
+    gateAt = now();
+    return ok;
+  }
+
   async function run() {
     try {
       privateAllowed = await readPrivateAllowed();
@@ -290,6 +322,10 @@ export function createExtensionLive({
       nextAttemptAt = 0;
       return false;
     }
+    // Only a message that would say `true` needs the sweep first. It runs
+    // BEFORE anything is posted or the port is opened on this start.
+    if (!port && now() < nextAttemptAt) return false; // open() would refuse: nothing is about to be sent
+    reportAllowed = privateAllowed === true ? await passGate() : false;
     if (port) return post();
     return open();
   }
@@ -321,6 +357,6 @@ export function createExtensionLive({
     announce,
     stop,
     refresh,
-    state: () => ({ privateAllowed, teamLocked, connected: port !== null, acked })
+    state: () => ({ privateAllowed, teamLocked, connected: port !== null, acked, sweepClean: gateOk })
   };
 }

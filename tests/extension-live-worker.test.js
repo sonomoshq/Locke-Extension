@@ -83,6 +83,16 @@ globalThis.chrome = {
     }
   },
   extension: { isAllowedIncognitoAccess: async () => incognitoAllowed },
+  // No tabs are open in these tests, so the tab sweep that runs before the
+  // first `private_allowed: true` has nothing to do (tests/tab-sweep-worker.test.js
+  // covers it with tabs).
+  tabs: {
+    create: async () => ({}),
+    query: async () => [],
+    get: async () => { throw new Error('No tab'); },
+    sendMessage: async () => { throw new Error('Receiving end does not exist.'); },
+    reload: async () => {}
+  },
   permissions: {
     onAdded: { addListener: (fn) => permissionListeners.added.push(fn) },
     onRemoved: { addListener: (fn) => permissionListeners.removed.push(fn) }

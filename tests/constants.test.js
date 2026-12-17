@@ -518,3 +518,11 @@ test('the vendored catalog: every host entry is well-formed, and no web_host car
     for (const h of p.web_hosts ?? []) assert.ok(!h.includes('*'), `${p.id} web_host ${h} carries a wildcard`);
   }
 });
+
+// ── the tab sweep ping (R14-1) ─────────────────────────────────────
+
+test('constants: the sweep ping name is the same in the worker constants and the content script', async () => {
+  const contentScript = await readFile(new URL('../content/content-script.js', import.meta.url), 'utf8');
+  assert.equal(MSG.LIVE_PING, 'liveTabPing');
+  assert.ok(contentScript.includes(`const LIVE_PING = '${MSG.LIVE_PING}';`), 'content-script.js keeps an inline copy');
+});

@@ -155,6 +155,7 @@ writeIfChanged(
   join(root, 'shared/web-surfaces.generated.js'),
   banner +
     `export const WEB_HOSTS = ${JSON.stringify(hosts)};\n` +
+    `export const WEB_PROVIDERS = ${JSON.stringify(providers)};\n` +
     `export const CAPTURE_PATHS = ${JSON.stringify(capturePaths)};\n` +
     `export const SKIP_PATH_SEGMENTS = ${JSON.stringify(skipSegments)};\n`
 );
