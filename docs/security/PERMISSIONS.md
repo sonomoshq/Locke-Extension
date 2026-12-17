@@ -255,16 +255,6 @@ nothing else on `window` is read), round-trips it through the service
 worker, and answers the shim with the verdict. Must match the shim's
 host list exactly.
 
-### Isolated-world `private-notice.js` — top frame, `document_idle`
-**Why:** on a team-locked PC where the extension is not allowed in
-private windows, shows the member one small notice on a screened AI site
-(once per browser session per site) saying private windows are not covered
-yet and how to allow Locke there. It runs only in the top frame, only on
-hosts in the generated catalog, sends one fixed question to the service
-worker (which decides), and draws only the worker's answer from fixed text
-in a closed shadow root. It reads nothing from the page and uses no network.
-This is the one place the extension draws in a page.
-
 ## What we deliberately don't have
 
 | Permission | Why not |
@@ -276,7 +266,7 @@ This is the one place the extension draws in a page.
 | `history` / `bookmarks` / `downloads` | No use case. |
 | `debugger` | Massive privilege; never needed. |
 | `clipboardRead` / `clipboardWrite` | The screening flow is page-bound; clipboard is out of scope. |
-| `notifications` | User-facing UI is the toolbar badge, the popup, and the one in-page private-window notice above. |
+| `notifications` | All user-facing UI is the toolbar badge and the popup. |
 | `geolocation` / `unlimitedStorage` / `system.cpu` | No use case. |
 | `<all_urls>` host permission | Unnecessary for the supported-host scope; not requested. |
 

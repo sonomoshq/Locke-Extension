@@ -176,10 +176,12 @@ least every 30 seconds. The host writes the answer to a file for the proxy.
   permissions were already there.
 - Chrome and Edge give the extension no policy that turns private windows on
   (see the table above), so on Chrome the member has to tick "Allow in
-  Incognito" once. Until then the extension shows the member one small notice
-  on a screened AI site (once per browser session per site) with the two steps.
-  Edge says "Allow in InPrivate"; Firefox says "Run in Private Windows" (the
-  `private_browsing` policy above sets it for a force-installed Firefox).
+  Incognito" once. While the Locke helper says the PC is team-locked and the
+  extension is not allowed in private windows, the extension's popup shows the
+  two steps and the toolbar badge shows the amber `!`; both clear on their own
+  once it is allowed. Edge says "Allow in InPrivate"; Firefox says "Run in
+  Private Windows" (the `private_browsing` policy above sets it for a
+  force-installed Firefox). Nothing is drawn in web pages.
 - On Firefox and the Edge Add-ons copy nothing is sent without the technical
   part of consent: set `orgTechnicalConsent` (next section).
 - An older native host that does not know the message is left alone. It is

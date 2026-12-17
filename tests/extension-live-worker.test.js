@@ -1,21 +1,20 @@
 // Copyright © 2026 Sonomos, Inc. All rights reserved.
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { NATIVE_HOST, PRIVATE_NOTICE_SHOWN_KEY } from '../shared/constants.js';
+import { NATIVE_HOST, STATE_KEY } from '../shared/constants.js';
 
 // The real service worker, with a stub browser, for the "extension live" wiring:
 // the long-lived native port opens at start-up and says what the contract says,
 // the 30 s alarm keeps saying it, permission changes and the popup make it say
 // it again, an old host does no harm, the existing request relay is untouched,
-// and the member notice shows only when the PC is team-locked and the extension
-// is not allowed in private windows.
+// and the private-windows hint (popup state, toolbar badge, tooltip) shows only
+// while the host's LATEST ack says the PC is team-locked and the extension is
+// not allowed in private windows, and never touches screening.
 //
 // Like tests/service-worker.test.js this file is its own process, so the one
 // import of the worker below is ours.
 
 const store = { local: {}, session: {} };
-let managed = null;                  // null: no managed schema (throws), else the policy object
-let installType = 'normal';
 let incognitoAllowed = false;
 let nativeHandler = (payload) => (payload.type === 'extension-live'
   ? { type: 'extension-live-ack', v: 1 }
@@ -40,6 +39,7 @@ const areaFor = (name) => ({
 });
 const on = (name) => ({ addListener: (fn) => { registered[name] = fn; } });
 
+const badge = { text: null, color: null, title: null };
 const alarmRegistry = new Map();
 const alarmCreates = [];
 
@@ -75,7 +75,6 @@ globalThis.chrome = {
     }
   },
   extension: { isAllowedIncognitoAccess: async () => incognitoAllowed },
-  management: { getSelf: async () => ({ installType }) },
   permissions: {
     onAdded: { addListener: (fn) => permissionListeners.added.push(fn) },
     onRemoved: { addListener: (fn) => permissionListeners.removed.push(fn) }
@@ -83,7 +82,7 @@ globalThis.chrome = {
   storage: {
     local: areaFor('local'),
     session: areaFor('session'),
-    managed: { get: async () => { if (managed === null) throw new Error('no managed schema'); return managed; } },
+    managed: { get: async () => { throw new Error('no managed schema'); } },
     onChanged: on('storageChanged')
   },
   alarms: {
@@ -91,7 +90,11 @@ globalThis.chrome = {
     get: async (name) => alarmRegistry.get(name),
     onAlarm: on('alarm')
   },
-  action: { setBadgeText: async () => {}, setBadgeBackgroundColor: async () => {} }
+  action: {
+    setBadgeText: async ({ text }) => { badge.text = text; },
+    setBadgeBackgroundColor: async ({ color }) => { badge.color = color; },
+    setTitle: async ({ title }) => { badge.title = title; }
+  }
 };
 
 await import('../background/service-worker.js');
@@ -226,77 +229,7 @@ test('extension-live worker: where store consent applies, nothing is sent withou
   }
 });
 
-// ── the member notice ──────────────────────────────────────────────
-
-async function resetNotice() { delete store.session[PRIVATE_NOTICE_SHOWN_KEY]; }
-
-test('notice: shown on a screened site when org-installed and not allowed in private windows, with the browser name', async () => {
-  await resetNotice();
-  managed = { heartbeatSeconds: 30 };         // what an IT-pushed install looks like
-  incognitoAllowed = false;
-  const answer = await deliver({ type: 'privateNotice' }, siteSender('https://chatgpt.com/c/abc'));
-  assert.deepEqual(answer, { show: true, browser: 'chrome' });
-});
-
-test('notice: also shown for an administrator-installed extension with no policy values', async () => {
-  await resetNotice();
-  managed = null; installType = 'admin';
-  assert.equal((await deliver({ type: 'privateNotice' }, siteSender('https://claude.ai/new'))).show, true);
-  installType = 'normal';
-});
-
-test('notice: not shown when the PC is not locked (a personal install)', async () => {
-  await resetNotice();
-  managed = null; installType = 'normal';
-  assert.deepEqual(await deliver({ type: 'privateNotice' }, siteSender('https://chatgpt.com/')), { show: false });
-});
-
-test('notice: not shown when the extension is already allowed in private windows, or that cannot be read', async () => {
-  await resetNotice();
-  managed = { heartbeatSeconds: 30 };
-  incognitoAllowed = true;
-  assert.equal((await deliver({ type: 'privateNotice' }, siteSender('https://chatgpt.com/'))).show, false);
-  incognitoAllowed = false;
-  const real = chrome.extension.isAllowedIncognitoAccess;
-  chrome.extension.isAllowedIncognitoAccess = async () => { throw new Error('unavailable'); };
-  try {
-    assert.equal((await deliver({ type: 'privateNotice' }, siteSender('https://chatgpt.com/'))).show, false,
-      'an unreadable answer is not a reason to tell the member anything');
-  } finally { chrome.extension.isAllowedIncognitoAccess = real; }
-});
-
-test('notice: once per browser session per site, not once per tab', async () => {
-  await resetNotice();
-  managed = { heartbeatSeconds: 30 };
-  incognitoAllowed = false;
-  const asks = await Promise.all([
-    deliver({ type: 'privateNotice' }, siteSender('https://chatgpt.com/a')),
-    deliver({ type: 'privateNotice' }, siteSender('https://chatgpt.com/b')),
-    deliver({ type: 'privateNotice' }, siteSender('https://chatgpt.com/c'))
-  ]);
-  assert.equal(asks.filter((a) => a.show).length, 1, 'three tabs loading together: one notice');
-  assert.equal((await deliver({ type: 'privateNotice' }, siteSender('https://chatgpt.com/d'))).show, false);
-  assert.equal((await deliver({ type: 'privateNotice' }, siteSender('https://claude.ai/'))).show, true, 'another site is its own');
-  assert.equal((await deliver({ type: 'privateNotice' }, siteSender('https://claude.ai/again'))).show, false);
-  // The record is session storage: it goes when the browser closes.
-  assert.deepEqual([...store.session[PRIVATE_NOTICE_SHOWN_KEY]].sort(), ['chatgpt.com', 'claude.ai']);
-});
-
-test('notice: the worker reads the address itself; a page cannot talk it into showing, and sub-frames and private tabs never show', async () => {
-  managed = { heartbeatSeconds: 30 };
-  incognitoAllowed = false;
-  await resetNotice();
-  assert.equal((await deliver({ type: 'privateNotice', host: 'chatgpt.com', url: 'https://chatgpt.com/' }, siteSender('https://example.com/'))).show, false,
-    'a claim in the message is not believed; the tab address is');
-  assert.equal((await deliver({ type: 'privateNotice' }, siteSender('https://chatgpt.com/', { frameId: 3 }))).show, false);
-  assert.equal((await deliver({ type: 'privateNotice' }, { ...TRUSTED, frameId: 0, tab: { id: 4, url: 'https://chatgpt.com/', incognito: true } })).show, false);
-  assert.equal((await deliver({ type: 'privateNotice' }, { ...TRUSTED, frameId: 0 })).show, false, 'no tab address at all');
-  assert.equal((await deliver({ type: 'privateNotice' }, siteSender('not a url'))).show, false);
-  assert.equal(store.session[PRIVATE_NOTICE_SHOWN_KEY], undefined, 'none of those used up the once-per-session notice');
-  assert.equal((await deliver({ type: 'privateNotice' }, siteSender('https://chat.openai.com/'))).show, true, 'the real thing still shows');
-});
-
-// ── a host that says whether the PC is locked, and old hosts ───────
+// ── the private-windows hint ───────────────────────────────────────
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 async function newPortWith(handler) {
@@ -306,21 +239,103 @@ async function newPortWith(handler) {
   registered.alarm({ name: LIVE_ALARM });
   await settle();
 }
+const ackWith = (fields) => (p) => (p.type === 'extension-live'
+  ? { type: 'extension-live-ack', v: 1, ...fields }
+  : { type: 'status', connected: true });
+const storedHint = () => store.session[STATE_KEY]?.privateWindows ?? null;
+const DEFAULT_TITLE = 'Locke Extension';
 
-test('notice: a host that says the PC is not locked wins over an org-looking install', async () => {
-  await resetNotice();
-  managed = { heartbeatSeconds: 30 };
+test('hint: shown only when the latest ack says team_locked is true and private windows are not allowed', async () => {
   incognitoAllowed = false;
-  await newPortWith((p) => (p.type === 'extension-live' ? { type: 'extension-live-ack', v: 1, team_locked: false } : { type: 'status' }));
-  assert.equal((await deliver({ type: 'privateNotice' }, siteSender('https://chatgpt.com/'))).show, false);
+  await newPortWith(ackWith({ team_locked: true }));
+  const { state } = await deliver({ type: 'requestCheck' }, TRUSTED);
+  assert.deepEqual({ ...state.privateWindows }, { browser: 'chrome' }, 'the popup is handed it');
+  assert.deepEqual({ ...storedHint() }, { browser: 'chrome' }, 'and it is in the stored state');
+  assert.equal(badge.text, '!', 'the toolbar badge shows the amber mark');
+  assert.equal(badge.color, '#f59e0b');
+  assert.match(badge.title, /private windows are not covered yet/i);
 });
 
-test('notice: a host that says the PC is locked shows it even with no policy values', async () => {
-  await resetNotice();
-  managed = null; installType = 'normal';
+test('hint: clears the moment the extension is allowed in private windows', async () => {
+  incognitoAllowed = true;
+  for (const fn of permissionListeners.added) fn({ permissions: ['internal:privateBrowsingAllowed'] });
+  await settle();
+  assert.equal(storedHint(), null);
+  assert.equal(badge.text, '', 'the healthy, empty badge is back');
+  assert.equal(badge.title, DEFAULT_TITLE);
+  const { state } = await deliver({ type: 'requestCheck' }, TRUSTED);
+  assert.equal(state.privateWindows, null);
+});
+
+test('hint: comes back while the condition holds, and goes when the host says the PC is not locked', async () => {
   incognitoAllowed = false;
-  await newPortWith((p) => (p.type === 'extension-live' ? { type: 'extension-live-ack', v: 1, team_locked: true } : { type: 'status' }));
-  assert.equal((await deliver({ type: 'privateNotice' }, siteSender('https://chatgpt.com/'))).show, true);
+  for (const fn of permissionListeners.removed) fn({ permissions: ['internal:privateBrowsingAllowed'] });
+  await settle();
+  assert.deepEqual({ ...storedHint() }, { browser: 'chrome' }, 'allowed -> not allowed: back');
+  assert.equal(badge.text, '!');
+
+  await newPortWith(ackWith({ team_locked: false }));
+  assert.equal(storedHint(), null, 'team_locked false: gone');
+  assert.equal(badge.text, '');
+  const { state } = await deliver({ type: 'requestCheck' }, TRUSTED);
+  assert.equal(state.privateWindows, null);
+});
+
+test('hint: an ack without team_locked (an older Locke) shows nothing, and so does no ack at all', async () => {
+  incognitoAllowed = false;
+  await newPortWith(ackWith({ team_locked: true }));
+  assert.ok(storedHint(), 'shown while the latest ack says locked');
+  await newPortWith(ackWith({}));            // the next port's ack has no field
+  assert.equal(storedHint(), null, 'the field is gone: not known, so nothing');
+  assert.equal(badge.text, '');
+  const { state } = await deliver({ type: 'requestCheck' }, TRUSTED);
+  assert.equal(state.privateWindows, null);
+});
+
+test('hint: an unreadable private-window answer shows nothing', async () => {
+  await newPortWith(ackWith({ team_locked: true }));
+  assert.ok(storedHint());
+  const real = chrome.extension.isAllowedIncognitoAccess;
+  chrome.extension.isAllowedIncognitoAccess = async () => { throw new Error('unavailable'); };
+  try {
+    registered.alarm({ name: LIVE_ALARM });
+    await settle();
+    assert.equal(storedHint(), null);
+  } finally { chrome.extension.isAllowedIncognitoAccess = real; }
+});
+
+test('hint: nothing about screening depends on team_locked', async () => {
+  const b64 = Buffer.from('POST /v1/messages HTTP/1.1\r\n\r\nhello').toString('base64');
+  const outcomes = [];
+  for (const fields of [{ team_locked: true }, { team_locked: false }, {}]) {
+    incognitoAllowed = false;
+    await newPortWith((p) => (p.type === 'capture'
+      ? { type: 'receipt', receipt: { decision: 'allow', redactedCount: 0 } }
+      : ackWith(fields)(p)));
+    const before = nativeCalls.length;
+    const answer = await deliver({ type: 'capture', requestB64: b64 }, TRUSTED);
+    const sent = nativeCalls.slice(before).flatMap((c) => c.port.posted).filter((m) => m.type === 'capture');
+    outcomes.push(JSON.stringify({ answer, sent }));
+    assert.equal(sent.length, 1);
+    assert.equal(JSON.stringify(sent[0]).includes('team_locked'), false, 'nothing about the lock rides on a capture');
+    assert.equal(JSON.stringify(sent[0]).includes('privateWindows'), false);
+  }
+  assert.equal(new Set(outcomes).size, 1, 'a locked PC, an unlocked one and an older Locke screen identically');
+});
+
+test('hint: the browser name in it is the build\'s (Firefox)', async () => {
+  chrome.runtime.getBrowserInfo = async () => ({ name: 'Firefox' });
+  chrome.permissions.getAll = async () => ({});
+  store.local.dataSharingConsent = { version: 1, granted: true, technical: true };
+  try {
+    incognitoAllowed = false;
+    await newPortWith(ackWith({ team_locked: true }));
+    assert.deepEqual({ ...storedHint() }, { browser: 'firefox' });
+  } finally {
+    delete chrome.runtime.getBrowserInfo;
+    delete chrome.permissions.getAll;
+    delete store.local.dataSharingConsent;
+  }
 });
 
 test('extension-live worker: an old host that answers with an error does no harm and is not hammered', async () => {
@@ -331,6 +346,8 @@ test('extension-live worker: an old host that answers with an error does no harm
   });
   assert.equal(asked, 1);
   assert.equal(openLivePort(), undefined, 'the port is closed again');
+  assert.equal(storedHint(), null, 'an old host never shows the hint');
+  assert.equal(badge.text, '');
   const connectsBefore = nativeCalls.length;
   for (let i = 0; i < 8; i += 1) { registered.alarm({ name: LIVE_ALARM }); await settle(); }
   assert.equal(nativeCalls.length, connectsBefore, 'eight beats later: no new port, no storm');

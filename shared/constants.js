@@ -530,17 +530,8 @@ export const MSG = Object.freeze({
   UNCHECKED: 'uncheckedSend',
   // screen/navigation.html → service worker: a top-level navigation whose URL
   // carries a prompt (background/navigation-screen.js). Carries `url`.
-  SCREEN_NAVIGATION: 'screenNavigation',
-  // content/private-notice.js → service worker: "I am the top frame of a
-  // screened AI site; should I tell the member that private windows are not
-  // covered?" The worker decides (and counts: once per browser session per
-  // site). Carries nothing from the page.
-  PRIVATE_NOTICE: 'privateNotice'
+  SCREEN_NAVIGATION: 'screenNavigation'
 });
-
-// storage.session: the sites the private-window notice was already shown on in
-// this browser session. Cleared when the browser closes, which is the point.
-export const PRIVATE_NOTICE_SHOWN_KEY = 'privateNoticeShown';
 
 // The catalog's say in a capture decision, carried on every capture as
 // `coverage` for the guard's discovery gate (content/shim.js coverageFor):
@@ -576,7 +567,9 @@ export const BRIDGE_MSG = Object.freeze({
 // small record the proxy reads (shared/extension-live.js has the whole story).
 //
 // The message: { type, v, browser, private_allowed }. `browser` is exactly one
-// of 'chrome' | 'edge' | 'firefox'. The host answers { type: ACK, v: 1 }.
+// of 'chrome' | 'edge' | 'firefox'. The host answers { type: ACK, v: 1,
+// team_locked: <bool> }; `team_locked` only decides whether the member sees the
+// private-windows hint in the popup, never anything about screening.
 export const EXTENSION_LIVE_VERSION = 1;
 export const EXTENSION_LIVE_ACK = 'extension-live-ack';
 // Its own alarm: the health alarm backs off when Locke is down, and this one

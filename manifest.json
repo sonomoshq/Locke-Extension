@@ -58,18 +58,6 @@
       "all_frames": true,
       "match_about_blank": true,
       "match_origin_as_fallback": true
-    },
-    {
-      "matches": [
-        "http://*/*",
-        "https://*/*"
-      ],
-      "js": [
-        "content/web-surfaces.generated.js",
-        "content/private-notice.js"
-      ],
-      "run_at": "document_idle",
-      "all_frames": false
     }
   ],
   "permissions": [

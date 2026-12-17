@@ -16,7 +16,12 @@
 //     "private_allowed": <extension.isAllowedIncognitoAccess()> }
 //
 // It never carries or changes screening settings, page data or a request.
-// The host answers { "type": "extension-live-ack", "v": 1 }.
+// The host answers { "type": "extension-live-ack", "v": 1, "team_locked": <bool> }.
+// `team_locked` is the host saying whether this PC is team-locked. It is read
+// ONLY to decide whether to show the member the private-windows hint
+// (popup/copy.js, and the toolbar badge); nothing about screening depends on
+// it. An ack without it (an older Locke), or no ack at all, means "not known",
+// and "not known" never shows the hint.
 //
 // WHEN. As soon as the port opens (start-up, and every reconnect); again on
 // every trigger that could change `private_allowed` (the caller wires those:
@@ -59,6 +64,7 @@ export function createExtensionLive({
   browser,              // () => 'chrome' | 'edge' | 'firefox'
   mayTalk = async () => true, // async () => boolean — the data-consent gate
   lastError = () => null,     // () => the browser's native-port error, if any
+  onChange = () => {},  // () => void — private_allowed or team_locked changed
   now = Date.now,
   setTimer = setTimeout,
   clearTimer = clearTimeout
@@ -70,7 +76,8 @@ export function createExtensionLive({
   let nextAttemptAt = 0;    // not before this (ms since epoch)
   let retryTimer = null;
   let privateAllowed = null;
-  let teamLocked = null;    // what the last ack said, if it said anything
+  let teamLocked = null;    // what the CURRENT port's latest ack said; else null
+  let told = 'null|null';            // the (privateAllowed, teamLocked) pair onChange last heard
   let chain = Promise.resolve();
 
   // The wire message. `private_allowed` is true ONLY for a definite yes: a
@@ -91,10 +98,24 @@ export function createExtensionLive({
     port = null;
     handlers = null;
     acked = false;
-    if (!p) return;
-    try { p.onMessage.removeListener(h.onMessage); } catch { /* gone */ }
-    try { p.onDisconnect.removeListener(h.onDisconnect); } catch { /* gone */ }
-    try { p.disconnect(); } catch { /* already disconnected */ }
+    // The lock answer belongs to the port that gave it. A port that is gone
+    // says nothing, and "nothing" never shows the hint.
+    teamLocked = null;
+    if (p) {
+      try { p.onMessage.removeListener(h.onMessage); } catch { /* gone */ }
+      try { p.onDisconnect.removeListener(h.onDisconnect); } catch { /* gone */ }
+      try { p.disconnect(); } catch { /* already disconnected */ }
+    }
+    changed();
+  }
+
+  // Tell the caller when what the hint depends on has changed. Never throws
+  // into the port handlers.
+  function changed() {
+    const now = `${privateAllowed}|${teamLocked}`;
+    if (now === told) return;
+    told = now;
+    try { onChange(); } catch { /* a listener's problem, not the port's */ }
   }
 
   function clearRetry() {
@@ -155,7 +176,10 @@ export function createExtensionLive({
           acked = true;
           strikes = 0;
           nextAttemptAt = 0;
-          if (typeof message.team_locked === 'boolean') teamLocked = message.team_locked;
+          // The LATEST ack decides: a boolean is the answer, anything else
+          // (a missing field from an older Locke, a non-boolean) is "not known".
+          teamLocked = typeof message.team_locked === 'boolean' ? message.team_locked : null;
+          changed();
           return;
         }
         // An error, or a reply we do not know: an old host. Leave quietly.
@@ -196,6 +220,7 @@ export function createExtensionLive({
     } catch {
       privateAllowed = null;
     }
+    changed();
     let allowed = false;
     try { allowed = (await mayTalk()) === true; } catch { allowed = false; }
     if (!allowed) {
@@ -228,9 +253,10 @@ export function createExtensionLive({
   }
 
   // Re-read the incognito answer without talking to the host (the popup and the
-  // member notice want the current value, not the last-sent one).
+  // toolbar badge want the current value, not the last-sent one).
   async function refresh() {
     try { privateAllowed = await readPrivateAllowed(); } catch { privateAllowed = null; }
+    changed();
     return privateAllowed;
   }
 

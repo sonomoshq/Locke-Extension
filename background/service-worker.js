@@ -27,7 +27,6 @@ import {
   NATIVE_HOST,
   PRESENCE_INTERVAL_SECONDS,
   PRESENCE_URL,
-  PRIVATE_NOTICE_SHOWN_KEY,
   REGISTRATION_MIN_INTERVAL_MS,
   REGISTRATION_URL,
   SCREENING,
@@ -221,7 +220,9 @@ async function setActionTitle(notSetUp) {
   try {
     const title = notSetUp === true
       ? 'Locke Extension — not connected. Install the Locke desktop app to start screening (click for the link).'
-      : (ext.runtime.getManifest?.()?.action?.default_title ?? 'Locke Extension');
+      : privateWindowsHint() !== null
+        ? 'Locke Extension — private windows are not covered yet. Click for the steps.'
+        : (ext.runtime.getManifest?.()?.action?.default_title ?? 'Locke Extension');
     await ext.action.setTitle({ title });
   } catch { /* the badge and popup still say it */ }
 }
@@ -595,8 +596,12 @@ function blockBadgeText(evidence, now) {
 
 async function applyBadge(status, screening = null, captureCode = null, evidence = null) {
   const base = BADGE[status] ?? BADGE[STATUS.UNKNOWN];
+  // The private-windows hint (a team-locked PC where the extension is not
+  // allowed in private windows) is the same "up, but something needs you"
+  // mark; the popup carries the sentence and the steps.
   const needsAttention = status === STATUS.CONNECTED &&
-    (screening === SCREENING.UNAVAILABLE || captureCode === 'sent-unscreened');
+    (screening === SCREENING.UNAVAILABLE || captureCode === 'sent-unscreened' ||
+      privateWindowsHint() !== null);
   const { text, color } = needsAttention ? BADGE[STATUS.NO_BRIDGE] : base;
 
   // The blocked count fills the EMPTY badge and nothing else. Every existing
@@ -735,6 +740,9 @@ async function performCheck(_reason) {
     // collapsing the two is how a popup ends up claiming protection that
     // isn't there.
     const screening = await getScreening();
+    // The private-window answer as of NOW (the member may have just changed
+    // it), for the hint the popup shows.
+    await extensionLive.refresh();
 
     // The surfaces the user switched off in the desktop app. Stored, not held
     // in memory: this worker is evicted constantly, and content scripts read
@@ -783,7 +791,10 @@ async function performCheck(_reason) {
       // Requests the desktop app decided to block this session. Carried into
       // the popup's state beside the other three counts; `lastBlockAt` stays in
       // the session evidence, since only the badge window reads it.
-      blockedSends: screening.blockedSends ?? 0
+      blockedSends: screening.blockedSends ?? 0,
+      // `{ browser }` while Locke is team-locked here and this extension is not
+      // allowed in private windows, else null. Words and a badge glyph only.
+      privateWindows: privateWindowsHint()
     };
 
     if (!consentIsCurrent(consent)) return consentRequiredState();
@@ -1029,14 +1040,10 @@ async function liveMayTalk() {
 const extensionLive = createExtensionLive({
   connect: () => ext.runtime.connectNative(NATIVE_HOST),
   readPrivateAllowed,
-  browser: () => liveBrowserName({
-    firefox: isFirefox(),
-    edgeAddonsCopy: isEdgeAddonsCopy(),
-    userAgent: navigator.userAgent,
-    nav: navigator
-  }),
+  browser: liveBrowser,
   mayTalk: liveMayTalk,
-  lastError: () => ext.runtime.lastError
+  lastError: () => ext.runtime.lastError,
+  onChange: () => { void showPrivateWindowsHint(); }
 });
 
 // Idempotent for the same reason ensurePresenceAlarm is: `alarms.create`
@@ -1063,61 +1070,53 @@ try {
 } catch { /* no permissions events: the alarm still re-reads it every 30 s */ }
 onDataConsentChanged(() => { void extensionLive.announce(); });
 
-// ── The member-facing notice: private windows are not covered ───────
+// ── The member-facing hint: private windows are not covered ─────────
 //
 // On a team-locked PC where this extension is NOT allowed in private windows,
-// AI sites opened in a private window cannot be handed to us, so Locke does not
-// let them through unscreened and they may not load properly. The member is
-// told, once per browser session per site, in the page they are looking at
-// (content/private-notice.js draws it; this decides).
+// a private window cannot be handed to us, so Locke does not let it through
+// unscreened and AI sites may not load properly there. The member is told in
+// the popup (popup/copy.js, with the steps for their browser) and the toolbar
+// badge turns to the same amber `!` the popup explains. Nothing is drawn in a
+// page. It shows for as long as the condition holds and clears itself the
+// moment `private_allowed` becomes true, `team_locked` is false, or the host
+// stops answering.
 //
-// Whether the PC is team-locked: the extension has no direct signal. The host
-// may say so in its ack (`team_locked`, optional, absent from today's host);
-// failing that, an administrator-installed or policy-configured extension is
-// what a team-locked PC has. A browser that is neither never sees the notice.
-async function looksOrgInstalled() {
+// ONLY the latest ack from the host says the PC is team-locked
+// (`team_locked: true`). No ack, or an ack without the field (an older Locke),
+// is "not known" and shows nothing: there is no guessing from how the
+// extension was installed. And nothing about screening reads this; it decides
+// words and one badge glyph, never whether a request is held, sent or blocked.
+function liveBrowser() {
+  return liveBrowserName({
+    firefox: isFirefox(),
+    edgeAddonsCopy: isEdgeAddonsCopy(),
+    userAgent: navigator.userAgent,
+    nav: navigator
+  });
+}
+
+// `{ browser }` while the hint applies, else null. Read from the live port's
+// own state, so a stale answer cannot outlive the port that gave it.
+function privateWindowsHint() {
+  const live = extensionLive.state();
+  return live.teamLocked === true && live.privateAllowed === false
+    ? { browser: liveBrowser() }
+    : null;
+}
+
+// The condition moved. Put it into the stored state the popup renders, the
+// toolbar badge and the tooltip, without waiting for the next health check.
+async function showPrivateWindowsHint() {
   try {
-    if (Object.keys(await getManagedSettings()).length > 0) return true;
-    return (await ext.management?.getSelf?.())?.installType === 'admin';
-  } catch {
-    return false;
-  }
-}
-
-async function lockedForNotice() {
-  const said = extensionLive.state().teamLocked;
-  return typeof said === 'boolean' ? said : looksOrgInstalled();
-}
-
-// Serialised: two tabs of one site loading together must not both be told.
-let noticeQueue = Promise.resolve();
-function privateNoticeFor(sender) {
-  const run = async () => {
-    // The worker reads the page's URL itself. Nothing the page can say counts.
-    if (sender?.frameId !== 0 || sender?.tab?.incognito === true) return { show: false };
-    let host;
-    try { host = new URL(sender?.tab?.url ?? '').hostname; } catch { return { show: false }; }
-    const site = WEB_HOSTS.find((entry) => hostMatches(entry, host));
-    if (!site) return { show: false };
-    if ((await extensionLive.refresh()) !== false) return { show: false };
-    if (!(await lockedForNotice())) return { show: false };
-    const got = (await ext.storage.session.get(PRIVATE_NOTICE_SHOWN_KEY))?.[PRIVATE_NOTICE_SHOWN_KEY];
-    const shown = Array.isArray(got) ? got : [];
-    if (shown.includes(site)) return { show: false };
-    await ext.storage.session.set({ [PRIVATE_NOTICE_SHOWN_KEY]: [...shown, site] });
-    return {
-      show: true,
-      browser: liveBrowserName({
-        firefox: isFirefox(),
-        edgeAddonsCopy: isEdgeAddonsCopy(),
-        userAgent: navigator.userAgent,
-        nav: navigator
-      })
-    };
-  };
-  const next = noticeQueue.then(run, run);
-  noticeQueue = next.catch(() => {});
-  return next;
+    const hint = privateWindowsHint();
+    const state = await getState();
+    if ((state.privateWindows?.browser ?? null) === (hint?.browser ?? null)) return;
+    const next = { ...state, privateWindows: hint };
+    await setState(next);
+    await refreshBadgeFromEvidence(null);
+    await setActionTitle(next.notSetUp === true);
+    broadcast(next);
+  } catch { /* a hint: never let it break anything else */ }
 }
 
 function broadcast(state) {
@@ -1439,13 +1438,6 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
     // same tally as an `unchecked` receipt. Shape-only, no content.
     noteScreening(null, { uncheckedSends: 1, withheldItems: 0, redactedItems: 0, blockedSends: 0 });
     return false;
-  }
-  // A screened site asking whether to tell the member about private windows.
-  if (message?.type === MSG.PRIVATE_NOTICE) {
-    privateNoticeFor(sender)
-      .then(sendResponse)
-      .catch(() => sendResponse({ show: false }));
-    return true;
   }
   if (message?.type === MSG.REQUEST_CHECK) {
     // The popup is open: the member may have just flipped the private-window

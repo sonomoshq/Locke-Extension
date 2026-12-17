@@ -322,19 +322,82 @@ test('extension-live: a gate that throws counts as no consent', async () => {
   assert.equal(host.connects, 0);
 });
 
-test('extension-live: what the ack may say is read, and only booleans count', async () => {
-  const host = makeHost({ reply: () => ({ type: 'extension-live-ack', v: 1, team_locked: true }) });
+test('extension-live: team_locked is whatever the LATEST ack on the current port said; only a boolean counts', async () => {
+  let said = { team_locked: true };
+  const host = makeHost({ reply: () => ({ type: 'extension-live-ack', v: 1, ...said }) });
   const { live } = make({ host });
-  assert.equal(live.state().teamLocked, null, 'unknown until a host says');
+  assert.equal(live.state().teamLocked, null, 'not known until a host says');
   await live.announce(); await tick();
   assert.equal(live.state().teamLocked, true);
-  const odd = make({ host: makeHost({ reply: () => ({ type: 'extension-live-ack', v: 1, team_locked: 'yes' }) }) });
-  await odd.live.announce(); await tick();
-  assert.equal(odd.live.state().teamLocked, null);
-  const plain = make();
-  await plain.live.announce(); await tick();
-  assert.equal(plain.live.state().teamLocked, null, 'today\'s ack carries nothing');
-  assert.equal(plain.live.state().acked, true);
+  said = { team_locked: false };
+  await live.announce(); await tick();
+  assert.equal(live.state().teamLocked, false, 'the latest ack wins');
+  said = {};                       // an older Locke: the field is gone
+  await live.announce(); await tick();
+  assert.equal(live.state().teamLocked, null, 'an ack without the field is "not known", not the old answer');
+  said = { team_locked: 'yes' };
+  await live.announce(); await tick();
+  assert.equal(live.state().teamLocked, null, 'a non-boolean is "not known"');
+  assert.equal(live.state().acked, true);
+});
+
+test('extension-live: a port that is gone no longer says the PC is locked', async () => {
+  const { live, host, clock } = make({ host: makeHost({ reply: () => ({ type: 'extension-live-ack', v: 1, team_locked: true }) }) });
+  await live.announce(); await tick();
+  assert.equal(live.state().teamLocked, true);
+  host.ports[0].hostExits();
+  await tick();
+  assert.equal(live.state().teamLocked, null, 'Locke stopped answering: nothing is known');
+  await clock.advance(EXTENSION_LIVE_RECONNECT_BASE_MS + 1);
+  assert.equal(live.state().teamLocked, true, 'and it is back with the next ack');
+});
+
+test('extension-live: an old host that never acks leaves team_locked unknown', async () => {
+  const host = makeHost({ reply: () => ({ type: 'error', code: 'bridge-error' }) });
+  const { live } = make({ host });
+  await live.announce(); await tick();
+  assert.equal(live.state().teamLocked, null);
+});
+
+test('extension-live: onChange fires when private_allowed or team_locked changes, and only then', async () => {
+  let team = true;
+  const calls = [];
+  const clock = makeClock();
+  const host = makeHost({ reply: () => ({ type: 'extension-live-ack', v: 1, team_locked: team }) });
+  const state = { allowed: false };
+  const live = createExtensionLive({
+    connect: () => host.connect(),
+    readPrivateAllowed: async () => state.allowed,
+    browser: () => 'chrome',
+    onChange: () => calls.push(`${live.state().privateAllowed}|${live.state().teamLocked}`),
+    now: clock.now, setTimer: (fn, ms) => clock.setTimer(fn, ms), clearTimer: (h) => clock.clearTimer(h)
+  });
+  await live.announce(); await tick();
+  assert.deepEqual(calls, ['false|null', 'false|true'], 'the read, then the ack');
+  await live.announce(); await tick();
+  assert.equal(calls.length, 2, 'a beat that changes nothing tells nobody');
+  state.allowed = true;
+  await live.announce(); await tick();
+  assert.equal(calls.at(-1), 'true|true');
+  team = false;
+  await live.announce(); await tick();
+  assert.equal(calls.at(-1), 'true|false');
+  host.ports[0].hostExits();
+  await tick();
+  assert.equal(calls.at(-1), 'true|null', 'losing the port clears what it said');
+});
+
+test('extension-live: a listener that throws cannot break the port', async () => {
+  const host = makeHost();
+  const live = createExtensionLive({
+    connect: () => host.connect(),
+    readPrivateAllowed: async () => false,
+    browser: () => 'chrome',
+    onChange: () => { throw new Error('listener bug'); }
+  });
+  await live.announce(); await tick();
+  assert.equal(host.connects, 1);
+  assert.equal(live.state().acked, true);
 });
 
 test('extension-live: stop() closes the port and cancels the retry', async () => {

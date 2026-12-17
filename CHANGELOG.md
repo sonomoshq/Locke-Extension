@@ -20,12 +20,14 @@ strict SemVer.
   permission. Plainly: the file the helper writes can be edited by the
   member; this closes the easy paths, not a determined member.
 
-- **A small notice about private windows.** On a team-locked PC, if the
-  extension is not allowed in private windows, a screened AI site shows one
-  dismissible notice (once per browser session per site) saying private
-  windows are not covered yet and how to allow Locke there (Chrome: Allow in
-  Incognito; Edge: Allow in InPrivate; Firefox: Run in Private Windows). This
-  is the one thing the extension draws in a page; README and HONEST.md say so.
+- **The popup and the toolbar badge say when private windows are not
+  covered.** When the helper's latest answer says the PC is team-locked and
+  the extension is not allowed in private windows, the popup shows a short
+  hint with the two steps for the browser (Chrome: Allow in Incognito; Edge:
+  Allow in InPrivate; Firefox: Run in Private Windows) and the toolbar badge
+  shows the amber `!`. Both clear as soon as it is allowed or the helper says
+  the PC is not locked. No answer, or an answer from an older Locke, shows
+  nothing. Nothing is drawn in web pages, and screening does not depend on it.
 
 - **A page can no longer switch the extension off for its own tab.** The
   extension used to take its settings, and the screening verdicts, from
