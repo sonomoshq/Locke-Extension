@@ -8,23 +8,28 @@ strict SemVer.
 
 ## [Unreleased]
 
-- **Tabs that were open before the extension arrived are checked, and reloaded
-  if they have no page script, before the extension reports private windows
-  allowed** (review R14-1). A browser puts an extension's page script only into
-  pages that load after it. A private window opened before "Allow in
-  Incognito" was ticked, a tab open during the force-install, and a tab left
-  over from before an update have none, so a prompt typed there left
-  unscreened once the proxy handed the browser to the extension. Now, on every
-  start, before the first `private_allowed: true`, each open tab on a screened
-  site is pinged with a run id; a tab that does not answer is reloaded once.
-  Nothing is sent to the Locke helper until that has finished, and if the tabs
-  cannot be listed or a reload fails the message says `false`. A tab may reload
-  once when Locke starts or when private windows are allowed. Tabs on pages we
-  do not screen, and tabs that are not loaded, are left alone. This needs the
-  `tabs` permission (it is the only way the browser shows us a tab's address);
-  the address is not stored, logged or sent. Frames and back/forward-cache pages
-  are not covered; HONEST.md says so. Store listings need a matching
-  permission justification for `tabs` (docs/security/PERMISSIONS.md has the text).
+- **On a team-locked PC, tabs that were open before the extension arrived are
+  checked, and reloaded once if they have no page script, before the extension
+  reports private windows allowed** (reviews R14-1, R15-2, R15-3). A browser puts
+  an extension's page script only into pages that load after it. A private
+  window opened before "Allow in Incognito" was ticked, and a tab open during
+  the force-install, have none. Now the extension opens its connection, says
+  `private_allowed: false`, and does nothing else until the Locke helper's
+  answer says `team_locked: true`. On a PC that is not locked, with no answer,
+  or with an older Locke, no tab is listed and none is reloaded. On a locked PC:
+  private-window tabs reload once when Locke is first allowed in private
+  windows; all tabs reload once when the lock is first seen (a first install on
+  a locked PC counts); every other start reloads nothing. Only a tab whose page
+  script does not answer a ping is reloaded, and only once per browser session
+  (the list is kept in session storage, so a restart of the worker does not
+  reload it again). The real value of `private_allowed` is sent only after the
+  check has finished clean. **No permission was added**: the extension never
+  reads a tab's address, and `tests/manifest.test.js` pins every build's
+  permissions to what they were before the check. A page the browser will not
+  script (settings, new tab, a store page, a PDF viewer, error pages) stays
+  silent after its reload and is accepted only if some other tab shows scripts
+  do run here. Frames and back/forward-cache pages are not covered; HONEST.md
+  says so.
 - **A page can no longer change the shim's decisions by replacing a built-in
   after the shim has loaded** (review R12-2). A reviewer replaced
   `String.prototype.endsWith` so that every host looked like one of Sonomos's
@@ -56,7 +61,7 @@ strict SemVer.
   helper that answers and then dies at once is counted as a failure too: a
   port counts as healthy only after it has lived 30 seconds, so it is started
   a few times and then at most once every five minutes, not every two seconds.
-  The message itself needs no new permission (the tab check below adds `tabs`). Plainly: the file the helper writes can be edited by the
+  The message itself needs no new permission. Plainly: the file the helper writes can be edited by the
   member; this closes the easy paths, not a determined member.
 
 - **The popup and the toolbar badge say when private windows are not

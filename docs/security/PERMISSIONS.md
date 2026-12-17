@@ -75,6 +75,21 @@ tolerated: it is asked again no more than every five minutes. That file is
 one the member's own account can write, so this closes the easy paths (a
 private window the extension is not allowed in), not a determined member.
 
+**The tab check needs no permission.** A browser puts an extension's page
+script only into pages that load after it, so a tab that was open before the
+extension arrived has none. On a PC the Locke helper says is team-locked (the
+`team_locked: true` in its answer; on any other PC nothing is looked at), the
+worker pings the top frame of the tabs that can have no script and reloads one
+that does not answer, once. Private-window tabs reload once when Locke is first
+allowed in private windows. All tabs reload once when the lock is first seen
+(a first install on a locked PC counts). Every other start (browser start,
+update, service-worker wake, manual reload) reloads nothing. It chooses the
+tabs from what changed, never from an address, so it asks for no `tabs` or host
+permission. `tabs.query`, `tabs.sendMessage`, `tabs.reload` and
+`tabs.onUpdated` need none, and neither does `storage.session`. The check does
+not use `management.getSelf()`. `tests/manifest.test.js` pins every build's
+permissions to the set they had before this check.
+
 **Could we do without it?** No — this is the entire point of the
 extension. Removing it would mean the extension has nothing to do.
 
@@ -95,53 +110,6 @@ would add a "block content on any page" warning for no extra capability.
 
 **Could we do without it?** Only by leaving AI Mode's first prompt
 unscreened; MV3 has no other way to hold a navigation.
-
-### `tabs`
-**Why:** the tab sweep (`shared/tab-sweep.js`). A browser puts an extension's
-content scripts into a page only when the page loads. A tab that was open before
-the extension arrived (a fresh profile before the force-install finished, an
-update that orphaned the old scripts, a private window opened before "Allow in
-Incognito" was ticked) has no page script, so a prompt typed there would leave
-unscreened. On a team-locked PC the Locke proxy hands a browser's AI traffic to
-this extension once the extension says it is live and allowed in private
-windows, so such a tab is a hole. Before the first `extension-live` of a start
-that would say `private_allowed: true`, the worker lists the open tabs, pings
-the top frame of each tab on a screened site with this run's random id, and
-reloads the ones that do not answer. Only the `tabs` permission makes the
-browser show us each tab's address: we checked in Brave 159 that with only
-the content-script match patterns and the two host permissions below, `tab.url`
-is empty for every site except 127.0.0.1 and www.google.com. Without the address
-we could not tell a screened site from a page we must not reload.
-
-**What it reads and keeps.** It reads each tab's address and loading state to
-decide whether to ping or reload. The address is not stored, logged or sent
-anywhere (the diagnostics line carries counts and a reason word only). It does
-not read page titles or favicons for anything, never touches a tab it does not
-need to reload, and never reloads a tab that answers, a tab on a page we do not
-screen, or a tab that has no document yet (discarded).
-
-**Why not a narrower grant.** Host permissions for the screened sites would
-show us only those tabs, but the shim screens every web site (the catalog is a
-list of AI sites we know, not the only ones screened), so the grant would be
-`<all_urls>`, which is wider than `tabs`. `activeTab` only covers a tab the
-member clicks. `scripting` would let us inject, but a page that is already
-running keeps its own untouched `fetch`, so only a reload puts our script
-first. `tabs.reload` and `tabs.sendMessage` need no permission of their own.
-
-**Store text.** Chrome Web Store and Edge Add-ons ask for a justification for
-`tabs`; AMO shows "Access browser tabs". Whether the install prompt shows an
-extra line depends on the browser, because the all-sites content scripts
-already ask for access to all sites; this was not checked on the store
-dashboards. Suggested justification text: "When the browser starts or the
-extension is updated, the extension checks that every open tab on a screened
-site has the extension's page script, and reloads a tab that does not. The
-browser only shows a tab's address to an extension that holds the tabs
-permission. The address is used on the spot and is never stored or sent."
-
-**Could we do without it?** Only by accepting that tabs opened before the
-extension are unscreened while the proxy has handed the browser to us, or by
-never reporting `private_allowed: true`, in which case the proxy screens the
-browser itself and the extension's private-window path never turns on.
 
 ## Host permissions
 
@@ -312,7 +280,7 @@ host list exactly.
 |---|---|
 | `cookies` | Never needed — the extension doesn't manipulate user sessions. |
 | `webRequest` / `declarativeNetRequest` | The shim intercepts at the page-world `fetch`/`XHR` layer, not the network layer. Less invasive. |
-| `activeTab` | Not needed: the tab sweep uses `tabs` (above); nothing is granted on a click. |
+| `tabs` / `activeTab` | Not requested. The tab check (above) uses only what the browser gives every extension for every tab: its id, whether it is a private tab, whether it is loading and whether it was discarded. It never reads an address, title or icon, and nothing is granted on a click. |
 | `scripting` | All content scripts are static manifest entries; nothing is injected at runtime. |
 | `history` / `bookmarks` / `downloads` | No use case. |
 | `debugger` | Massive privilege; never needed. |

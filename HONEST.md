@@ -457,33 +457,64 @@ verdict means no send. The residuals we accept and document:
   while that is true. No answer, or an answer from an older Locke that does
   not say, shows nothing. Nothing is drawn in the page, and nothing about
   screening depends on that answer.
-- **A tab that was open before the extension arrived has no page script, so
-  the extension looks for such tabs and reloads them before it says private
-  windows are allowed.** `[added 2026-12-16]` A browser puts an extension's
-  page script into a page only when the page loads. A private window opened
-  before "Allow in Incognito" was ticked, a tab open while the extension was
-  still being force-installed, and a tab left over from before an update
-  (the update orphans the old script) all run with nothing hooked. That is a
-  hole once the proxy hands the browser to us. So at every start, before the
-  first `private_allowed: true`, the extension pings the top frame of each
-  open tab on a site it screens, and **reloads a tab that does not answer**
-  (a member's tab can reload once, and anything typed and not yet sent in it is
-  lost). Nothing is sent to the Locke helper until that is done. If the tabs
-  cannot be listed or read, a reload fails, or a page is still silent after
-  its reload, the message says `private_allowed: false` and the proxy screens
-  the browser itself; that is also what happens while a page the browser
-  will not run scripts in (a PDF viewer, a store page) is open and screened.
-  What this does **not** cover: *iframes.* Only the top frame of each tab is
-  checked, so a screened site inside an iframe of a page that was already open
-  is not. *The back/forward cache.* A page frozen there from before the
-  extension arrived comes back without our script when the member goes Back to
-  it, and the worker cannot see it. *The time after the check.* The check
-  happens at a start; a tab opened later loads with our script as usual, but
-  nothing re-checks the others until the next start or a failed check retries
-  (30 seconds). *A discarded or not-yet-loaded tab* is left alone because it
-  has no page to protect and loads fresh when it wakes. It needs the `tabs`
-  permission, which is how the browser shows us each tab's address; we read the
-  address to decide and keep nothing.
+- **A tab that was open before the extension arrived has no page script. On a
+  team-locked PC the extension reloads the ones that need it, once, before it
+  says private windows are allowed.** `[added 2026-12-16, redesigned the same
+  day]` A browser puts an extension's page script into a page only when the page
+  loads. A private window opened before "Allow in Incognito" was ticked, and a
+  tab open while the extension was still being force-installed, run with
+  nothing hooked. That is a hole once the proxy hands the browser to us. (A tab
+  left over from an update or reload of the extension is different. Its old
+  script is cut off from the extension, and it blocks that page's requests with
+  "Locke was reloaded or updated after this page was opened" until the page is
+  reloaded. That was seen in Brave.) So, **only when the Locke helper's answer
+  says the PC is team-locked**, the extension pings the top frame of the tabs
+  that can have no script, and reloads one that does not answer. Anything the
+  member typed in that tab and did not send is lost.
+  - *Which tabs.* First time the extension sees the lock (this includes the
+    first install on a locked PC): every tab. First time private windows are
+    allowed on a locked PC: the private tabs only, and no normal tab is
+    reloaded. Any other start (browser start, update, the worker waking up,
+    a manual reload): none.
+  - *Nothing on a PC that is not locked.* The extension opens the connection
+    and says `private_allowed: false` first (unless it already knows that no
+    check can be owed). If the helper's answer says `team_locked: false`, or has
+    no such field (an older Locke), it lists no tab and reloads none, and the
+    next message says what the browser says about private windows. If no answer
+    arrives at all, it does nothing to any tab and the message stays `false`
+    when a check could have been owed; a helper that never answers is not
+    something this check can work with.
+  - *Order.* The real value is sent only after the check has finished clean.
+    If tabs cannot be listed, a reload fails, or a reload does not happen (the
+    page asked "leave this page?" and the member said no), it keeps saying
+    `private_allowed: false`, and tries again after 30 seconds. A reload that
+    was refused is not asked for again for five minutes.
+  - *Once per tab.* Which tabs were already reloaded is kept by tab id in
+    session storage, which survives the worker sleeping and is forgotten when
+    the browser closes. A restart of the worker reloads nothing.
+  - *No address, no permission.* The extension never reads a tab's address,
+    title or icon, and the manifest asks for nothing it did not ask for
+    before. That is why it works from what changed, not from which sites a tab
+    is on, so it also pings tabs that are on pages we do not screen.
+  - *Pages the browser will not script.* A settings page, the new-tab page, a
+    store page, a PDF viewer, `view-source:`, an error page, an extension page,
+    a `file:` page without file access, a site the browser blocks extensions
+    from (`runtime_blocked_hosts`), and a site where the member set the
+    extension to "on click", cannot answer, before or after a reload. The
+    extension accepts such a tab only if some other tab has shown that our
+    scripts run in this browser; if none has, it says false. **It cannot tell a
+    page the browser will not script from a page whose script was removed on
+    purpose, so a prompt typed into one of those pages is not screened by the
+    extension.** It pings those tab ids again before each message and never
+    reloads them again.
+  - *Not covered.* Iframes: only the top frame of each tab is checked, so a
+    screened site inside an iframe of a page that was already open is not. The
+    back/forward cache: a page frozen there from before the extension arrived
+    comes back without our script. A copy the member turns off and on again:
+    a tab opened while it was off has no script and nothing triggers a check.
+    A copy the member installed themself before the PC was locked: covered only
+    when the lock is first seen. Tabs the browser has discarded are left alone;
+    they load fresh when they wake.
 - **Capture coverage is `fetch`, `XMLHttpRequest` and outgoing
   `WebSocket` frames.** Each frame a page passes to `WebSocket.send()` is
   held and screened like a fetch body (Grok web sends every prompt that
