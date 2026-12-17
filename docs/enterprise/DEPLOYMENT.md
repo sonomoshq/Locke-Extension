@@ -175,8 +175,28 @@ least every 30 seconds"; a browser alarm cannot go below 30 s, so a timer inside
 the extension does the 25 s beat and the alarm is the backstop). It says
 nothing about the browser. The host writes the answer to a file for the proxy.
 
-- No permission was added for this. The `alarms` and `nativeMessaging`
-  permissions were already there.
+- The message itself needs no new permission (`alarms` and `nativeMessaging`
+  were already there). The tab check described next adds one: `tabs`.
+- **A tab may reload once when Locke starts, or when the member allows
+  private windows.** A browser puts an extension's page script into a page only
+  when the page loads, so a tab that was open before the extension arrived (a
+  fresh profile before the force-install finished, an update, or a private
+  window opened before "Allow in Incognito" was ticked) has no page script and
+  its prompts would leave unscreened. So before the first `private_allowed:
+  true` of every start of the extension (install, update, enable, browser start,
+  the private-window setting changing), it checks each open tab on a site it
+  screens: a tab whose page script answers is left alone, and a tab whose does
+  not answer is reloaded once. Nothing is said to the Locke helper until that
+  check has finished. If the extension cannot list the tabs, cannot read their
+  addresses, a reload fails, or a page is still silent after its reload, it says
+  `private_allowed: false` instead, and the proxy keeps screening that browser
+  itself; it tries the check again after 30 seconds. Tabs on browser pages,
+  Sonomos sites, sites the Locke app switched off, and tabs that are not loaded
+  (discarded) are never reloaded. It checks only the top frame of each tab. A
+  screened site inside an iframe of a page that was already open, and a page
+  frozen in the browser's back/forward cache from before the extension arrived,
+  are not covered. Nothing about a tab is kept or sent: the address is read to
+  decide, and the log line carries counts and a reason only.
 - Chrome and Edge give the extension no policy that turns private windows on
   (see the table above), so on Chrome the member has to tick "Allow in
   Incognito" once. While the Locke helper says the PC is team-locked and the

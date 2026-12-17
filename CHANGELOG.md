@@ -8,6 +8,23 @@ strict SemVer.
 
 ## [Unreleased]
 
+- **Tabs that were open before the extension arrived are checked, and reloaded
+  if they have no page script, before the extension reports private windows
+  allowed** (review R14-1). A browser puts an extension's page script only into
+  pages that load after it. A private window opened before "Allow in
+  Incognito" was ticked, a tab open during the force-install, and a tab left
+  over from before an update have none, so a prompt typed there left
+  unscreened once the proxy handed the browser to the extension. Now, on every
+  start, before the first `private_allowed: true`, each open tab on a screened
+  site is pinged with a run id; a tab that does not answer is reloaded once.
+  Nothing is sent to the Locke helper until that has finished, and if the tabs
+  cannot be listed or a reload fails the message says `false`. A tab may reload
+  once when Locke starts or when private windows are allowed. Tabs on pages we
+  do not screen, and tabs that are not loaded, are left alone. This needs the
+  `tabs` permission (it is the only way the browser shows us a tab's address);
+  the address is not stored, logged or sent. Frames and back/forward-cache pages
+  are not covered; HONEST.md says so. Store listings need a matching
+  permission justification for `tabs` (docs/security/PERMISSIONS.md has the text).
 - **A page can no longer change the shim's decisions by replacing a built-in
   after the shim has loaded** (review R12-2). A reviewer replaced
   `String.prototype.endsWith` so that every host looked like one of Sonomos's
@@ -39,7 +56,7 @@ strict SemVer.
   helper that answers and then dies at once is counted as a failure too: a
   port counts as healthy only after it has lived 30 seconds, so it is started
   a few times and then at most once every five minutes, not every two seconds.
-  No new permission. Plainly: the file the helper writes can be edited by the
+  The message itself needs no new permission (the tab check below adds `tabs`). Plainly: the file the helper writes can be edited by the
   member; this closes the easy paths, not a determined member.
 
 - **The popup and the toolbar badge say when private windows are not

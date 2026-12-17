@@ -457,6 +457,33 @@ verdict means no send. The residuals we accept and document:
   while that is true. No answer, or an answer from an older Locke that does
   not say, shows nothing. Nothing is drawn in the page, and nothing about
   screening depends on that answer.
+- **A tab that was open before the extension arrived has no page script, so
+  the extension looks for such tabs and reloads them before it says private
+  windows are allowed.** `[added 2026-12-16]` A browser puts an extension's
+  page script into a page only when the page loads. A private window opened
+  before "Allow in Incognito" was ticked, a tab open while the extension was
+  still being force-installed, and a tab left over from before an update
+  (the update orphans the old script) all run with nothing hooked. That is a
+  hole once the proxy hands the browser to us. So at every start, before the
+  first `private_allowed: true`, the extension pings the top frame of each
+  open tab on a site it screens, and **reloads a tab that does not answer**
+  (a member's tab can reload once, and anything typed and not yet sent in it is
+  lost). Nothing is sent to the Locke helper until that is done. If the tabs
+  cannot be listed or read, a reload fails, or a page is still silent after
+  its reload, the message says `private_allowed: false` and the proxy screens
+  the browser itself; that is also what happens while a page the browser
+  will not run scripts in (a PDF viewer, a store page) is open and screened.
+  What this does **not** cover: *iframes.* Only the top frame of each tab is
+  checked, so a screened site inside an iframe of a page that was already open
+  is not. *The back/forward cache.* A page frozen there from before the
+  extension arrived comes back without our script when the member goes Back to
+  it, and the worker cannot see it. *The time after the check.* The check
+  happens at a start; a tab opened later loads with our script as usual, but
+  nothing re-checks the others until the next start or a failed check retries
+  (30 seconds). *A discarded or not-yet-loaded tab* is left alone because it
+  has no page to protect and loads fresh when it wakes. It needs the `tabs`
+  permission, which is how the browser shows us each tab's address; we read the
+  address to decide and keep nothing.
 - **Capture coverage is `fetch`, `XMLHttpRequest` and outgoing
   `WebSocket` frames.** Each frame a page passes to `WebSocket.send()` is
   held and screened like a fetch body (Grok web sends every prompt that

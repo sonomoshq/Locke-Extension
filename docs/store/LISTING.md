@@ -116,6 +116,15 @@ over the network. This transfers content and request metadata outside the
 browser to a native app on the same device. Allowed/redacted page requests
 subsequently travel to their original remote destinations.
 
+### `tabs`
+When the extension starts, and before it tells the Locke app that it is allowed
+in private windows, it checks that every open tab on a screened site has the
+extension's page script, and reloads a tab that does not (a browser puts content
+scripts only into pages that load after the extension). The browser shows a
+tab's address only to an extension holding this permission. The address is used
+on the spot to decide, and is never stored, logged or sent. Tabs on browser
+pages, Sonomos sites and tabs that are not loaded are left alone.
+
 ### Host permission `http://127.0.0.1/*`
 The service worker POSTs `{ browser, version }` to the local app's
 `/heartbeat` endpoint about every 30 seconds. When Chromium native-host
