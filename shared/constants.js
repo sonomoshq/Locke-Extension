@@ -557,13 +557,20 @@ export const BRIDGE_MSG = Object.freeze({
 });
 
 // Page-world (shim) ↔ content-script protocol. Tagged with a unique prefix so
-// we never confuse Sonomos messages with anything else on window.postMessage.
-// Request/response, matched by callId: the shim posts CAPTURE (holding the
+// we never confuse Sonomos messages with anything else a page might post.
+// Request/response, matched by callId: the shim sends CAPTURE (holding the
 // page's request; `requestB64` is the synthesized raw HTTP request) and the
 // content script answers with VERDICT once the desktop app returns one. The
 // shim enforces on that verdict — send as held, send the rebuilt request, or
 // block. Redaction itself happens in the desktop app; the shim only applies
 // the result.
+//
+// All of it, except the one-time handshake, travels over a MessagePort that
+// only those two scripts hold — NOT over `window.postMessage`, which any page
+// script can call. The handshake is PORT_OFFER: one window message at
+// document_start that carries the port to the shim, which acknowledges with
+// PORT_BOUND on the port itself. After that the shim listens to nothing on
+// `window`. See content/shim.js ("the private channel").
 export const PAGE_MSG = Object.freeze({
   CAPTURE: 'SONOMOS_CAPTURE',
   VERDICT: 'SONOMOS_VERDICT',
@@ -571,5 +578,9 @@ export const PAGE_MSG = Object.freeze({
   // document_start and re-pushed whenever they change. The shim holds working
   // defaults until (and if) this ever arrives — it must never wait on config
   // to enforce.
-  CONFIG: 'SONOMOS_CONFIG'
+  CONFIG: 'SONOMOS_CONFIG',
+  // The handshake (see above): the offer travels on `window`, the
+  // acknowledgement on the port.
+  PORT_OFFER: 'SONOMOS_PORT_OFFER',
+  PORT_BOUND: 'SONOMOS_BOUND'
 });

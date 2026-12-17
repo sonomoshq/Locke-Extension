@@ -231,10 +231,12 @@ catalog list; every other cross-origin request is ordinary capture, held and
 classified like any other.
 
 ### Isolated-world `content-script.js` — the same patterns
-**Why:** receives the held request from `shim.js` via
-`window.postMessage` (page world → content script bridge),
-round-trips it through the service worker, and answers the shim with
-the verdict. Must match the shim's host list exactly.
+**Why:** receives the held request from `shim.js` over a private
+`MessagePort` (page world → content script bridge; the port is handed
+over once, in a single `window.postMessage` at `document_start`, and
+nothing else on `window` is read), round-trips it through the service
+worker, and answers the shim with the verdict. Must match the shim's
+host list exactly.
 
 ## What we deliberately don't have
 

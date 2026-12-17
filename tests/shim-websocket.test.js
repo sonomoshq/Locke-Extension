@@ -11,6 +11,8 @@ import { strict as assert } from 'node:assert';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 
+import { FakeWindow, MessageEvent, MessagePort, TestEvent, cloneIntoRealm } from './helpers/page-channel.js';
+
 const SHIM_SRC = await readFile(new URL('../content/shim.js', import.meta.url), 'utf8');
 const GROK = JSON.parse(await readFile(new URL('./fixtures/grok-ws-send.json', import.meta.url), 'utf8'));
 const GROK_URL = GROK.frames[0].url;
@@ -50,11 +52,16 @@ function makeFakeWebSocket() {
   };
 }
 
+// The shim and the content script talk over a MessagePort handed over once in a
+// window message (content/shim.js, "the private channel"). After loading the
+// shim this harness plays the content script: it offers a port, serves captures
+// on it, and sends the config down it. `postMessage` (extra) is the old name
+// for "the channel refuses to send" and now makes the shim's PORT refuse.
 function makeWorld(onCapture, { page = 'https://grok.com/', config = {}, extra = {}, postMessage = null } = {}) {
-  const listeners = [];
   const logs = [];
   const captures = [];
   const unchecked = [];
+  const fakeWindow = new FakeWindow();
   let inner = null;
   const record = (level) => (...args) => { logs.push({ level, line: args.join(' ') }); };
   const u = new URL(page);
@@ -65,28 +72,36 @@ function makeWorld(onCapture, { page = 'https://grok.com/', config = {}, extra =
     SONOMOS_WEB_PROVIDERS: { 'grok.com': 'xai', 'chatgpt.com': 'openai' },
     get top() { return inner; },
     URL, TextEncoder, TextDecoder, btoa, atob,
-    Response, Request, Headers, FormData, Blob, URLSearchParams, ReadableStream, Event, DOMException,
+    Response, Request, Headers, FormData, Blob, URLSearchParams, ReadableStream, Event: TestEvent, MessageEvent, MessagePort, DOMException,
     setTimeout, clearTimeout,
     console: { log: record('log'), warn: record('warn'), debug: record('debug'), error: record('error') },
     fetch: async () => ({ __net: true }),
     WebSocket,
-    addEventListener: (type, fn) => { if (type === 'message') listeners.push(fn); },
-    postMessage: postMessage || ((data) => {
-      if (data && data.type === 'SONOMOS_UNCHECKED') { unchecked.push(data.cause); return; }
-      if (!data || data.type !== 'SONOMOS_CAPTURE') return;
-      captures.push(data);
-      Promise.resolve(onCapture(data, captures.length - 1)).then((verdict) => {
-        const event = { source: inner, data: { type: 'SONOMOS_VERDICT', callId: data.callId, verdict } };
-        for (const fn of listeners) fn(event);
-      });
-    }),
+    addEventListener: fakeWindow.addEventListener,
+    removeEventListener: fakeWindow.removeEventListener,
+    postMessage: () => {},
     ...extra
   };
   sandbox.window = sandbox;
   vm.createContext(sandbox);
   inner = vm.runInContext('window', sandbox);
   vm.runInContext(SHIM_SRC, sandbox, { filename: 'content/shim.js' });
-  for (const fn of listeners) fn({ source: inner, data: { type: 'SONOMOS_CONFIG', config } });
+  const [csEnd, shimEnd] = MessagePort.pair();
+  shimEnd.receiveIn((v) => cloneIntoRealm(sandbox, v));
+  if (postMessage) shimEnd.sendHook = postMessage;
+  csEnd.onmessage = (event) => {
+    const data = event.data;
+    if (data && data.type === 'SONOMOS_UNCHECKED') { unchecked.push(data.cause); return; }
+    if (!data || data.type !== 'SONOMOS_CAPTURE') return;
+    captures.push(data);
+    Promise.resolve(onCapture(data, captures.length - 1)).then((verdict) => {
+      csEnd.postMessage({ type: 'SONOMOS_VERDICT', callId: data.callId, verdict });
+    });
+  };
+  fakeWindow.dispatch(new MessageEvent('message', {
+    data: cloneIntoRealm(sandbox, { type: 'SONOMOS_PORT_OFFER' }), source: inner, ports: [shimEnd]
+  }));
+  csEnd.postMessage({ type: 'SONOMOS_CONFIG', config });
   return { WebSocket, captures, logs, unchecked };
 }
 

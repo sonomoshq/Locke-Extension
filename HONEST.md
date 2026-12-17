@@ -163,10 +163,9 @@ verdict means no send. The residuals we accept and document:
   - *Without data-sharing consent* (where the browser requires it) nothing
     is relayed: catalog prompt paths are refused as before, and every other
     request leaves untouched and unclassified.
-  - *A hostile page can forge its own `coverage`.* It gains nothing it could
-    not get from a pristine `fetch` (the forgeable-channel entry below): the
-    worst a forged `open_web` does is let the classifier decide about the
-    page's own request.
+  - *A hostile page can no longer forge `coverage` or any other message to
+    the extension* (the private-channel entry below). It can still go
+    around the hook with a pristine `fetch`, and then nothing is screened.
 
 - **On three hosts, only a short list of PATHS is screened; every other
   bodied request on those hosts leaves unscreened — attachment uploads
@@ -331,18 +330,53 @@ verdict means no send. The residuals we accept and document:
   nothing to lock, because the popup has no settings UI. Neither was
   wired or removed in the same change; the enterprise deployment docs
   say plainly which keys are enforced and which are accepted and inert.
-- **The page↔shim channel is `window.postMessage` and is forgeable.**
-  A hostile *page* can observe or forge `SONOMOS_CAPTURE` /
-  `SONOMOS_VERDICT` messages, and `SONOMOS_CONFIG` with them — which
-  since the disable set rides that channel means a page can switch
-  *itself* out of scope. We accept this: the channel carries no
-  secret, and the worst any of it can do is downgrade to "send the
-  original" — which a hostile page could already do by issuing the
-  request through a transport we don't hook, at lower cost than
-  forging anything. It can never read anything, force a redacted body
-  to leak, or put a host we do not ship *into* scope. On a
-  cooperative site this is a non-issue; on a hostile one there is
-  nothing to gain.
+- **The page↔shim channel is private now. The page can still go around the
+  shim.** `[changed 2026-12-16; this entry used to say the channel was
+  forgeable — review finding R9-1]` The shim runs in the page's own
+  JavaScript world, so anything running in the page shares its globals. The
+  settings, the verdicts and the "sent unchecked" tally used to travel on
+  `window.postMessage`, which every script in the page can call. A site
+  script, a bookmarklet or the DevTools console could post a fake settings
+  message and switch screening off for that tab.
+
+  What happens now. At the start of the page, before any page script runs,
+  the extension's content script hands the shim a private connection (a
+  `MessagePort`) in one message. The shim keeps it in a closure, swallows
+  that message so no page listener sees it, and then stops listening to
+  `window` altogether. After that the page can post whatever it likes; the
+  shim is not listening. The browser functions the shim uses on that path
+  (and `JSON`, timers, `btoa`/`atob`) were captured at the same moment, so a
+  page that replaces them later changes nothing. Messages are copied into
+  plain objects first, so a page that writes to `Object.prototype` cannot
+  fill in a field a real message left out. The catalog lists the shim reads
+  are copied once and removed from the page's globals. The per-request state
+  of the XHR hook lives in a private table, not on the page's XHR object.
+  Both the Chromium and the Firefox build use the same code. If the
+  connection never arrives, the shim holds the request and then blocks it
+  (`verdict-channel-failed`); if the settings never arrive it keeps the
+  screening defaults. Nothing in the failure paths turns screening off.
+
+  What this does **not** do:
+  - *DevTools can still reach the extension's own context.* In Chrome, Edge
+    and Firefox the DevTools console can switch to the extension's content
+    script and run code there, with the extension's own powers, and a person
+    at DevTools can pause scripts. That is the same as being the extension.
+    Nothing inside the extension can prevent it. On a team-locked PC the
+    installer can optionally turn DevTools off by browser policy; that is a
+    separate switch, off by default.
+  - *The hook can still be walked around.* The `fetch`, XHR and WebSocket
+    hooks sit in the page. A page can take an untouched `fetch` from a new
+    iframe, or use a transport we do not hook. That has always been so.
+  - *A frame the page creates and scripts before the extension is injected
+    into it* is not covered by the "before any page script" argument. In such
+    a frame the page already holds that frame's untouched `fetch`.
+  - *The rest of the shim still uses ordinary built-ins* (`Map`, `Set`,
+    `Promise`, `URL`, `Headers` …). A page that replaces those can break or
+    confuse the shim. We captured the functions on the channel and the few
+    the screening decisions lean on; we did not rewrite 5,000 lines of shim
+    around private copies of everything.
+  - `SONOMOS_DEBUG = true` in the page still turns on the shim's debug log
+    lines. It changes no decision.
 - **Capture coverage is `fetch`, `XMLHttpRequest` and outgoing
   `WebSocket` frames.** Each frame a page passes to `WebSocket.send()` is
   held and screened like a fetch body (Grok web sends every prompt that
@@ -434,7 +468,7 @@ verdict means no send. The residuals we accept and document:
   a request before its first document is committed can still slip past
   there; a browser older than those versions ignores the keys silently;
   and none of this is a defence against a *hostile* page, which can
-  always reach a pristine `fetch` (see the forgeable-channel bullet
+  always reach a pristine `fetch` (see the private-channel bullet
   above) — it is a defence against a cooperative site whose upload or
   worker-ish path happens to live in one of these frames.
 - **Injecting into a frame is not the same as being able to ask about

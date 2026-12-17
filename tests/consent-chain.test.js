@@ -7,6 +7,8 @@ import { strict as assert } from 'node:assert';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 
+import { FakeWindow, makeBrowserClasses, cloneIntoRealm } from './helpers/page-channel.js';
+
 const read = p => readFile(new URL(`../${p}`, import.meta.url), 'utf8');
 const GENERATED = await read('content/web-surfaces.generated.js');
 const SHIM = await read('content/shim.js');
@@ -22,7 +24,11 @@ const BODY = JSON.stringify({ messages: [{ content: { content_type: 'text', part
 const tick = () => new Promise(r => setTimeout(r, 15));
 
 function chain({ id, userAgent, firefox = false, consentRecord = null, managed = null }) {
-  const csListeners = [], shimListeners = [], relayed = [], netCalls = [];
+  const relayed = [], netCalls = [];
+  // The two scripts talk over a MessagePort handed across in one window message
+  // (content/shim.js, "the private channel"); each world has its own classes.
+  const fakeWindow = new FakeWindow();
+  const pageClasses = makeBrowserClasses(), extClasses = makeBrowserClasses();
   const location = { href: 'https://chat.openai.com/', origin: 'https://chat.openai.com', hostname: 'chat.openai.com' };
   const storage = {
     local: { get: async () => ({ dataSharingConsent: consentRecord }) },
@@ -44,21 +50,28 @@ function chain({ id, userAgent, firefox = false, consentRecord = null, managed =
   const csSandbox = {
     location, navigator: { userAgent },
     console: { log() {}, warn() {}, debug() {}, error() {} },
-    addEventListener: (t, fn) => { if (t === 'message') csListeners.push(fn); },
-    postMessage: data => { for (const fn of shimListeners) fn({ source: shimWin, data }); },
+    addEventListener() {},
+    postMessage: (data, origin, transfer = []) => {
+      const ports = transfer.map(p => pageClasses.MessagePort.adopt(p));
+      for (const p of ports) p.receiveIn(v => cloneIntoRealm(shimSandbox, v));
+      fakeWindow.dispatch(new pageClasses.MessageEvent('message', { data: cloneIntoRealm(shimSandbox, data), source: shimWin, ports }));
+    },
+    MessageChannel: class { constructor() { [this.port1, this.port2] = extClasses.MessagePort.pair(); this.port1.receiveIn(v => cloneIntoRealm(csSandbox, v)); } },
+    setTimeout, clearTimeout,
     ...(firefox ? { browser: { runtime, storage }, chrome: { runtime: { lastError: null, sendMessage() {} } } } : { chrome: { runtime, storage } })
   };
   csSandbox.window = csSandbox;
   vm.createContext(csSandbox);
-  const csWin = vm.runInContext('window', csSandbox);
 
   const shimSandbox = {
     location, navigator: { userAgent },
-    URL, TextEncoder, TextDecoder, btoa, atob, Response, Request, Headers, FormData, Blob, URLSearchParams, ReadableStream, Event,
+    URL, TextEncoder, TextDecoder, btoa, atob, Response, Request, Headers, FormData, Blob, URLSearchParams, ReadableStream,
+    Event: pageClasses.TestEvent, MessageEvent: pageClasses.MessageEvent, MessagePort: pageClasses.MessagePort,
     setTimeout, clearTimeout, console: csSandbox.console,
     fetch: async (...a) => { netCalls.push(a); return { __net: true }; },
-    addEventListener: (t, fn) => { if (t === 'message') shimListeners.push(fn); },
-    postMessage: data => { for (const fn of csListeners) fn({ source: csWin, data }); }
+    addEventListener: fakeWindow.addEventListener,
+    removeEventListener: fakeWindow.removeEventListener,
+    postMessage() {}
   };
   Object.defineProperty(shimSandbox, 'top', { get: () => shimWin });
   shimSandbox.window = shimSandbox;

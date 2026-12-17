@@ -8,6 +8,18 @@ strict SemVer.
 
 ## [Unreleased]
 
+- **A page can no longer switch the extension off for its own tab.** The
+  extension used to take its settings, and the screening verdicts, from
+  `window.postMessage`, which any script in the page can call. Someone with
+  the DevTools console open, or a `javascript:` bookmarklet, could post a fake
+  "off" message to a chat site and stop screening in that tab (review finding
+  R9-1). Now the extension hands its page script one private connection when
+  the page starts and the page script listens to nothing else. If the
+  connection does not arrive, requests are held and then blocked, never sent.
+  Chrome, Edge and Firefox use the same code. Not fixed, and said plainly in
+  `HONEST.md`: DevTools can still run code inside the extension's own
+  context, and a page can still go round the hook with an untouched `fetch`.
+
 - **Org-granted data-sharing consent (Firefox).** New managed keys
   `orgDataConsent` and `orgTechnicalConsent`. When enterprise policy sets
   `orgDataConsent` to true (read only from `storage.managed`), the Firefox

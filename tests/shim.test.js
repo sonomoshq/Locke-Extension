@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 
+import { FakeWindow, MessageEvent, MessagePort, TestEvent, cloneIntoRealm } from './helpers/page-channel.js';
 import { DEFAULTS } from '../shared/constants.js';
 import {
   RELAY_FAILURES_PROVING_NO_SCREEN,
@@ -33,46 +34,30 @@ const CHAT_INIT = { method: 'POST', headers: { 'content-type': 'application/json
 // 4s to 22s and — worse — meant a hundred tests were quietly exercising the
 // "config never arrives" path instead of the one users are on. Tests about the
 // race itself pass `{ settleConfig: false }` and drive the timing themselves.
-function makeWorld(onCapture, extraGlobals = {}, { settleConfig = true, documentOrigin = null } = {}) {
+//
+// The page ⇄ shim channel is a MessagePort the content script hands over once
+// (content/shim.js, "the private channel"). After the shim loads, this harness
+// plays the content script: it offers a port in a window message, answers
+// captures on the port, and `deliver()` sends config down it. `bind: false`
+// leaves the shim with no port at all, for tests of the handshake itself.
+// `extraGlobals.postMessage` is the old way to say "the channel refuses to
+// send"; it is kept, and now makes the shim's PORT refuse.
+function makeWorld(onCapture, extraGlobals = {}, { settleConfig = true, documentOrigin = null, bind = true } = {}) {
   const netCalls = [];   // arguments the original (held) fetch was released with
-  const listeners = [];  // the shim's window message listeners
   const logs = [];       // every diagnostic line the shim emitted
   const unchecked = [];  // SONOMOS_UNCHECKED tallies the shim posted
+  const windowPosts = []; // everything the shim posted to `window` (nothing, now)
+  const fakeWindow = new FakeWindow();
   let innerWindow = null; // the context's OWN view of `window` (vm global proxy)
+  let portRefuses = null;
 
   // The diagnostics are a contract, so the harness captures them the way a
   // devtools console would rather than letting them escape to the test output.
   const record = (level) => (...args) => { logs.push({ level, line: args.join(' ') }); };
   const fakeConsole = { log: record('log'), warn: record('warn'), debug: record('debug'), error: record('error') };
 
-  // The origin of the DOCUMENT this window holds, which is not always the
-  // origin of its URL — see makeFrameWorld. Assigned once the sandbox exists,
-  // because `extraGlobals` may replace `location`.
-  let docOrigin = null;
-
-  // postMessage's second argument is not decoration, and this harness used to
-  // ignore it. Two browser behaviours decide whether the shim's capture ever
-  // reaches the content script, and both end the round trip:
-  //   an unparseable targetOrigin THROWS SyntaxError — `location.origin` reads
-  //     the string 'null' in every opaque-origin frame, and 'null' is not a
-  //     URL;
-  //   one that parses but names an origin the receiving DOCUMENT does not have
-  //     is silently DROPPED — a sandboxed frame at a catalog URL reads the real
-  //     origin off `location` while its document's origin is opaque.
-  // Only the throw is visible to the sender; the drop just never answers.
-  function deliverable(targetOrigin) {
-    if (targetOrigin === '*') return true;
-    let named;
-    try {
-      named = new URL(String(targetOrigin)).origin;
-    } catch {
-      const err = new Error(`Failed to execute 'postMessage': Invalid target origin '${targetOrigin}'`);
-      err.name = 'SyntaxError';
-      throw err;
-    }
-    // An opaque document origin is same origin with nothing, itself included.
-    return docOrigin !== 'null' && named === docOrigin;
-  }
+  const { postMessage: legacyRefusal, ...restGlobals } = extraGlobals;
+  if (typeof legacyRefusal === 'function') portRefuses = legacyRefusal;
 
   const sandbox = {
     location: {
@@ -90,40 +75,50 @@ function makeWorld(onCapture, extraGlobals = {}, { settleConfig = true, document
     // Realm intrinsics the shim touches.
     URL, TextEncoder, TextDecoder, btoa, atob,
     Response, Request, Headers, FormData, Blob, URLSearchParams, ReadableStream,
-    Event,
+    Event: TestEvent, MessageEvent, MessagePort,
     setTimeout, clearTimeout, console: fakeConsole,
     // The "network": what the page's original fetch would have done.
     fetch: async (...args) => { netCalls.push(args); return { __net: true }; },
-    addEventListener: (type, fn) => { if (type === 'message') listeners.push(fn); },
-    postMessage: (data, targetOrigin) => {
-      if (!deliverable(targetOrigin)) return;
-      if (data && data.type === 'SONOMOS_UNCHECKED') { unchecked.push(data.cause); return; }
-      if (!data || data.type !== 'SONOMOS_CAPTURE') return;
-      Promise.resolve(onCapture(data)).then((verdict) => {
-        // event.source must be what the shim sees as `window` — inside the
-        // vm that's the context's global proxy, not the sandbox object.
-        const event = {
-          source: innerWindow,
-          data: { type: 'SONOMOS_VERDICT', callId: data.callId, verdict }
-        };
-        for (const fn of listeners) fn(event);
-      });
-    },
-    ...extraGlobals
+    addEventListener: fakeWindow.addEventListener,
+    removeEventListener: fakeWindow.removeEventListener,
+    // The shim no longer posts to the window; anything that does is recorded.
+    postMessage: (data) => { windowPosts.push(data); },
+    ...restGlobals
   };
   sandbox.window = sandbox;
-  docOrigin = documentOrigin ?? sandbox.location.origin;
   vm.createContext(sandbox);
   innerWindow = vm.runInContext('window', sandbox);
   vm.runInContext(SHIM_SRC, sandbox, { filename: 'content/shim.js' });
 
+  // The content script's half: offer the port, then serve it.
+  let cs = null;
+  if (bind) {
+    const [csEnd, shimEnd] = MessagePort.pair();
+    shimEnd.receiveIn((v) => cloneIntoRealm(sandbox, v));
+    if (portRefuses) shimEnd.sendHook = portRefuses;
+    csEnd.onmessage = (event) => {
+      const data = event.data;
+      if (data && data.type === 'SONOMOS_UNCHECKED') { unchecked.push(data.cause); return; }
+      if (!data || data.type !== 'SONOMOS_CAPTURE') return;
+      Promise.resolve(onCapture(data)).then((verdict) => {
+        csEnd.postMessage({ type: 'SONOMOS_VERDICT', callId: data.callId, verdict });
+      });
+    };
+    fakeWindow.dispatch(new MessageEvent('message', {
+      data: cloneIntoRealm(sandbox, { type: 'SONOMOS_PORT_OFFER' }),
+      source: innerWindow,
+      ports: [shimEnd]
+    }));
+    cs = csEnd;
+  }
+
   // Deliver a message INTO the shim, the way content-script.js does — used to
   // push SONOMOS_CONFIG.
-  const deliver = (data) => { for (const fn of listeners) fn({ source: innerWindow, data }); };
+  const deliver = (data) => { cs.postMessage(data); };
   // An empty config is a real answer: the channel spoke and named nothing
   // disabled, so every catalog surface stays screened.
-  if (settleConfig) deliver({ type: 'SONOMOS_CONFIG', config: {} });
-  return { sandbox, netCalls, logs, deliver, unchecked };
+  if (settleConfig && bind) deliver({ type: 'SONOMOS_CONFIG', config: {} });
+  return { sandbox, netCalls, logs, deliver, unchecked, fakeWindow, cs, windowPosts, innerWindow };
 }
 
 // A world with the debug lines on, so the healthy-path reasons are assertable.
@@ -832,7 +827,17 @@ function makeXhrWorld(onCapture, { headerSetThrows = false, settleConfig = true,
       return true;
     }
   }
-  return makeWorld(onCapture, { XMLHttpRequest: FakeXHR, ...extraGlobals }, { settleConfig });
+  // The hook keeps its per-request state in a WeakMap the page cannot see (it
+  // used to be a property on the XHR object). A recording subclass lets the few
+  // tests that inspect that state read it back.
+  const spies = [];
+  class SpyWeakMap extends WeakMap { constructor() { super(); spies.push(this); } }
+  const world = makeWorld(onCapture, { XMLHttpRequest: FakeXHR, WeakMap: SpyWeakMap, ...extraGlobals }, { settleConfig });
+  world.xhrState = (xhr) => {
+    for (const map of spies) { const v = map.get(xhr); if (v) return v; }
+    return undefined;
+  };
+  return world;
 }
 
 test('XHR: allow releases the held body; the raw request carries the page headers', async () => {
@@ -4352,7 +4357,13 @@ for (const decision of ['allow', 'block']) {
 
 test('generation: a stale asynchronous XHR failure cannot block a reopened successor', async () => {
   const answers = [];
-  const { sandbox } = makeXhrWorld(() => new Promise(resolve => answers.push(resolve)));
+  // The old generation's branch fails after its verdict arrives: a redact
+  // verdict makes it decode the rebuilt request, and the page-realm `atob`
+  // throws. (The failure used to be a verdict object with a throwing getter;
+  // verdicts now arrive as plain copies, so it is staged this way instead.)
+  const { sandbox } = makeXhrWorld(() => new Promise(resolve => answers.push(resolve)), {
+    extraGlobals: { atob: () => { throw new Error('asynchronous verdict failure'); } }
+  });
   const xhr = new sandbox.XMLHttpRequest();
   xhr.open('POST', AI_URL);
   xhr.send('old');
@@ -4361,7 +4372,7 @@ test('generation: a stale asynchronous XHR failure cannot block a reopened succe
   xhr.open('POST', AI_URL + '?successor');
   xhr.send('new');
   await waitFor(() => answers.length === 2);
-  answers[0]({ get ok() { throw new Error('asynchronous verdict failure'); } });
+  answers[0](rebuiltVerdict(['POST /backend-api/conversation HTTP/1.1', 'Host: chat.openai.com'], 'x'));
   await new Promise(resolve => setTimeout(resolve, 20));
 
   assert.equal(xhr.sent.length, 0);
@@ -4423,11 +4434,12 @@ for (const [userAgent, pushFalse] of [['Mozilla/5.0 Firefox/140.0', false], ['Mo
 
 test('pre-consent XHR does not copy headers or serialize a body before consent', async () => {
   let captures = 0;
-  const { sandbox, deliver } = makeXhrWorld(() => { captures++; return allowVerdict; }, { extraGlobals: { navigator: { userAgent: 'Mozilla/5.0 Firefox/140.0' } } });
+  const { sandbox, deliver, xhrState } = makeXhrWorld(() => { captures++; return allowVerdict; }, { extraGlobals: { navigator: { userAgent: 'Mozilla/5.0 Firefox/140.0' } } });
   const xhr = new sandbox.XMLHttpRequest();
   xhr.open('POST', AI_URL, true);
   xhr.setRequestHeader('Authorization', 'private');
-  assert.equal(xhr.__sonomos.headers.authorization, undefined);
+  assert.equal(xhrState(xhr).headers.authorization, undefined);
+  assert.equal(xhr.__sonomos, undefined, 'the hook keeps no state on the page-visible object');
   xhr.send('private health information');
   assert.equal(xhr.sonomosBlockReason, 'data-consent-required');
   assert.equal(captures, 0);
@@ -4451,14 +4463,14 @@ test('pre-consent upload classification reads header names without reading any v
 });
 
 test('pre-consent XHR object-write POST remains in scope without storing header values', () => {
-  const { sandbox } = makeXhrWorld(() => allowVerdict, { extraGlobals: { navigator: { userAgent: 'Mozilla/5.0 Firefox/140.0' } } });
+  const { sandbox, xhrState } = makeXhrWorld(() => allowVerdict, { extraGlobals: { navigator: { userAgent: 'Mozilla/5.0 Firefox/140.0' } } });
   const xhr = new sandbox.XMLHttpRequest();
   xhr.open('POST', 'https://storage.example/upload', true);
   xhr.setRequestHeader('x-goog-upload-command', 'private-metadata');
   xhr.send('private health data');
   assert.equal(xhr.sent.length, 0);
   assert.equal(xhr.sonomosBlockReason, 'data-consent-required');
-  assert.ok(!JSON.stringify(xhr.__sonomos.headers).includes('private-metadata'));
+  assert.ok(!JSON.stringify(xhrState(xhr).headers).includes('private-metadata'));
 });
 
 // ── before the first config the consent value is only a default ──────────────
@@ -4618,14 +4630,15 @@ test('pre-consent classification never consumes single-use header iterators', as
 });
 
 test('pre-consent XHR keeps only routing metadata, not query credentials', () => {
-  const { sandbox } = makeXhrWorld(() => allowVerdict, { extraGlobals: { navigator: { userAgent: 'Firefox/140.0' } } });
+  const { sandbox, xhrState } = makeXhrWorld(() => allowVerdict, { extraGlobals: { navigator: { userAgent: 'Firefox/140.0' } } });
   const xhr = new sandbox.XMLHttpRequest();
   xhr.open('POST', 'https://user:secret@storage.example/upload?token=private#health', true);
-  assert.equal(xhr.__sonomos.url.search, '');
-  assert.equal(xhr.__sonomos.url.hash, '');
-  assert.equal(xhr.__sonomos.url.username, '');
-  assert.equal(xhr.__sonomos.url.password, '');
-  assert.equal(xhr.__sonomos.url.pathname, '/upload');
+  const state = xhrState(xhr);
+  assert.equal(state.url.search, '');
+  assert.equal(state.url.hash, '');
+  assert.equal(state.url.username, '');
+  assert.equal(state.url.password, '');
+  assert.equal(state.url.pathname, '/upload');
 });
 
 // ── images (Nate, 2026-10-06: images and NSFW are V1.X) ─────────────

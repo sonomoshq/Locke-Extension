@@ -4,6 +4,8 @@ import { strict as assert } from 'node:assert';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 
+import { MessagePort, cloneIntoRealm } from './helpers/page-channel.js';
+
 // content/content-script.js is the isolated-world half of the capture chain.
 // It is three things, and all of them are boundaries:
 //
@@ -12,8 +14,10 @@ import vm from 'node:vm';
 //      in a null verdict, because the shim reads null as "block". A branch that
 //      answered nothing would leave the page hanging forever; one that answered
 //      a truthy verdict on a failure would SEND an unscreened body.
-//   2. the TRUST test. `event.source !== window` is what stops an embedded
-//      frame posting captures in, or draining verdicts out.
+//   2. the TRUST test. The two halves talk over a MessagePort handed to the
+//      shim in one window message; the content script listens to NOTHING on
+//      `window`, so a page (or an embedded frame) cannot post a capture in or
+//      read a verdict out.
 //   3. the SETTINGS bridge. A MAIN-world script has no extension APIs, so the
 //      shim's config is read here and posted across, admin policy winning.
 //
@@ -55,9 +59,12 @@ const plain = (v) => JSON.parse(JSON.stringify(v));
 function makeWorld({ dialect = 'chromium', relay, local = {}, session = {}, managed = null, userAgent = '',
                     consentRecord = { version: 1, granted: true, technical: false },
                     location = { origin: 'https://chat.openai.com', href: 'https://chat.openai.com/' },
-                    documentOrigin = null, extensionId = undefined } = {}) {
-  const posted = [];       // everything the content script posted to the page
-  const listeners = [];    // its window message listeners
+                    documentOrigin = null, extensionId = undefined, autoBind = true } = {}) {
+  const posted = [];       // everything the content script sent the shim over the port
+  const listeners = [];    // its window message listeners (there should be none)
+  const windowPosts = [];  // everything it posted to `window`: only the port offers
+  const offers = [];       // the ports it offered
+  let shimEnd = null;      // the shim's end of the adopted port, once bound
   const relayed = [];      // everything it handed the service worker
   const logs = [];
   const answer = relay || (async () => VERDICT);
@@ -165,12 +172,26 @@ function makeWorld({ dialect = 'chromium', relay, local = {}, session = {}, mana
     navigator: { userAgent },
     console: { log: record('log'), warn: record('warn'), debug: record('debug'), error: record('error') },
     addEventListener: (type, fn) => { if (type === 'message') listeners.push(fn); },
-    postMessage: (data, targetOrigin) => {
+    // The shim's side of the handshake: take the offered port, and (unless a
+    // test is driving the handshake itself) answer SONOMOS_BOUND on it.
+    postMessage: (data, targetOrigin, transfer) => {
       if (!deliverable(targetOrigin)) return;
-      posted.push({ data, targetOrigin });
+      windowPosts.push({ data, targetOrigin, transfer });
+      if (data && data.type === 'SONOMOS_PORT_OFFER' && transfer && transfer[0]) {
+        offers.push(transfer[0]);
+        if (autoBind && shimEnd === null) bind(transfer[0]);
+      }
     },
+    MessageChannel: class { constructor() { [this.port1, this.port2] = MessagePort.pair(); this.port1.receiveIn((v) => cloneIntoRealm(sandbox, v)); } },
+    setTimeout,
+    clearTimeout,
     ...namespace
   };
+  function bind(port) {
+    shimEnd = port;
+    port.onmessage = (event) => { posted.push({ data: event.data, targetOrigin: undefined }); };
+    port.postMessage({ type: 'SONOMOS_BOUND' });
+  }
   sandbox.window = sandbox;
   vm.createContext(sandbox);
   const innerWindow = vm.runInContext('window', sandbox);
@@ -178,8 +199,12 @@ function makeWorld({ dialect = 'chromium', relay, local = {}, session = {}, mana
     vm.runInContext(source, sandbox, { filename: path });
   }
 
-  // Post a message INTO the isolated world the way the MAIN-world shim does.
-  const fromPage = (data, source = innerWindow) => {
+  // Send a message INTO the isolated world the way the MAIN-world shim does:
+  // on the private port.
+  const fromPage = (data) => { shimEnd.postMessage(data); };
+  // What a PAGE can do: post to `window`. The content script has no listener
+  // there, so this reaches nothing.
+  const fromWindow = (data, source = innerWindow) => {
     for (const fn of listeners) fn({ source, data });
   };
   const verdicts = () => posted.filter((p) => p.data?.type === 'SONOMOS_VERDICT');
@@ -189,7 +214,8 @@ function makeWorld({ dialect = 'chromium', relay, local = {}, session = {}, mana
     stored.dataSharingConsent = record;
     storageChanged({ dataSharingConsent: { newValue: record } }, 'local');
   };
-  return { sandbox, posted, relayed, logs, fromPage, verdicts, configs, warning, innerWindow, changeConsent };
+  return { sandbox, posted, relayed, logs, fromPage, fromWindow, verdicts, configs, warning, innerWindow, changeConsent,
+    windowListeners: listeners, windowPosts, offers, bind, shimEnd: () => shimEnd };
 }
 
 for (const dialect of ['chromium', 'firefox']) {
@@ -338,15 +364,17 @@ for (const dialect of ['chromium', 'firefox']) {
 
 // ── the trust test ─────────────────────────────────────────────────
 
-test('content-script: a message from anything but this window is ignored', async () => {
+test('content-script: a capture posted to the window — by the page or a frame — is ignored', async () => {
   const world = makeWorld();
-  // An embedded frame posting into the top document. If this were relayed, a
-  // frame we do not cover could push captures through our chain; if the
-  // verdict came back, it could observe them.
+  // A page (or an embedded frame) posting into the document. If this were
+  // relayed, the page could push captures through our chain and read the
+  // verdict, and a frame we do not cover could do the same.
   await settle();
-  world.fromPage(capture(), { notThisWindow: true });
+  world.fromWindow(capture());
+  world.fromWindow(capture(), { notThisWindow: true });
   await settle();
 
+  assert.equal(world.windowListeners.length, 0, 'the content script listens to nothing on window');
   assert.deepEqual(world.relayed, [], 'nothing may reach the service worker');
   assert.deepEqual(world.verdicts(), [], 'and nothing may be answered');
 });

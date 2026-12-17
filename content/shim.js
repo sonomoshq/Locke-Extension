@@ -9,7 +9,7 @@
 // v3 wire (the parse-and-reconstruct redesign): the shim parses NOTHING. It
 // captures the exact body bytes the page is about to send, SYNTHESIZES a raw
 // HTTP/1.1 request (request line + Host + the headers the page set + body) and
-// ships those bytes — base64, because the message chain crosses postMessage /
+// ships those bytes — base64, because the message chain crosses a MessagePort /
 // runtime messaging. The verdict comes back as a receipt:
 //   allow  → release the held request unchanged
 //   redact → the receipt carries a WHOLE rebuilt raw request; we split it at
@@ -120,13 +120,140 @@
 (() => {
   'use strict';
 
+  // ── the page must not be able to give this script orders ────────────────
+  //
+  // This script runs in the page's own JavaScript world, so anything the page
+  // does (a site script, a bookmarklet, the DevTools console) shares its
+  // globals. Two things follow, and this block is the answer to both. It runs
+  // first, at document_start, before any page code exists.
+  //
+  // 1. NOTHING THAT WEAKENS SCREENING IS ACCEPTED FROM THE PAGE. Settings,
+  //    verdicts and "unchecked" tallies used to travel on `window.postMessage`,
+  //    which every script in the page can call, so a page could post
+  //    `SONOMOS_CONFIG` and switch screening off for its own tab (review
+  //    finding R9-1). They now travel over a MessagePort that the content
+  //    script hands us ONCE, below (see "the private channel"). The port is
+  //    held in a closure; there is no global, DOM attribute or event the page
+  //    could reach it by.
+  // 2. THE FUNCTIONS THE CHANNEL USES ARE CAPTURED NOW. A page can replace
+  //    `window.addEventListener`, `MessagePort.prototype.postMessage`, the
+  //    getters on `MessageEvent.prototype` (the way a forged `data` would be
+  //    slipped in under a real port message), `JSON`, `setTimeout`, `btoa` and
+  //    so on. The names below shadow the globals for the whole file, so every
+  //    later use is the browser's own function as it was at document_start.
+  //
+  // WHAT THIS DOES NOT DO, and it must not be read as more: the rest of this
+  // file still uses the ordinary built-ins (`Map`, `Set`, `Promise`, `URL`, …),
+  // and the hooks on `fetch` / `XMLHttpRequest` / `WebSocket` can still be
+  // walked around by a page that takes a pristine copy from a fresh iframe.
+  // That has always been so; HONEST.md says it. Code run from DevTools in the
+  // EXTENSION's own context, or a paused script, is out of reach of anything
+  // here too. If something here goes wrong the answer is always "keep
+  // screening": a missing channel holds and then blocks, never "off".
+  const {
+    setTimeout, clearTimeout, Date, JSON, btoa, atob,
+    reflectApply, isArray, ownProp, keysOf, objectCreate, weakGet, weakSet,
+    listen, unlisten, stopEvent, eventData, eventPorts, eventSource,
+    portSend, portListen, portClose, channelUsable
+  } = (() => {
+    const g = globalThis;
+    const w = g.window || g;
+    const bindFn = Function.prototype.bind;
+    // uncurry(f)(thisArg, ...args) === f.call(thisArg, ...args), through the
+    // internal [[Call]] of the functions captured here — not through the
+    // `call` / `apply` / `bind` PROPERTIES a page could later replace.
+    const uncurry = bindFn.bind(Function.prototype.call);
+    const rApply = g.Reflect.apply;
+    const descriptor = (proto, name) => {
+      try { return Object.getOwnPropertyDescriptor(proto, name) || null; } catch { return null; }
+    };
+    const getterOf = (proto, name) => { const d = descriptor(proto, name); return d && d.get; };
+    const dateNow = g.Date.now;
+    const out = {
+      setTimeout: g.setTimeout,
+      clearTimeout: g.clearTimeout,
+      Date: Object.freeze({ now: () => dateNow() }),
+      JSON: Object.freeze({ parse: g.JSON.parse, stringify: g.JSON.stringify }),
+      btoa: g.btoa,
+      atob: g.atob,
+      reflectApply: rApply,
+      isArray: Array.isArray,
+      ownProp: uncurry(Object.prototype.hasOwnProperty),
+      keysOf: Object.keys,
+      objectCreate: Object.create,
+      weakGet: uncurry(WeakMap.prototype.get),
+      weakSet: uncurry(WeakMap.prototype.set),
+      channelUsable: false
+    };
+    // The page-facing channel pieces. All of them exist in every browser that
+    // can run this extension; if one does not, `channelUsable` stays false, no
+    // port is ever accepted, and every held request is blocked — the failure is
+    // closed, not open.
+    try {
+      const add = w.addEventListener;
+      const remove = w.removeEventListener;
+      const stop = g.Event.prototype.stopImmediatePropagation;
+      const dataGet = getterOf(g.MessageEvent.prototype, 'data');
+      const portsGet = getterOf(g.MessageEvent.prototype, 'ports');
+      const sourceGet = getterOf(g.MessageEvent.prototype, 'source');
+      const portProto = g.MessagePort.prototype;
+      const post = portProto.postMessage;
+      const close = portProto.close;
+      const setOnMessage = descriptor(portProto, 'onmessage') && descriptor(portProto, 'onmessage').set;
+      if ([add, remove, stop, dataGet, portsGet, sourceGet, post, close, setOnMessage].every((f) => typeof f === 'function')) {
+        out.listen = (type, fn, capture) => rApply(add, w, [type, fn, capture === true]);
+        out.unlisten = (type, fn, capture) => rApply(remove, w, [type, fn, capture === true]);
+        out.stopEvent = (event) => rApply(stop, event, []);
+        out.eventData = (event) => rApply(dataGet, event, []);
+        out.eventPorts = (event) => rApply(portsGet, event, []);
+        out.eventSource = (event) => rApply(sourceGet, event, []);
+        out.portSend = (port, message) => rApply(post, port, [message]);
+        out.portListen = (port, fn) => rApply(setOnMessage, port, [fn]);
+        out.portClose = (port) => rApply(close, port, []);
+        out.channelUsable = true;
+      }
+    } catch { /* leave channelUsable false */ }
+    const refuse = () => { throw new Error('private channel unavailable'); };
+    for (const name of ['listen', 'unlisten', 'stopEvent', 'eventData', 'eventPorts', 'eventSource',
+      'portSend', 'portListen', 'portClose']) {
+      if (typeof out[name] !== 'function') out[name] = refuse;
+    }
+    return out;
+  })();
+
   // Web surfaces to capture, from shared/ai-surfaces.json (→ web_hosts) — our
-  // vendored copy of the shared surface catalog — injected as a global by
+  // vendored copy of the shared surface catalog — injected as globals by
   // content/web-surfaces.generated.js: this MAIN-world
   // shim is a classic content script and can't import ES modules. Run
   // `npm run generate` to refresh.
+  //
+  // READ ONCE, THEN REMOVED. These globals live in the page's world, so a page
+  // could otherwise rewrite them later (empty the capture-path table, say, and
+  // so change what each request is treated as). Everything below uses these
+  // private copies; the globals are deleted at the end of the snapshot. The
+  // isolated-world content script loads its own copy of the file and is not
+  // affected.
+  const CATALOG = (() => {
+    const g = globalThis;
+    const copy = (v, fallback) => {
+      try { return v === undefined ? fallback : JSON.parse(JSON.stringify(v)); } catch { return fallback; }
+    };
+    const snap = {
+      hosts: copy(g.SONOMOS_WEB_HOSTS, []),
+      providers: copy(g.SONOMOS_WEB_PROVIDERS, {}),
+      capturePaths: copy(g.SONOMOS_CAPTURE_PATHS, {}),
+      skipSegments: copy(g.SONOMOS_SKIP_PATH_SEGMENTS, []),
+      apiHosts: copy(g.SONOMOS_API_HOSTS, undefined)
+    };
+    for (const name of ['SONOMOS_WEB_HOSTS', 'SONOMOS_WEB_PROVIDERS', 'SONOMOS_CAPTURE_PATHS',
+      'SONOMOS_SKIP_PATH_SEGMENTS', 'SONOMOS_API_HOSTS']) {
+      try { delete g[name]; } catch { /* non-configurable: the private copy is what we use */ }
+    }
+    return snap;
+  })();
+
   const AI_HOSTS = new Set(
-    (globalThis.SONOMOS_WEB_HOSTS || []).map((h) => String(h).replace(/\.+$/, '').toLowerCase())
+    (CATALOG.hosts || []).map((h) => String(h).replace(/\.+$/, '').toLowerCase())
   );
 
   // The ONE definition of "the same host", inline — duplicated here because a
@@ -227,7 +354,7 @@
   // Most-specific entry wins, matched with the same host rule as everything
   // else here, so a narrowed apex cannot be dodged via a subdomain.
   function allowlistFor(host) {
-    const table = globalThis.SONOMOS_CAPTURE_PATHS || {};
+    const table = CATALOG.capturePaths || {};
     const h = String(host || '').replace(/\.+$/, '').toLowerCase();
     let best = null;
     let bestLen = -1;
@@ -244,7 +371,7 @@
   // The global deny-list, matched as complete segment RUNS rather than as
   // substrings, so `/v1/models` is skipped and `/v1/models-and-prompts` is not.
   function skipsPath(segments) {
-    const runs = globalThis.SONOMOS_SKIP_PATH_SEGMENTS || [];
+    const runs = CATALOG.skipSegments || [];
     return runs.some((needle) => {
       if (!Array.isArray(needle) || needle.length === 0) return false;
       if (needle.length > segments.length) return false;
@@ -378,7 +505,7 @@
   // table is gone; both ends read the catalog now, so they agree by
   // construction rather than by two people keeping two lists in step.
   const AI_PROVIDERS = new Map(
-    Object.entries(globalThis.SONOMOS_WEB_PROVIDERS || {})
+    Object.entries(CATALOG.providers || {})
       .map(([h, id]) => [String(h).replace(/\.+$/, '').toLowerCase(), String(id)])
   );
 
@@ -454,16 +581,12 @@
   // which is the fully-screening state: config never gates enforcement here,
   // it only ever removes a host from it.
   //
-  // SUBTRACTIVE, and that is the whole security story. Nothing in this set can
-  // put a host INTO scope — every host already is — so the worst a config can
-  // do is switch screening off, which only the desktop app's own settings
-  // (and a hostile page, below) can reach.
-  //
-  // A hostile page can forge SONOMOS_CONFIG and switch itself off. It gains
-  // nothing: HONEST.md's forgeable-channel bullet already grants that a
-  // hostile page can reach a pristine `fetch`, so "don't screen me" was
-  // always available to it at lower cost than this. The same reasoning the
-  // enforceTimeoutMs knob above already relies on.
+  // SUBTRACTIVE: nothing in this set can put a host INTO scope — every host
+  // already is — so the worst a config can do is switch screening off for a
+  // surface, which only the desktop app's own settings can reach. The config
+  // arrives over the private channel (see "the private channel" below), which
+  // page code cannot post to; a `SONOMOS_CONFIG` posted to `window` by a page
+  // is not listened for.
   let disabledHosts = new Set();
 
   // Same rule as isAiHost — an entry means itself and every subdomain of
@@ -513,9 +636,8 @@
   // disabledHosts above: this can only ever remove a host from scope. AI_HOSTS
   // is generated into the package at build time and the manifest only injects
   // us on those hosts, so no value here reaches a host that was not already in
-  // both. A hostile page can forge SONOMOS_CONFIG and hand itself an allowlist
-  // that excludes it — and gains nothing it did not already have, since
-  // HONEST.md's forgeable-channel bullet already grants it a pristine `fetch`.
+  // both. That is why it must only ever arrive over the private channel: a
+  // forged `SONOMOS_CONFIG` on `window` is ignored.
   let allowedProviders = null;
 
   // Mirrors `maxItems` on the same key in managed-schema.json, and sits well
@@ -1076,10 +1198,9 @@
   // it fires first. Raised from 45 s on 2026-09-07 with the rest of the
   // chain, so one cold pass over a long conversation can finish.
   const DEFAULT_ENFORCE_TIMEOUT_MS = 200_000;
-  // Clamp bounds for a pushed value. A hostile page can post SONOMOS_CONFIG
-  // too; both extremes of this knob are self-harm (a page that wants its
-  // request unscreened can simply not send it), so a sane range is the whole
-  // defence needed.
+  // Clamp bounds for a pushed value. The value comes from the extension over
+  // the private channel, so this is only a sanity range for a bad setting:
+  // too short blocks everything, too long hangs a send for minutes.
   const MIN_ENFORCE_TIMEOUT_MS = 1_000;
   const MAX_ENFORCE_TIMEOUT_MS = 300_000;
   // Matches shared/constants.js MAX_DISABLED_WEB_HOSTS and the caps the native
@@ -1106,8 +1227,9 @@
   // Content-free: only our own closed cause string.
   function noteUncheckedSend(cause) {
     try {
-      // nosemgrep: javascript.browser.security.wildcard-postmessage-configuration.wildcard-postmessage-configuration
-      window.postMessage({ type: 'SONOMOS_UNCHECKED', cause: String(cause).slice(0, 64) }, SAME_WINDOW);
+      // Over the private channel, like everything else. With no channel the
+      // tally is simply not told; the send itself is unaffected.
+      if (workerPort !== null) portSend(workerPort, { type: 'SONOMOS_UNCHECKED', cause: String(cause).slice(0, 64) });
     } catch { /* page gone — the send itself is unaffected */ }
   }
   // Consent is decided by the content script (shared/data-consent.js rules,
@@ -1125,18 +1247,17 @@
   // untouched, AI traffic included — and the popup says Locke is not
   // connected, with a link to the app. Set only by the worker's
   // `lockeNotSetUp` flag via the content script; defaults to false, so a
-  // missing or unreadable flag screens as usual. A page can forge this
-  // message, which gains it nothing: it can always reach a pristine fetch
-  // (HONEST.md, "The page↔shim channel is window.postMessage and is
-  // forgeable").
+  // missing or unreadable flag screens as usual. It arrives only over the
+  // private channel (see "the private channel" below): a page cannot post it.
   let lockeNotSetUp = false;
   let dataConsentGeneration = 0;
 
   // `SONOMOS_DEBUG = true` in this page's devtools console turns the debug
   // lines on for the current page without touching settings — the fastest path
-  // when someone is already staring at a blocked send. A hostile page can set
-  // it too and gains nothing: these lines describe the page's OWN requests, in
-  // shapes it already knows, and console output is not readable from script.
+  // when someone is already staring at a blocked send. This is the one global
+  // the page can still set, and it only turns on log lines: it changes no
+  // screening decision. The lines describe the page's OWN requests, in shapes
+  // it already knows, and console output is not readable from script.
   function debugEnabled() {
     return debugSetting === true || globalThis.SONOMOS_DEBUG === true;
   }
@@ -1269,60 +1390,121 @@
     return out;
   }
 
-  // ── enforce round-trip ──────────────────────────────────────────────────
-  // Send the synthesized raw request (base64) to the content script (isolated
-  // world) and wait for the verdict to come back. It goes out on
-  // window.postMessage tagged with a monotonic callId; the verdict returns on
-  // the same channel matched by that id. capture()/XHR resolve with the
-  // verdict object (the SW's reply) or null on timeout — decide() turns that
-  // into send | redact | block.
+  // ── the private channel to the content script ───────────────────────────
   //
-  // A hostile *page* could forge a verdict, but the worst it can do is
-  // downgrade to "send the original" — which it could already do by just
-  // making the request without us. It can never read anything or force a
-  // redacted body to leak.
+  // Everything between this script and the content script (isolated world)
+  // travels over ONE MessagePort that only the two of them hold:
+  //
+  //   shim → content script   SONOMOS_CAPTURE (the held request, base64)
+  //                           SONOMOS_UNCHECKED (a content-free tally)
+  //   content script → shim   SONOMOS_VERDICT (the answer to a capture)
+  //                           SONOMOS_CONFIG   (settings, consent, "not set up")
+  //
+  // HOW THE PORT GETS HERE. At document_start — before any page script exists
+  // — the content script posts ONE window message, SONOMOS_PORT_OFFER, with the
+  // other end of a fresh MessageChannel transferred along with it. The
+  // listener below was registered before any page code could register one, in
+  // the capture phase, and it calls stopImmediatePropagation(), so no page
+  // listener ever sees the offer or the port. We keep the first offer and
+  // then REMOVE the listener: from that moment this script has no window
+  // `message` listener at all, so there is nothing on `window` for a page to
+  // post a forged config, verdict or "off" to. (A page can still post to the
+  // window; nothing here is listening.)
+  //
+  // The port lives in a closure (`workerPort`). It is not a global, a DOM
+  // attribute, or an event the page can see, and the functions used on it were
+  // captured at the top of this file, so replacing `MessagePort.prototype`
+  // later changes nothing.
+  //
+  // WHAT THIS RELIES ON: the browser running document_start content scripts
+  // before page scripts. That is what "document_start" means, in both
+  // Chromium and Firefox. It does NOT hold for a frame the page itself creates
+  // and scripts before this extension has been injected into it; there the page
+  // already holds the frame's pristine `fetch`, which HONEST.md names.
+  //
+  // FAIL CLOSED. Until a port is bound nothing can be screened, and nothing
+  // is sent: a held request waits for the port (up to BIND_WAIT_MS) and then
+  // blocks as `verdict-channel-failed`. A config that never arrives leaves the
+  // defaults, which screen everything. Nothing about a missing or broken
+  // channel ever turns screening off.
+  //
+  // Every message that arrives on the port is first copied into fresh objects
+  // with no prototype (`scrub`), so a page that has put properties on
+  // `Object.prototype` cannot make a missing field of a real message read as
+  // something it chose.
   let nextCallId = 1;
   const pending = new Map(); // callId → resolve(verdict|null)
 
-  // The `targetOrigin` this channel posts with — '*', deliberately, because
-  // the target is THIS window and no origin string is correct in every frame
-  // the manifest injects us into.
-  //
-  // `location.origin`, which this used to pass, is the origin of the frame's
-  // URL, not of its document, and it is wrong in both directions:
-  //
-  //   about:blank · about:srcdoc · data:  — it reads the STRING 'null', which
-  //     is truthy (so the old `|| '*'` fallback never fired) and is not a
-  //     parseable URL, so postMessage throws SyntaxError. Every held request
-  //     in such a frame failed closed as `verdict-channel-failed`, telling the
-  //     user to reload a frame whose origin is opaque by construction.
-  //   a sandboxed frame at a catalog URL — it reads the REAL origin, but the
-  //     document's origin is opaque, so nothing throws and the message is
-  //     silently DROPPED: the held request sat out the whole enforce timeout
-  //     and blocked as `verdict-timeout`, blaming a desktop app that was fine.
-  //
-  // '*' gives nothing away here. The message never leaves this window; both
-  // ends already drop anything whose `event.source` is not `window`; and
-  // `targetOrigin` filters by the receiving DOCUMENT's origin, not by
-  // listener, so every script in this document could read these posts whatever
-  // we passed. A navigation cannot carry one off either — a queued message
-  // task whose document stops being fully active never runs.
-  //
-  // content/content-script.js posts the other two messages of this protocol
-  // and carries the same constant; tests/constants.test.js pins the pair.
-  const SAME_WINDOW = '*';
+  const PORT_OFFER = 'SONOMOS_PORT_OFFER';
+  const PORT_BOUND = 'SONOMOS_BOUND';
+  // How long a held request waits for the handshake before it is refused. The
+  // handshake is a couple of event-loop turns at document_start, so this is
+  // only ever reached when the content script is not running in this frame.
+  const BIND_WAIT_MS = 10_000;
+  let workerPort = null;
+  let bindWaiters = [];
 
-  window.addEventListener('message', (event) => {
-    if (event.source !== window) return;
-    const d = event.data;
-    if (!d) return;
+  // A structured-cloned message, copied into objects that inherit from nothing.
+  function scrub(value, depth) {
+    if (value === null || typeof value !== 'object') {
+      return typeof value === 'function' || typeof value === 'symbol' ? undefined : value;
+    }
+    if (depth > 16) return undefined;
+    if (isArray(value)) {
+      const copy = [];
+      const n = value.length;
+      for (let i = 0; i < n; i++) copy[i] = scrub(value[i], depth + 1);
+      return copy;
+    }
+    const copy = objectCreate(null);
+    const names = keysOf(value);
+    for (let i = 0; i < names.length; i++) copy[names[i]] = scrub(value[names[i]], depth + 1);
+    return copy;
+  }
+
+  function onPortMessage(event) {
+    let d;
+    try { d = scrub(eventData(event), 0); } catch { return; }
+    if (!d || typeof d !== 'object') return;
     if (d.type === 'SONOMOS_CONFIG') { applyConfig(d.config); return; }
     if (d.type !== 'SONOMOS_VERDICT' || typeof d.callId !== 'number') return;
     const resolve = pending.get(d.callId);
     if (resolve) resolve(d.verdict ?? null);
-  });
+  }
+
+  function bindPort(port) {
+    workerPort = port;
+    portListen(port, onPortMessage);
+    unlisten('message', onWindowMessage, true);
+    // Tell the content script this is the port that counts; it then sends the
+    // current settings.
+    try { portSend(port, { type: PORT_BOUND }); } catch { /* it will offer again */ }
+    const waiters = bindWaiters;
+    bindWaiters = [];
+    for (let i = 0; i < waiters.length; i++) waiters[i]();
+  }
+
+  // The ONLY window message listener this script ever registers. It accepts one
+  // thing: the first offer, from this window, carrying exactly one port.
+  function onWindowMessage(event) {
+    try {
+      if (workerPort !== null) return;
+      if (eventSource(event) !== window) return;
+      const d = eventData(event);
+      if (!d || typeof d !== 'object' || !ownProp(d, 'type') || d.type !== PORT_OFFER) return;
+      const ports = eventPorts(event);
+      if (!ports || ports.length !== 1 || !ports[0]) return;
+      stopEvent(event);
+      bindPort(ports[0]);
+    } catch { /* not ours, or the browser refused: stay unbound — closed */ }
+  }
+
+  if (channelUsable) {
+    try { listen('message', onWindowMessage, true); } catch { /* no listener: never binds — closed */ }
+  }
 
   function applyConfig(config) {
+    // `config` came through `scrub`: own properties only, no prototype.
     if (!config || typeof config !== 'object') return;
     if (typeof config.dataSharingAllowed === 'boolean') {
       dataSharingAllowed = config.dataSharingAllowed;
@@ -1346,9 +1528,11 @@
     // a config push that could not read storage cannot put a surface the user
     // switched off back into scope; an empty array is a real answer ("nothing
     // is off") and does clear it.
-    if (Array.isArray(config.disabledWebHosts)) {
+    if (isArray(config.disabledWebHosts)) {
       const next = new Set();
-      for (const entry of config.disabledWebHosts.slice(0, MAX_DISABLED_HOSTS)) {
+      const list = config.disabledWebHosts;
+      for (let i = 0; i < list.length && i < MAX_DISABLED_HOSTS; i++) {
+        const entry = list[i];
         if (typeof entry !== 'string') continue;
         const host = entry.replace(/\.+$/, '').toLowerCase();
         if (host !== '') next.add(host);
@@ -1360,9 +1544,11 @@
     // means "no restriction", so it clears the allowlist rather than screening
     // nothing. Reading an empty allowlist as "screen nothing" would turn a
     // cleared policy into a silent, total loss of coverage.
-    if (Array.isArray(config.allowedProviders)) {
+    if (isArray(config.allowedProviders)) {
       const next = new Set();
-      for (const entry of config.allowedProviders.slice(0, MAX_ALLOWED_PROVIDERS)) {
+      const list = config.allowedProviders;
+      for (let i = 0; i < list.length && i < MAX_ALLOWED_PROVIDERS; i++) {
+        const entry = list[i];
         if (typeof entry !== 'string') continue;
         const id = entry.trim().toLowerCase();
         if (id !== '') next.add(id);
@@ -1384,6 +1570,16 @@
     });
   }
 
+  // ── enforce round-trip ──────────────────────────────────────────────────
+  // Send the synthesized raw request (base64) to the content script (isolated
+  // world) over the private port and wait for the verdict to come back on it.
+  // It is tagged with a monotonic callId; the verdict returns matched by that
+  // id. capture()/XHR resolve with the verdict object (the SW's reply) or null
+  // on timeout — decide() turns that into send | redact | block.
+  //
+  // The page cannot forge a verdict: the port is not reachable from page code
+  // (see "the private channel" above), and nothing listens on `window`.
+
   // Post the raw request (base64) and resolve with the round-trip's OUTCOME,
   // not just its verdict — `timeout` and `channel-failed` both used to collapse
   // into a bare null, which is precisely the ambiguity that made a blocked send
@@ -1399,32 +1595,34 @@
       // deadline this call is already being judged against.
       const timeoutMs = enforceTimeoutMs;
       let settled = false;
+      let bindTimer = null;
       const finish = (outcome, verdict) => {
         if (settled) return;
         settled = true;
         pending.delete(callId);
         clearTimeout(timer);
+        if (bindTimer !== null) clearTimeout(bindTimer);
         resolve({ outcome, verdict: verdict ?? null, elapsedMs: Date.now() - startedAt, timeoutMs });
       };
       const timer = setTimeout(() => finish('timeout', null), timeoutMs);
       pending.set(callId, (verdict) => finish('verdict', verdict));
-      try {
-        // the receiving DOCUMENT's origin, not by listener, so every script in this
-        // document could read this post whatever we passed; and location.origin throws
-        // or is silently dropped in the opaque-origin frames the manifest opts into.
-        // Deliberate: targetOrigin filters by the receiving DOCUMENT origin, not
-        // by listener, so narrowing it hides nothing; and location.origin throws
-        // or is dropped in the opaque-origin frames the manifest opts into. Full
-        // reasoning at the SAME_WINDOW declaration above.
-        // nosemgrep: javascript.browser.security.wildcard-postmessage-configuration.wildcard-postmessage-configuration
-        window.postMessage(
-          { type: 'SONOMOS_CAPTURE', callId, requestB64, provider: provider || null,
-            coverage: coverage || COVERAGE.CAPTURE_PATH },
-          SAME_WINDOW
-        );
-      } catch {
-        finish('channel-failed', null); // channel gone → no verdict → fail closed
-      }
+      const post = () => {
+        if (settled) return;
+        try {
+          portSend(workerPort, {
+            type: 'SONOMOS_CAPTURE', callId, requestB64, provider: provider || null,
+            coverage: coverage || COVERAGE.CAPTURE_PATH
+          });
+        } catch {
+          finish('channel-failed', null); // channel gone → no verdict → fail closed
+        }
+      };
+      if (workerPort !== null) { post(); return; }
+      // No port yet: wait for the handshake, but not forever. A frame the
+      // content script never reached would otherwise hold the request for the
+      // whole enforce ceiling and then blame the desktop app.
+      bindWaiters.push(post);
+      bindTimer = setTimeout(() => finish('channel-failed', null), Math.min(BIND_WAIT_MS, timeoutMs));
     });
   }
 
@@ -2892,9 +3090,9 @@
   // so read `open_web` here. Same label-wise `*` rule as shared/constants.js.
   // If the generated list did not load (or is empty) the filter cannot be
   // trusted, and unreachableMayPass() refuses: no list, no pass.
-  const API_HOSTS_LOADED = Array.isArray(globalThis.SONOMOS_API_HOSTS)
-    && globalThis.SONOMOS_API_HOSTS.length > 0;
-  const API_HOSTS = (API_HOSTS_LOADED ? globalThis.SONOMOS_API_HOSTS : [])
+  const API_HOSTS_LOADED = Array.isArray(CATALOG.apiHosts)
+    && CATALOG.apiHosts.length > 0;
+  const API_HOSTS = (API_HOSTS_LOADED ? CATALOG.apiHosts : [])
     .map((h) => String(h).replace(/\.+$/, '').toLowerCase()).filter(Boolean);
   function apiLabelMatches(p, l) {
     const star = p.indexOf('*');
@@ -3955,12 +4153,17 @@
   //     already cancelled — which sends content the user just told the page not
   //     to send.
   //
-  // `__sonomos.held` marks the window in which those are true. It is set as the
+  // The state's `held` flag marks the window in which those are true. It is set as the
   // deferred branch begins and cleared by `releaseXhr` the instant the request
   // stops being ours — forwarded, refused, or cancelled — so exactly one of us
   // ever answers a given send.
+  // Per-request state for the XHR hook, kept where the page cannot reach it.
+  // It used to be a property (`xhr.__sonomos`) on the page's own XHR object,
+  // which any script could read or rewrite between open() and send() — to
+  // change the recorded URL or switch the consent flag, for example.
+  const xhrStates = new WeakMap();
   function releaseXhr(xhr) {
-    try { if (xhr && xhr.__sonomos) xhr.__sonomos.held = false; } catch { /* ignore */ }
+    try { const st = xhr ? weakGet(xhrStates, xhr) : null; if (st) st.held = false; } catch { /* ignore */ }
   }
 
   // The DOMException a native XHR throws for a call made at the wrong time.
@@ -4674,14 +4877,14 @@
           // or URL userinfo for a request we cannot screen without consent.
           routed.search = ''; routed.hash = ''; routed.username = ''; routed.password = '';
         }
-        this.__sonomos = { method, url: routed, headers: {}, consentMissing: !dataSharingAllowed, consentGeneration: dataConsentGeneration, async: arguments[2] !== false };
+        weakSet(xhrStates, this, { method, url: routed, headers: {}, consentMissing: !dataSharingAllowed, consentGeneration: dataConsentGeneration, async: arguments[2] !== false });
       } catch { /* ignore */ }
       return origOpen.apply(this, arguments);
     };
 
     XHR.prototype.setRequestHeader = function (name, value) {
       let s = null;
-      try { s = this.__sonomos; } catch { /* ignore */ }
+      try { s = weakGet(xhrStates, this); } catch { /* ignore */ }
       // While we hold the request, the page's own send() has happened as far as
       // the page is concerned, and XHR §3.5.2 makes a header set with the
       // send() flag set an InvalidStateError. Native behaviour and the honest
@@ -4720,7 +4923,7 @@
       XHR.prototype.abort = function () {
         let held = false;
         try {
-          const s = this.__sonomos;
+          const s = weakGet(xhrStates, this);
           if (s) { held = s.held === true; s.aborted = true; s.held = false; }
         } catch { /* ignore */ }
         const result = origAbort.apply(this, arguments);
@@ -4773,7 +4976,7 @@
 
     XHR.prototype.send = function (body) {
       let s = null;
-      try { s = this.__sonomos; } catch { /* ignore */ }
+      try { s = weakGet(xhrStates, this); } catch { /* ignore */ }
       // A second send() on a request we are still holding. XHR §3.5.6 throws
       // InvalidStateError when the send() flag is set, and that is exactly the
       // state the page is in: it called send(), we took the request, and it has
@@ -4889,7 +5092,7 @@
       // XHR §3.5.1 has open() terminate the fetch it replaces and fire nothing
       // for it.
       const superseded = () => {
-        try { return xhr.__sonomos !== s; } catch { return true; }
+        try { return weakGet(xhrStates, xhr) !== s; } catch { return true; }
       };
       const abandoned = () => {
         if (superseded()) {
