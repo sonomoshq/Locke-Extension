@@ -83,7 +83,7 @@ Pick whichever your fleet management already supports.
 | Channel | Best for | Notes |
 |---|---|---|
 | Chrome Web Store | Most Chrome / Edge fleets | Simplest force-install. Requires a verified-publisher listing. |
-| Edge Add-ons | Edge-only fleets | Same `ExtensionInstallForcelist` mechanism. |
+| Edge Add-ons | Edge-only fleets that accept a one-time consent tab | Same `ExtensionInstallForcelist` mechanism. The Edge Add-ons copy shows the extra data-sharing consent tab to each user (Microsoft's store policy). |
 | Mozilla AMO | Firefox ESR fleets | Use `ExtensionSettings` + `install_url`. |
 | Self-hosted CRX/XPI | Fleets that cannot use stores | Talk to Sonomos first — see the paragraph below. |
 
@@ -126,6 +126,8 @@ equivalent registry value instead.
 
 ### Microsoft Edge
 
+**For zero-click Edge fleets, force-install the Chrome Web Store copy** (`jkpchenllbgfknebokdncegdddknnbpp;https://clients2.google.com/service/update2/crx` in Edge's `ExtensionInstallForcelist`; Edge documents this form). The extra consent tab is required only by the Edge Add-ons store policy, so the extension shows it only for the Edge Add-ons copy (id `lfmmhkkghindbnphkkfbhiinnanmmgjo`); the Chrome Web Store copy in Edge behaves exactly as in Chrome. Managed keys for that copy go under the Chrome id in Edge's `3rdparty` hive. Maintainers: if the Edge Add-ons listing is ever re-created under a new id, update `EDGE_ADDONS_ID` in `shared/data-consent.js` and `content/content-script.js`, or Edge Add-ons users silently lose the consent tab.
+
 Same shape as Chrome but under `Software\Policies\Microsoft\Edge` on
 Windows, `com.microsoft.Edge.plist` on macOS, or
 `/etc/opt/edge/policies/managed/` on Linux. Use
@@ -138,6 +140,96 @@ Drop `templates/firefox-policies.json` at the path matching your OS
 extension itself live in a *separate* file —
 `templates/firefox-managed-storage.json` — at a different path.
 This is a Firefox quirk, not a Sonomos design.
+
+### Private windows, guest windows and the native host (Windows)
+
+The Locke Windows installer writes these itself for a per-machine install with
+`BROWSER_EXTENSION=1`. If you manage the browsers with your own policy, set the
+same values. Names, types and minimum versions are from each vendor's own policy
+reference (checked 2026-12-16):
+
+| Browser | Policy | Value |
+|---|---|---|
+| Chrome 38+ | `BrowserGuestModeEnabled` (REG_DWORD under `HKLM\Software\Policies\Google\Chrome`) | `0`: guest windows never run extensions |
+| Edge 77+ | `BrowserGuestModeEnabled` (REG_DWORD under `HKLM\Software\Policies\Microsoft\Edge`) | `0` |
+| Edge 139+ | `MandatoryExtensionsForInPrivateNavigation` (list of REG_SZ under `HKLM\Software\Policies\Microsoft\Edge\MandatoryExtensionsForInPrivateNavigation`, value names `1`, `2`, ...) | the extension id. InPrivate is blocked until the member has allowed the extension there |
+| Firefox 136+ / ESR 128.8+ | `ExtensionSettings` -> `desktop-connector@sonomos.ai` -> `private_browsing` | `true`: the force-installed extension runs in private windows |
+| Chrome | none on Windows | Chrome's `MandatoryExtensionsForIncognitoNavigation` is ChromeOS-only (since 114), so Chrome on Windows has no policy that makes incognito run the extension |
+
+The native-messaging host `ai.sonomos.desktop` is registered for the whole machine
+(`HKLM\Software\Google\Chrome\NativeMessagingHosts`, `...\Microsoft\Edge\...`,
+`...\Mozilla\NativeMessagingHosts`) with its manifest inside the install folder. Chrome
+and Edge ignore per-user hosts when `NativeMessagingUserLevelHosts` is `0` (the
+Locke team-lock service sets that while a PC is locked). Firefox has no such policy and
+reads a user's own `HKCU` entry first, so Firefox cannot be locked to the machine host.
+
+### What the extension says to the native host on a locked PC
+
+While a PC is team-locked and its administrator has turned on Locke's
+live-extension check, the Locke proxy leaves a browser's AI traffic to the
+extension only if the extension in that browser is running right now and is
+allowed in private windows. The check is **off by default**. An administrator
+turns it on with the registry value `HKLM\SOFTWARE\Policies\Sonomos\Locke`
+`RequireLiveExtension` = 1 (DWORD), which the Locke installer writes when it is
+run with `LOCKE_REQUIRE_LIVE_EXTENSION=1`. With the check off the proxy does not
+look at the extension's message; the extension sends it either way. The
+extension keeps one connection open to the
+native host (the Locke helper on the same PC) and sends `{"type":"extension-live","v":1,"private_allowed":true|false}`
+when it starts, whenever the private-window setting could have changed, and
+then every 25 seconds while the connection is open (the host's rule is "at
+least every 30 seconds"; a browser alarm cannot go below 30 s, so a timer inside
+the extension does the 25 s beat and the alarm is the backstop). It says
+nothing about the browser. The host writes the answer to a file for the proxy.
+
+- The message needs no new permission (`alarms` and `nativeMessaging` were
+  already there), and nothing was added for the tab check below either. The
+  permissions are the same as before this check existed, and a test pins them.
+- **A tab may reload once, on a team-locked PC only.** A browser puts an
+  extension's page script into a page only when the page loads, so a tab that
+  was open before the extension arrived has no script. The extension asks the
+  Locke helper first. Only if the helper's answer says `team_locked: true` does
+  it look at tabs; on a PC that is not locked, or with a Locke that does not
+  say, it reloads nothing. On a locked PC: private-window tabs reload once
+  when Locke is first allowed in private windows; all tabs reload once when
+  the lock is first seen (a new install on a locked PC counts); no other start
+  (browser start, update, restart of the extension) reloads anything. Only a
+  tab whose page script does not answer is reloaded, and only once per browser
+  session. Anything typed in such a tab and not yet sent is lost. The extension
+  never reads a tab's address. The first message says `private_allowed:
+  false`; the real value follows when the check has finished. If a tab cannot
+  be listed or reloaded, it keeps saying `false` and tries again after 30
+  seconds. A tab the browser will not run scripts in (settings, new tab, a
+  store page, a PDF viewer, `view-source:`, error pages, `file:` pages, sites
+  the browser blocks extensions from) stays silent after its reload; the
+  extension accepts that only when another tab showed that scripts do run, and
+  it asks that tab again before every message. Not covered: an iframe inside a
+  page that was already open, and a page frozen in the browser's back/forward
+  cache from before the extension arrived. No permission was added for any of
+  this.
+- Chrome and Edge give the extension no policy that turns private windows on
+  (see the table above), so on Chrome the member has to tick "Allow in
+  Incognito" once. While the Locke helper says the PC is team-locked and the
+  extension is not allowed in private windows, the extension's popup shows the
+  two steps and the toolbar badge shows the amber `!`; both clear on their own
+  once it is allowed. Edge says "Allow in InPrivate"; Firefox says "Run in
+  Private Windows" (the `private_browsing` policy above sets it for a
+  force-installed Firefox). Nothing is drawn in web pages.
+- **This message is part of screening, so it follows the screening consent, not
+  the optional indicators.** It is sent whenever the extension may talk to the
+  Locke helper for screening at all: under the data consent that lets it send a
+  request for screening. On Firefox an organisation sets `orgDataConsent` (next
+  section) and that is enough; the Edge Add-ons copy needs the member's own
+  click on the consent page; the Chrome Web Store copy needs nothing extra. It
+  does **not** wait for the optional technical consent (`orgTechnicalConsent`).
+  With no data consent nothing is sent and no connection is kept open, and,
+  where the live-extension check is on, the proxy then does not hand that
+  browser's traffic to the extension. The
+  presence beacon and the other optional indicators are still gated by the
+  technical consent.
+- An older native host that does not know the message is left alone. It is
+  asked again at most every five minutes.
+- The file the host writes can be written by the member. This closes the easy
+  paths, not a member who forges Locke's own files.
 
 ## Available managed settings
 
@@ -158,7 +250,7 @@ profile, where `chrome.storage.managed` throws — is treated as "no
 policy" rather than as an error; a policy lookup must never be able to
 brick the extension.
 
-**Four keys are enforced. Two are accepted and then ignored.** Both
+**Six keys are enforced (two of them only with org consent). Two are accepted and then ignored.** Both
 groups are listed, because the second group is the dangerous one: an
 admin who sets an inert key and files the deployment as done has bought a
 control that does not exist.
@@ -169,8 +261,13 @@ control that does not exist.
 | `heartbeatSeconds` | integer, 10–600 | `30` | **Enforced** | How often the service worker probes the desktop app for health, and the base the failure backoff walks out from. Does not affect screening: an in-scope request is screened when it is sent, whatever this is. |
 | `debugLogging` | boolean | `false` | **Enforced** | Prints the capture path's *healthy* decisions (allow / redact / out-of-scope) to the browser console. Warnings for a **blocked or unscreened** send print regardless — that is the case a user needs explained, and it must not depend on a flag. Shape-only either way: host, path, byte counts, media types, decisions. Never bodies or header values. |
 | `enforceTimeoutMs` | integer, 1000–300000 | `200000` | **Enforced** | The fail-closed ceiling: how long the shim holds a request waiting for a verdict before **blocking** it. Must exceed worst-case screening time on the slowest machine in the fleet, or healthy sends start failing there. |
+| `orgDataConsent` | boolean | `false` | **Enforced, Firefox only** | The organisation grants, for its users, the data-sharing consent page, so a managed install needs no click. Counts only as an explicit `true` (a DWORD `1` from the Firefox registry also works) read from managed storage; anything else, including a failed read, leaves the normal consent flow in place. **Chrome** has no consent flow, so this is not needed there. **Microsoft Edge Add-ons copy** keeps asking its users: Edge Add-ons policy has no enterprise-consent exemption (Mozilla's Add-on Policies 6.2 does); for zero-click Edge, force-install the Chrome Web Store copy instead (see Microsoft Edge below). Tied to the disclosure version: absent `orgDataConsentVersion` means 1, and if a later release changes the disclosure the org must set `orgDataConsentVersion` to the new version, otherwise its users see the normal consent flow again. Set it only where the organisation may consent for its users. |
+| `orgTechnicalConsent` | boolean | `false` | **Enforced with `orgDataConsent`** | Also turns on the optional connection indicators (browser type, extension version and ID, disabled-site settings sent to the local desktop app). Default off. It no longer controls the "extension live" message (see "What the extension says to the native host on a locked PC"): that follows `orgDataConsent` alone. On Firefox 140+ the browser's own permission must also be granted (the user manages it in about:addons); on older Firefox it is the default and the user can switch it off on the consent page. |
+| `orgDataConsentVersion` | integer ≥ 1 | absent = `1` | **Enforced with `orgDataConsent`** | Which disclosure version the org consents to; see `orgDataConsent`. |
 | `telemetryEnabled` | boolean | `true` | **Accepted and inert** | Nothing reads it. `background/service-worker.js::handleTelemetry` writes its `console.debug` line unconditionally, so setting this to `false` suppresses nothing. Turning it *on* likewise buys nothing that is not already happening. |
 | `lockedSettings` | string[] | `[]` | **Accepted and inert** | Nothing reads it, and there is nothing for it to lock: the popup renders connection and screening **status** only — it has no editable settings, so no field can be made read-only. `managed-schema.json` describes listed names as rendering "read-only in the popup with a 'managed by your organisation' hint"; that describes a UI this extension does not have. |
+
+**Org consent timing:** the extension caches the managed read for up to 60 s, so after an admin removes the policy consent keeps applying for up to 60 s (sooner where the browser fires a managed-storage change event). Firefox `policies.json` and GPO/registry changes need a Firefox restart to take effect at all.
 
 `[documented 2026-09-01]` The inert pair is stated here rather than
 quietly left to look live. They are still declared in

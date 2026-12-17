@@ -376,6 +376,47 @@ export function noteFor(state) {
   return parts.length ? parts.join(' ') : null;
 }
 
+// ## The private-windows hint
+//
+// On a team-locked PC where this extension is not allowed in private windows,
+// private windows are not covered, and AI sites may not load properly in this
+// browser until the member allows Locke there. The worker puts
+// `state.privateWindows = { browser }` in the state for exactly that case and
+// clears it the moment it stops being true (see the worker's
+// `privateWindowsHint`). This turns it into words. It is a hint, not a status:
+// it never changes the Status or Protection rows, and nothing in it claims
+// anything is or is not being screened.
+//
+// The two steps are the browser's own: Chrome and Edge only let the member
+// switch an extension on for private windows themselves, and Firefox's
+// force-install policy can set it but a member can still turn it off.
+const PRIVATE_STEPS = {
+  chrome: [
+    'Open Extensions, choose Locke, then Details.',
+    'Turn on “Allow in Incognito”.'
+  ],
+  edge: [
+    'Open Extensions, choose Locke, then Details.',
+    'Turn on “Allow in InPrivate”.'
+  ],
+  firefox: [
+    'Open Add-ons and themes, then choose Locke.',
+    'Next to “Run in Private Windows”, choose Allow.'
+  ]
+};
+
+export function privateHintFor(state) {
+  const hint = state?.privateWindows;
+  if (!hint || typeof hint !== 'object') return null;
+  return {
+    title: 'Locke is not covering private windows yet',
+    body: 'Private windows are not covered until Locke is allowed there. ' +
+      'AI sites may not load properly in this browser until then.',
+    how: 'To fix it:',
+    steps: PRIVATE_STEPS[hint.browser] ?? PRIVATE_STEPS.chrome
+  };
+}
+
 // Everything the popup renders, from one state object.
 export function copyFor(state) {
   // Firefox/Edge before data sharing is allowed, on a browser that has never

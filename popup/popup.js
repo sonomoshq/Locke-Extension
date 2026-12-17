@@ -1,15 +1,20 @@
 // Copyright © 2026 Sonomos, Inc. All rights reserved.
 import { ext } from '../shared/browser.js';
 import { MSG, SCREENING_KEY, STATE_KEY, STATUS } from '../shared/constants.js';
-import { copyFor } from './copy.js';
-import { requiresDataConsent } from '../shared/data-consent.js';
+import { copyFor, privateHintFor } from './copy.js';
+import { readDataConsent, requiresDataConsent } from '../shared/data-consent.js';
 
 const el = {
   statusBadge: document.getElementById('statusBadge'),
   screeningValue: document.getElementById('screeningValue'),
   statusDetail: document.getElementById('statusDetail'),
   screeningNote: document.getElementById('screeningNote'),
-  getAppLink: document.getElementById('getAppLink')
+  getAppLink: document.getElementById('getAppLink'),
+  privateHint: document.getElementById('privateHint'),
+  privateHintTitle: document.getElementById('privateHintTitle'),
+  privateHintBody: document.getElementById('privateHintBody'),
+  privateHintHow: document.getElementById('privateHintHow'),
+  privateHintSteps: document.getElementById('privateHintSteps')
 };
 
 // All wording lives in copy.js, which is pure and pinned by test — the popup
@@ -26,6 +31,23 @@ function render(state) {
   el.screeningNote.textContent = copy.note ?? '';
   el.screeningNote.hidden = copy.note === null;
   if (el.getAppLink) el.getAppLink.hidden = copy.getApp !== true;
+  renderPrivateHint(privateHintFor(state));
+}
+
+// Fixed text only, set with textContent. Shown while the worker says the
+// condition holds, gone the moment it stops.
+function renderPrivateHint(hint) {
+  if (!el.privateHint) return;
+  el.privateHint.hidden = hint === null;
+  if (hint === null) return;
+  el.privateHintTitle.textContent = hint.title;
+  el.privateHintBody.textContent = hint.body;
+  el.privateHintHow.textContent = hint.how;
+  el.privateHintSteps.replaceChildren(...hint.steps.map((text) => {
+    const item = document.createElement('li');
+    item.textContent = text;
+    return item;
+  }));
 }
 
 let pendingCheck = null;
@@ -69,6 +91,12 @@ async function checkWorker() {
 
 const dataSharing = document.getElementById('dataSharingLink');
 if (dataSharing) dataSharing.hidden = !requiresDataConsent();
+// Where the org granted consent there is nothing for the user to toggle.
+if (dataSharing && requiresDataConsent()) {
+  readDataConsent().then(consent => {
+    if (consent.org === true) dataSharing.textContent = 'Data sharing: granted by your organization';
+  }).catch(() => {});
+}
 
 // ── Wire up ────────────────────────────────────────────────────
 

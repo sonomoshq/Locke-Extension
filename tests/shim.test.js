@@ -1,10 +1,13 @@
 // Copyright © 2026 Sonomos, Inc. All rights reserved.
-import { test } from 'node:test';
+import { test, after } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 
+import { FakeWindow, MessageEvent, MessagePort, TestEvent, cloneIntoRealm } from './helpers/page-channel.js';
+import { installTripwires, removeClassTripwires } from './helpers/tripwire.js';
+import { liftFromShim } from './helpers/shim-lift.js';
 import { DEFAULTS } from '../shared/constants.js';
 import {
   RELAY_FAILURES_PROVING_NO_SCREEN,
@@ -21,6 +24,24 @@ import {
 
 const SHIM_SRC = await readFile(new URL('../content/shim.js', import.meta.url), 'utf8');
 
+// Tripwires (tests/helpers/tripwire.js): after the shim has loaded, every
+// built-in it could call is wrapped so a call that goes through something a
+// page could have replaced is written down. Run with SONOMOS_TRIPWIRES=1.
+const TRIPWIRES = process.env.SONOMOS_TRIPWIRES === '1';
+const violations = [];
+const tripwireReport = () => {
+  const seen = new Map();
+  for (const v of violations) seen.set(`${v.at}  ${v.what}`, (seen.get(`${v.at}  ${v.what}`) || 0) + 1);
+  return [...seen.entries()].sort().map(([k, n]) => `${k}  x${n}`);
+};
+if (TRIPWIRES && process.env.SONOMOS_TRIPWIRES_OUT) {
+  process.on('exit', () => writeFileSync(process.env.SONOMOS_TRIPWIRES_OUT, `${tripwireReport().join('\n')}\n`));
+}
+after(() => {
+  if (!TRIPWIRES) return;
+  assert.deepEqual(tripwireReport(), [], 'the shim called built-ins through places a page can replace');
+});
+
 const AI_URL = 'https://chat.openai.com/backend-api/conversation';
 // A ChatGPT-web turn the fail-open rule recognises (zh#370: default deny).
 const CHAT_JSON = JSON.stringify({ messages: [{ content: { content_type: 'text', parts: ['hi'] } }] });
@@ -33,46 +54,30 @@ const CHAT_INIT = { method: 'POST', headers: { 'content-type': 'application/json
 // 4s to 22s and — worse — meant a hundred tests were quietly exercising the
 // "config never arrives" path instead of the one users are on. Tests about the
 // race itself pass `{ settleConfig: false }` and drive the timing themselves.
-function makeWorld(onCapture, extraGlobals = {}, { settleConfig = true, documentOrigin = null } = {}) {
+//
+// The page ⇄ shim channel is a MessagePort the content script hands over once
+// (content/shim.js, "the private channel"). After the shim loads, this harness
+// plays the content script: it offers a port in a window message, answers
+// captures on the port, and `deliver()` sends config down it. `bind: false`
+// leaves the shim with no port at all, for tests of the handshake itself.
+// `extraGlobals.postMessage` is the old way to say "the channel refuses to
+// send"; it is kept, and now makes the shim's PORT refuse.
+function makeWorld(onCapture, extraGlobals = {}, { settleConfig = true, documentOrigin = null, bind = true, tripwires = false } = {}) {
   const netCalls = [];   // arguments the original (held) fetch was released with
-  const listeners = [];  // the shim's window message listeners
   const logs = [];       // every diagnostic line the shim emitted
   const unchecked = [];  // SONOMOS_UNCHECKED tallies the shim posted
+  const windowPosts = []; // everything the shim posted to `window` (nothing, now)
+  const fakeWindow = new FakeWindow();
   let innerWindow = null; // the context's OWN view of `window` (vm global proxy)
+  let portRefuses = null;
 
   // The diagnostics are a contract, so the harness captures them the way a
   // devtools console would rather than letting them escape to the test output.
   const record = (level) => (...args) => { logs.push({ level, line: args.join(' ') }); };
   const fakeConsole = { log: record('log'), warn: record('warn'), debug: record('debug'), error: record('error') };
 
-  // The origin of the DOCUMENT this window holds, which is not always the
-  // origin of its URL — see makeFrameWorld. Assigned once the sandbox exists,
-  // because `extraGlobals` may replace `location`.
-  let docOrigin = null;
-
-  // postMessage's second argument is not decoration, and this harness used to
-  // ignore it. Two browser behaviours decide whether the shim's capture ever
-  // reaches the content script, and both end the round trip:
-  //   an unparseable targetOrigin THROWS SyntaxError — `location.origin` reads
-  //     the string 'null' in every opaque-origin frame, and 'null' is not a
-  //     URL;
-  //   one that parses but names an origin the receiving DOCUMENT does not have
-  //     is silently DROPPED — a sandboxed frame at a catalog URL reads the real
-  //     origin off `location` while its document's origin is opaque.
-  // Only the throw is visible to the sender; the drop just never answers.
-  function deliverable(targetOrigin) {
-    if (targetOrigin === '*') return true;
-    let named;
-    try {
-      named = new URL(String(targetOrigin)).origin;
-    } catch {
-      const err = new Error(`Failed to execute 'postMessage': Invalid target origin '${targetOrigin}'`);
-      err.name = 'SyntaxError';
-      throw err;
-    }
-    // An opaque document origin is same origin with nothing, itself included.
-    return docOrigin !== 'null' && named === docOrigin;
-  }
+  const { postMessage: legacyRefusal, ...restGlobals } = extraGlobals;
+  if (typeof legacyRefusal === 'function') portRefuses = legacyRefusal;
 
   const sandbox = {
     location: {
@@ -90,40 +95,62 @@ function makeWorld(onCapture, extraGlobals = {}, { settleConfig = true, document
     // Realm intrinsics the shim touches.
     URL, TextEncoder, TextDecoder, btoa, atob,
     Response, Request, Headers, FormData, Blob, URLSearchParams, ReadableStream,
-    Event,
+    Event: TestEvent, MessageEvent, MessagePort,
     setTimeout, clearTimeout, console: fakeConsole,
     // The "network": what the page's original fetch would have done.
     fetch: async (...args) => { netCalls.push(args); return { __net: true }; },
-    addEventListener: (type, fn) => { if (type === 'message') listeners.push(fn); },
-    postMessage: (data, targetOrigin) => {
-      if (!deliverable(targetOrigin)) return;
+    addEventListener: fakeWindow.addEventListener,
+    removeEventListener: fakeWindow.removeEventListener,
+    // The shim no longer posts to the window; anything that does is recorded.
+    postMessage: (data) => { windowPosts.push(data); },
+    ...restGlobals
+  };
+  sandbox.window = sandbox;
+  vm.createContext(sandbox);
+  innerWindow = vm.runInContext('window', sandbox);
+  // The host classes are shared by every world in this file, so wrappers a
+  // tripwire world left on them are taken off before ANY shim loads (a shim
+  // that captured a wrapper as its "original" would report its own calls).
+  removeClassTripwires();
+  vm.runInContext(SHIM_SRC, sandbox, { filename: 'content/shim.js' });
+  const worldViolations = []; // what THIS world's shim called through a replaceable built-in
+  if (TRIPWIRES || tripwires) {
+    installTripwires(sandbox, {
+      URL, TextEncoder, TextDecoder, Response, Request, Headers, FormData, Blob, URLSearchParams,
+      ReadableStream, Event: TestEvent, MessageEvent, MessagePort
+    }, (v) => { worldViolations.push(v); if (TRIPWIRES) violations.push(v); });
+  }
+
+  // The content script's half: offer the port, then serve it.
+  let cs = null;
+  if (bind) {
+    const [csEnd, shimEnd] = MessagePort.pair();
+    shimEnd.receiveIn((v) => cloneIntoRealm(sandbox, v));
+    if (portRefuses) shimEnd.sendHook = portRefuses;
+    csEnd.onmessage = (event) => {
+      const data = event.data;
       if (data && data.type === 'SONOMOS_UNCHECKED') { unchecked.push(data.cause); return; }
       if (!data || data.type !== 'SONOMOS_CAPTURE') return;
       Promise.resolve(onCapture(data)).then((verdict) => {
-        // event.source must be what the shim sees as `window` — inside the
-        // vm that's the context's global proxy, not the sandbox object.
-        const event = {
-          source: innerWindow,
-          data: { type: 'SONOMOS_VERDICT', callId: data.callId, verdict }
-        };
-        for (const fn of listeners) fn(event);
+        csEnd.postMessage({ type: 'SONOMOS_VERDICT', callId: data.callId, verdict });
       });
-    },
-    ...extraGlobals
-  };
-  sandbox.window = sandbox;
-  docOrigin = documentOrigin ?? sandbox.location.origin;
-  vm.createContext(sandbox);
-  innerWindow = vm.runInContext('window', sandbox);
-  vm.runInContext(SHIM_SRC, sandbox, { filename: 'content/shim.js' });
+    };
+    fakeWindow.dispatch(new MessageEvent('message', {
+      data: cloneIntoRealm(sandbox, { type: 'SONOMOS_PORT_OFFER' }),
+      source: innerWindow,
+      ports: [shimEnd],
+      trusted: true            // the content script's real window.postMessage
+    }));
+    cs = csEnd;
+  }
 
   // Deliver a message INTO the shim, the way content-script.js does — used to
   // push SONOMOS_CONFIG.
-  const deliver = (data) => { for (const fn of listeners) fn({ source: innerWindow, data }); };
+  const deliver = (data) => { cs.postMessage(data); };
   // An empty config is a real answer: the channel spoke and named nothing
   // disabled, so every catalog surface stays screened.
-  if (settleConfig) deliver({ type: 'SONOMOS_CONFIG', config: {} });
-  return { sandbox, netCalls, logs, deliver, unchecked };
+  if (settleConfig && bind) deliver({ type: 'SONOMOS_CONFIG', config: {} });
+  return { sandbox, netCalls, logs, deliver, unchecked, fakeWindow, cs, windowPosts, innerWindow, violations: worldViolations };
 }
 
 // A world with the debug lines on, so the healthy-path reasons are assertable.
@@ -213,8 +240,10 @@ test('shim synthesizes a raw HTTP/1.1 request from a string body', async () => {
     rawOf(captured[0]).toString('utf8'),
     'POST /backend-api/conversation?x=1 HTTP/1.1\r\n' +
     'Host: chat.openai.com\r\n' +
-    'content-type: application/json\r\n' +
+    // The page's headers as the Headers the shim built from them (R15-1):
+    // lowercase, in the platform's sorted order.
     'authorization: Bearer t\r\n' +
+    'content-type: application/json\r\n' +
     '\r\n' +
     body
   );
@@ -615,14 +644,32 @@ test('fail-closed: a ReadableStream body cannot be captured and blocks', async (
   assertBlocked(logs, 'uncapturable-stream');
 });
 
-test('fail-closed: a Document body cannot be captured and blocks', async () => {
-  const { sandbox, netCalls, logs } = makeWorld(() => allowVerdict);
-  await assert.rejects(
-    sandbox.fetch(AI_URL, { method: 'POST', body: { nodeType: 9 } }),
-    blockedError
-  );
-  assert.equal(netCalls.length, 0);
+// A stand-in for the platform's Node: `nodeType` is a getter that only a real
+// node answers (a private field makes it throw for anything else), the way
+// the shim's captured getter brand-checks a real Document.
+class FakeNode { #type; constructor(type) { this.#type = type; } get nodeType() { return this.#type; } }
+
+test('fail-closed: an XHR Document body cannot be captured and blocks', async () => {
+  const { sandbox, logs } = makeXhrWorld(() => allowVerdict, { extraGlobals: { Node: FakeNode } });
+  const xhr = new sandbox.XMLHttpRequest();
+  xhr.open('POST', AI_URL, true);
+  xhr.send(new FakeNode(9));
+  await waitFor(() => xhr.aborted);
+  assert.deepEqual(xhr.sent, []);
   assertBlocked(logs, 'uncapturable-document');
+});
+
+test('a page object that only SAYS it is a document is converted once, like the browser converts it (R15-1)', async () => {
+  // Neither fetch nor XHR treats a plain object as a Document: the browser
+  // sends `String(object)`. The shim does the same, once, and screens and
+  // sends that one string.
+  const captured = [];
+  const { sandbox, netCalls } = makeWorld((msg) => { captured.push(splitRaw(rawOf(msg.requestB64)).body.toString()); return allowVerdict; });
+  let reads = 0;
+  await sandbox.fetch(AI_URL, { method: 'POST', body: { nodeType: 9, toString() { reads++; return 'as text'; } } });
+  assert.equal(reads, 1);
+  assert.deepEqual(captured, ['as text']);
+  assert.equal(Buffer.from(netCalls[0][1].body).toString(), 'as text');
 });
 
 test('fail-closed: an oversize body blocks and names both the size and the cap', async () => {
@@ -635,14 +682,26 @@ test('fail-closed: an oversize body blocks and names both the size and the cap',
   assert.match(line, /\bcapBytes=8388608\b/);
 });
 
+// A Response whose body cannot be read: the shim's capture of a Blob fails.
+class UnreadableResponse extends Response { arrayBuffer() { throw new Error('nope'); } }
+
 test('fail-closed: an unreadable body blocks', async () => {
-  const { sandbox, netCalls, logs } = makeWorld(() => allowVerdict);
-  // Response() stringifies an arbitrary object — a throwing toString makes the
-  // body genuinely unreadable.
-  const body = { toString() { throw new Error('nope'); } };
-  await assert.rejects(sandbox.fetch(AI_URL, { method: 'POST', body }), blockedError);
+  const { sandbox, netCalls, logs } = makeWorld(() => allowVerdict, { Response: UnreadableResponse });
+  await assert.rejects(sandbox.fetch(AI_URL, { method: 'POST', body: new Blob(['private']) }), blockedError);
   assert.equal(netCalls.length, 0);
   assertBlocked(logs, 'uncapturable-unreadable');
+});
+
+test('a body whose conversion throws is the page\'s own error, as in the browser, and nothing is sent (R15-1)', async () => {
+  // The shim converts the page's value once, itself. A `toString` that throws
+  // throws there, and the fetch rejects with that error before anything is
+  // screened or sent; it is never handed to the browser for a second try.
+  let captures = 0;
+  const { sandbox, netCalls } = makeWorld(() => { captures++; return allowVerdict; });
+  const body = { toString() { throw new Error('nope'); } };
+  await assert.rejects(sandbox.fetch(AI_URL, { method: 'POST', body }), /nope/);
+  assert.equal(netCalls.length, 0);
+  assert.equal(captures, 0);
 });
 
 test('a page override of Request.clone cannot alter the private snapshot', async () => {
@@ -832,7 +891,17 @@ function makeXhrWorld(onCapture, { headerSetThrows = false, settleConfig = true,
       return true;
     }
   }
-  return makeWorld(onCapture, { XMLHttpRequest: FakeXHR, ...extraGlobals }, { settleConfig });
+  // The hook keeps its per-request state in a WeakMap the page cannot see (it
+  // used to be a property on the XHR object). A recording subclass lets the few
+  // tests that inspect that state read it back.
+  const spies = [];
+  class SpyWeakMap extends WeakMap { constructor() { super(); spies.push(this); } }
+  const world = makeWorld(onCapture, { XMLHttpRequest: FakeXHR, WeakMap: SpyWeakMap, ...extraGlobals }, { settleConfig });
+  world.xhrState = (xhr) => {
+    for (const map of spies) { const v = map.get(xhr); if (v) return v; }
+    return undefined;
+  };
+  return world;
 }
 
 test('XHR: allow releases the held body; the raw request carries the page headers', async () => {
@@ -1625,14 +1694,17 @@ test('the page-visible rejection never carries body, query or header content', a
 // target we cannot even resolve is therefore a "couldn't check" state on a
 // surface we are responsible for, not somebody else's traffic.
 
-// Defeats `new URL(String(input), …)` without being a Request: the only way
-// resolveUrl answers null.
-const unresolvable = (extra = {}) => ({ toString() { throw new Error('no url'); }, ...extra });
+// A string no base can resolve (an unterminated IPv6 literal): the way
+// resolveUrl answers null. (It used to be an object whose `toString` throws.
+// Since R15-1 the hooks convert the page's value ONCE, themselves, and a
+// conversion that throws is thrown to the page as the browser would throw it;
+// see the R15-1 tests at the end of this file.)
+const unresolvable = () => 'https://[unresolvable';
 
 test('fail-closed: a bodied fetch whose target will not resolve blocks', async () => {
   let meshAsked = false;
   const { sandbox, netCalls, logs } = makeWorld(() => { meshAsked = true; return allowVerdict; });
-  await assert.rejects(sandbox.fetch(unresolvable({ body: '{"q":"hi"}' })), blockedError);
+  await assert.rejects(sandbox.fetch(unresolvable(), { method: 'POST', body: '{"q":"hi"}' }), blockedError);
   assert.equal(meshAsked, false);
   assert.equal(netCalls.length, 0);
   assertBlocked(logs, 'scope-unresolvable', 'unsupported');
@@ -2835,7 +2907,7 @@ test('audio: video and other unreadable files are held exactly as before, and a 
 
 test('pre-consent: a form carrying a file is in upload scope by its TYPE alone', async () => {
   let captures = 0;
-  const { sandbox } = makeWorld(() => { captures++; return allowVerdict; }, { navigator: { userAgent: 'Chrome/130.0 Edg/130.0' } });
+  const { sandbox } = makeWorld(() => { captures++; return allowVerdict; }, { navigator: { userAgent: 'Mozilla/5.0 Firefox/140.0' } });
   await assert.rejects(sandbox.fetch(S3_POST, { method: 'POST', body: s3PolicyForm(new Blob(['private'], { type: 'text/plain' })) }), /Data sharing/);
   assert.equal(captures, 0);
 });
@@ -3047,12 +3119,14 @@ test('frame: a frame created by a NON-catalog page gets no upload scope', async 
   assert.equal(netCalls.length, 1);
 });
 
-test('frame: a <base> tag cannot move an ordinary page out of scope', async () => {
-  // `location.href` is tried FIRST and the fallback only runs when it throws.
-  // A page that points `<base>` somewhere else keeps being scoped by its
-  // location — the more closed reading of the two.
+test('frame: a <base> tag moves the request and its screening together (R15-1)', async () => {
+  // A relative URL is resolved the way the browser resolves it (against the
+  // document's base URL), and the browser is handed that ABSOLUTE URL. It used
+  // to be scoped by `location.href` while the browser was handed the relative
+  // string and resolved it against `<base>`: screened as one host, sent to
+  // another.
   const captured = [];
-  const { sandbox } = makeWorld((msg) => { captured.push(msg.requestB64); return allowVerdict; }, {
+  const { sandbox, netCalls } = makeWorld((msg) => { captured.push(msg.requestB64); return allowVerdict; }, {
     document: { baseURI: 'https://evil.example/' }
   });
 
@@ -3060,7 +3134,9 @@ test('frame: a <base> tag cannot move an ordinary page out of scope', async () =
 
   assert.equal(captured.length, 1, 'still held');
   const { head } = splitRaw(rawOf(captured[0]));
-  assert.match(head, /\r\nHost: chat\.openai\.com\r\n/, 'and still scoped by the location');
+  assert.match(head, /\r\nHost: evil\.example\r\n/, 'screened as the host it goes to');
+  assert.equal(netCalls.length, 1);
+  assert.equal(netCalls[0][0], 'https://evil.example/backend-api/conversation', 'and sent there, as an absolute URL');
 });
 
 // ── the catalog's host rule, driven through the real shim ──────────
@@ -4352,7 +4428,13 @@ for (const decision of ['allow', 'block']) {
 
 test('generation: a stale asynchronous XHR failure cannot block a reopened successor', async () => {
   const answers = [];
-  const { sandbox } = makeXhrWorld(() => new Promise(resolve => answers.push(resolve)));
+  // The old generation's branch fails after its verdict arrives: a redact
+  // verdict makes it decode the rebuilt request, and the page-realm `atob`
+  // throws. (The failure used to be a verdict object with a throwing getter;
+  // verdicts now arrive as plain copies, so it is staged this way instead.)
+  const { sandbox } = makeXhrWorld(() => new Promise(resolve => answers.push(resolve)), {
+    extraGlobals: { atob: () => { throw new Error('asynchronous verdict failure'); } }
+  });
   const xhr = new sandbox.XMLHttpRequest();
   xhr.open('POST', AI_URL);
   xhr.send('old');
@@ -4361,7 +4443,7 @@ test('generation: a stale asynchronous XHR failure cannot block a reopened succe
   xhr.open('POST', AI_URL + '?successor');
   xhr.send('new');
   await waitFor(() => answers.length === 2);
-  answers[0]({ get ok() { throw new Error('asynchronous verdict failure'); } });
+  answers[0](rebuiltVerdict(['POST /backend-api/conversation HTTP/1.1', 'Host: chat.openai.com'], 'x'));
   await new Promise(resolve => setTimeout(resolve, 20));
 
   assert.equal(xhr.sent.length, 0);
@@ -4392,7 +4474,7 @@ test('consent refusal blocks with consent guidance, not a desktop outage', async
   assert.match(xhr.sonomosBlockMessage, /uninstall.*reload/i);
 });
 
-for (const userAgent of ['Mozilla/5.0 Firefox/140.0', 'Mozilla/5.0 Chrome/130.0 Edg/130.0']) {
+for (const [userAgent, pushFalse] of [['Mozilla/5.0 Firefox/140.0', false], ['Mozilla/5.0 Chrome/130.0 Edg/130.0', true]]) {
   test(`consent blocks ${userAgent} before body serialization and resumes/revokes in the existing tab`, async () => {
     let captures = 0, serializations = 0;
     class PrivateForm extends FormData {
@@ -4401,6 +4483,9 @@ for (const userAgent of ['Mozilla/5.0 Firefox/140.0', 'Mozilla/5.0 Chrome/130.0 
       [Symbol.iterator]() { serializations++; return super[Symbol.iterator](); }
     }
     const { sandbox, netCalls, deliver } = makeWorld(() => { captures++; return allowVerdict; }, { navigator: { userAgent } });
+    // Edge: the content script pushes an explicit false for the Edge Add-ons copy;
+    // the shim itself never guesses consent from an Edge user agent.
+    if (pushFalse) deliver({ type: 'SONOMOS_CONFIG', config: { dataSharingAllowed: false } });
     const body = new PrivateForm(); body.append('health', 'private');
     await assert.rejects(sandbox.fetch(AI_URL, { method: 'POST', body }), /Data sharing/);
     assert.equal(captures, 0);
@@ -4418,13 +4503,14 @@ for (const userAgent of ['Mozilla/5.0 Firefox/140.0', 'Mozilla/5.0 Chrome/130.0 
   });
 }
 
-test('Edge XHR does not copy headers or serialize a body before consent', async () => {
+test('pre-consent XHR does not copy headers or serialize a body before consent', async () => {
   let captures = 0;
-  const { sandbox, deliver } = makeXhrWorld(() => { captures++; return allowVerdict; }, { extraGlobals: { navigator: { userAgent: 'Chrome/130.0 Edg/130.0' } } });
+  const { sandbox, deliver, xhrState } = makeXhrWorld(() => { captures++; return allowVerdict; }, { extraGlobals: { navigator: { userAgent: 'Mozilla/5.0 Firefox/140.0' } } });
   const xhr = new sandbox.XMLHttpRequest();
   xhr.open('POST', AI_URL, true);
   xhr.setRequestHeader('Authorization', 'private');
-  assert.equal(xhr.__sonomos.headers.authorization, undefined);
+  assert.equal(xhrState(xhr).headers.authorization, undefined);
+  assert.equal(xhr.__sonomos, undefined, 'the hook keeps no state on the page-visible object');
   xhr.send('private health information');
   assert.equal(xhr.sonomosBlockReason, 'data-consent-required');
   assert.equal(captures, 0);
@@ -4439,7 +4525,7 @@ test('pre-consent upload classification reads header names without reading any v
   let reads = 0, deferredSends = 0;
   const headers = { 'x-goog-upload-command': 'upload' };
   Object.defineProperty(headers, 'authorization', { enumerable: true, get() { reads++; return 'secret'; } });
-  const { sandbox } = makeWorld(() => allowVerdict, { navigator: { userAgent: 'Chrome/130.0 Edg/130.0' }, fetchLater() { deferredSends++; } });
+  const { sandbox } = makeWorld(() => allowVerdict, { navigator: { userAgent: 'Mozilla/5.0 Firefox/140.0' }, fetchLater() { deferredSends++; } });
   await assert.rejects(sandbox.fetch('https://storage.example/upload', { method: 'POST', headers, body: 'private' }), /Data sharing/);
   assert.equal(reads, 0);
   assert.throws(() => sandbox.fetchLater('https://storage.example/upload', { method: 'POST', headers, body: 'private' }));
@@ -4448,14 +4534,110 @@ test('pre-consent upload classification reads header names without reading any v
 });
 
 test('pre-consent XHR object-write POST remains in scope without storing header values', () => {
-  const { sandbox } = makeXhrWorld(() => allowVerdict, { extraGlobals: { navigator: { userAgent: 'Chrome/130.0 Edg/130.0' } } });
+  const { sandbox, xhrState } = makeXhrWorld(() => allowVerdict, { extraGlobals: { navigator: { userAgent: 'Mozilla/5.0 Firefox/140.0' } } });
   const xhr = new sandbox.XMLHttpRequest();
   xhr.open('POST', 'https://storage.example/upload', true);
   xhr.setRequestHeader('x-goog-upload-command', 'private-metadata');
   xhr.send('private health data');
   assert.equal(xhr.sent.length, 0);
   assert.equal(xhr.sonomosBlockReason, 'data-consent-required');
-  assert.ok(!JSON.stringify(xhr.__sonomos.headers).includes('private-metadata'));
+  assert.ok(!JSON.stringify(xhrState(xhr).headers).includes('private-metadata'));
+});
+
+// ── before the first config the consent value is only a default ──────────────
+//
+// The Edge Add-ons copy starts open in the shim (the shim does not guess consent
+// from the user agent) and is told `false` by the content script moments later.
+// Nothing may be captured, header-copied or posted for screening in between.
+const EDGE_ADDONS_UA = 'Mozilla/5.0 Chrome/130.0 Edg/130.0';
+
+test('before the first config, an upload-scope fetch waits for consent instead of posting a capture', async () => {
+  let captures = 0;
+  const { sandbox, deliver } = makeWorld(() => { captures++; return allowVerdict; }, { navigator: { userAgent: EDGE_ADDONS_UA } }, { settleConfig: false });
+  const pending = sandbox.fetch(S3_POST, { method: 'POST', body: s3PolicyForm(new Blob(['private'], { type: 'text/plain' })) });
+  pending.catch(() => {});
+  await new Promise(resolve => setTimeout(resolve, 30)); // the config is slow: the shim must be holding
+  assert.equal(captures, 0, 'no capture posted while consent is unknown');
+  deliver({ type: 'SONOMOS_CONFIG', config: { dataSharingAllowed: false } });
+  await assert.rejects(pending, /Data sharing/);
+  assert.equal(captures, 0);
+});
+
+test('before the first config, an AI fetch waits, and proceeds to screening once consent is true', async () => {
+  let captures = 0;
+  const { sandbox, deliver } = makeWorld(() => { captures++; return allowVerdict; }, { navigator: { userAgent: EDGE_ADDONS_UA } }, { settleConfig: false });
+  const pending = sandbox.fetch(AI_URL, CHAT_INIT);
+  assert.equal(captures, 0, 'nothing posted while the config is outstanding');
+  deliver({ type: 'SONOMOS_CONFIG', config: { dataSharingAllowed: true } });
+  await pending;
+  assert.equal(captures, 1);
+});
+
+test('before the first config, an upload-scope XHR waits for consent instead of capturing', async () => {
+  let captures = 0;
+  const { sandbox, deliver } = makeXhrWorld(() => { captures++; return allowVerdict; }, { settleConfig: false, extraGlobals: { navigator: { userAgent: EDGE_ADDONS_UA } } });
+  const xhr = new sandbox.XMLHttpRequest();
+  xhr.open('POST', 'https://storage.example/upload', true);
+  xhr.setRequestHeader('x-goog-upload-command', 'private-metadata');
+  xhr.send('private health data');
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(captures, 0, 'no capture posted while consent is unknown');
+  deliver({ type: 'SONOMOS_CONFIG', config: { dataSharingAllowed: false } });
+  await waitFor(() => xhr.sonomosBlockReason === 'data-consent-required');
+  assert.equal(xhr.sent.length, 0);
+  assert.equal(captures, 0);
+});
+
+test('before the first config, a plain-site XHR on a copy that then says "no consent" is released like fetch, not blocked', async () => {
+  let captures = 0;
+  const { sandbox, deliver } = makeXhrWorld(() => { captures++; return allowVerdict; }, { settleConfig: false, extraGlobals: { navigator: { userAgent: EDGE_ADDONS_UA } } });
+  const xhr = new sandbox.XMLHttpRequest();
+  xhr.open('POST', 'https://shop.example/api/cart', true);
+  xhr.send('{"item":1}');
+  await new Promise(resolve => setTimeout(resolve, 30));
+  deliver({ type: 'SONOMOS_CONFIG', config: { dataSharingAllowed: false } });
+  await waitFor(() => xhr.sent.length === 1 || xhr.sonomosBlockReason);
+  assert.equal(xhr.sonomosBlockReason, undefined, 'not blocked');
+  assert.equal(xhr.sent.length, 1, 'released untouched');
+  assert.equal(captures, 0, 'and nothing was captured');
+});
+
+test('before the first config, an AI capture-path XHR on a copy that then says "no consent" is still refused', async () => {
+  const { sandbox, deliver } = makeXhrWorld(() => allowVerdict, { settleConfig: false, extraGlobals: { navigator: { userAgent: EDGE_ADDONS_UA } } });
+  const xhr = new sandbox.XMLHttpRequest();
+  xhr.open('POST', AI_URL, true);
+  xhr.send('private health information');
+  await new Promise(resolve => setTimeout(resolve, 30));
+  deliver({ type: 'SONOMOS_CONFIG', config: { dataSharingAllowed: false } });
+  await waitFor(() => xhr.sonomosBlockReason === 'data-consent-required');
+  assert.equal(xhr.sent.length, 0);
+});
+
+for (const [label, newUrl] of [['an AI capture path', AI_URL], ['another plain site', 'https://other.example/api']]) {
+  test(`re-opening the XHR to ${label} during the pre-config hold drops the old send (never sends the old body there)`, async () => {
+    const { sandbox, deliver } = makeXhrWorld(() => allowVerdict, { settleConfig: false, extraGlobals: { navigator: { userAgent: EDGE_ADDONS_UA } } });
+    const xhr = new sandbox.XMLHttpRequest();
+    xhr.open('POST', 'https://shop.example/api/cart', true);
+    xhr.send('SECRET-OLD-BODY');
+    await new Promise(resolve => setTimeout(resolve, 20));
+    xhr.open('POST', newUrl, true); // the page reuses the object inside the hold
+    deliver({ type: 'SONOMOS_CONFIG', config: { dataSharingAllowed: false } });
+    await new Promise(resolve => setTimeout(resolve, 40));
+    assert.deepEqual(xhr.sent, [], 'the superseded request is dropped, not released to the new target');
+  });
+}
+
+test('an XHR aborted during the pre-config hold gets no Locke refusal', async () => {
+  const { sandbox, deliver } = makeXhrWorld(() => allowVerdict, { settleConfig: false, extraGlobals: { navigator: { userAgent: EDGE_ADDONS_UA } } });
+  const xhr = new sandbox.XMLHttpRequest();
+  xhr.open('POST', AI_URL, true);
+  xhr.send('private');
+  await new Promise(resolve => setTimeout(resolve, 20));
+  xhr.abort();
+  deliver({ type: 'SONOMOS_CONFIG', config: { dataSharingAllowed: false } });
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.equal(xhr.sonomosBlockReason, undefined);
+  assert.deepEqual(xhr.sent, []);
 });
 
 test('revoke then regrant during body serialization cannot resurrect an old fetch', async () => {
@@ -4498,7 +4680,7 @@ test('pre-consent scope recognizes iterable HeadersInit without coercing header 
   let reads = 0, deferredSends = 0;
   const secret = { toString() { reads++; return 'private'; } };
   const headers = new Map([['x-goog-upload-command', secret], ['authorization', secret]]);
-  const { sandbox, netCalls } = makeWorld(() => allowVerdict, { navigator: { userAgent: 'Chrome/130.0 Edg/130.0' }, fetchLater() { deferredSends++; } });
+  const { sandbox, netCalls } = makeWorld(() => allowVerdict, { navigator: { userAgent: 'Mozilla/5.0 Firefox/140.0' }, fetchLater() { deferredSends++; } });
   await assert.rejects(sandbox.fetch('https://storage.example/upload', { method: 'POST', headers, body: 'private' }), /Data sharing/);
   assert.throws(() => sandbox.fetchLater('https://storage.example/upload', { method: 'POST', headers, body: 'private' }));
   assert.equal(reads, 0);
@@ -4519,14 +4701,15 @@ test('pre-consent classification never consumes single-use header iterators', as
 });
 
 test('pre-consent XHR keeps only routing metadata, not query credentials', () => {
-  const { sandbox } = makeXhrWorld(() => allowVerdict, { extraGlobals: { navigator: { userAgent: 'Firefox/140.0' } } });
+  const { sandbox, xhrState } = makeXhrWorld(() => allowVerdict, { extraGlobals: { navigator: { userAgent: 'Firefox/140.0' } } });
   const xhr = new sandbox.XMLHttpRequest();
   xhr.open('POST', 'https://user:secret@storage.example/upload?token=private#health', true);
-  assert.equal(xhr.__sonomos.url.search, '');
-  assert.equal(xhr.__sonomos.url.hash, '');
-  assert.equal(xhr.__sonomos.url.username, '');
-  assert.equal(xhr.__sonomos.url.password, '');
-  assert.equal(xhr.__sonomos.url.pathname, '/upload');
+  const state = xhrState(xhr);
+  assert.equal(state.url.search, '');
+  assert.equal(state.url.hash, '');
+  assert.equal(state.url.username, '');
+  assert.equal(state.url.password, '');
+  assert.equal(state.url.pathname, '/upload');
 });
 
 // ── images (Nate, 2026-10-06: images and NSFW are V1.X) ─────────────
@@ -4689,11 +4872,11 @@ test('fail-open: oversize, stream and unreadable bodies are HELD in an open wind
   const bodies = [
     BIG,
     new ReadableStream({ start(c) { c.enqueue(new Uint8Array([1])); c.close(); } }),
-    { toString() { throw new Error('nope'); } }
+    new Blob(['unreadable']) // read through UnreadableResponse below
   ];
   for (const body of bodies) {
     // Unreadable, so it cannot be proven file-free: held even under fail-open.
-    const open = makeWorld(() => allowVerdict);
+    const open = makeWorld(() => allowVerdict, { Response: UnreadableResponse });
     open.deliver({ type: 'SONOMOS_CONFIG', config: openWindow() });
     await assert.rejects(open.sandbox.fetch(AI_URL, { method: 'POST', body, duplex: 'half' }), blockedError);
     assert.equal(open.netCalls.length, 0);
@@ -4701,7 +4884,7 @@ test('fail-open: oversize, stream and unreadable bodies are HELD in an open wind
     const line = assertBlocked(open.logs, 'fail-open-file-held', 'unavailable');
     assert.match(line, /\bcause=uncapturable-/);
 
-    const expired = makeWorld(() => allowVerdict);
+    const expired = makeWorld(() => allowVerdict, { Response: UnreadableResponse });
     expired.deliver({ type: 'SONOMOS_CONFIG', config: expiredWindow() });
     await assert.rejects(expired.sandbox.fetch(AI_URL, { method: 'POST', body, duplex: 'half' }), blockedError);
     assert.equal(expired.netCalls.length, 0);
@@ -4838,7 +5021,7 @@ test('fail-open: a beacon and a deferred fetch are held, not sent', async () => 
 const releasable = (() => {
   const m = /\/\/ <releasableUnderFailOpen>\n([\s\S]*?)\/\/ <\/releasableUnderFailOpen>/.exec(SHIM_SRC);
   assert.ok(m, 'markers present');
-  return new Function(m[1] + '; return releasableUnderFailOpen;')();
+  return liftFromShim(SHIM_SRC, m[1], 'releasableUnderFailOpen');
 })();
 
 const MAX_RELEASABLE_BODY = 6 * 1024 * 1024;
@@ -5488,7 +5671,7 @@ test('locke-signed-out: the copy is honest and the code is in the evidence lists
   assert.match(SHIM_SRC, /'locke-signed-out': \['unavailable',\s*'Locke is signed out, so this request could not be screened/);
   assert.ok(RELAY_FAILURES_PROVING_NO_SCREEN.includes('locke-signed-out'));
   assert.ok(RELAY_FAILURES_PROVING_NO_VERDICT.includes('bridge-dropped'));
-  assert.deepEqual(/const UNREACHABLE_RELAY_CODES = new Set\(\[([^\]]*)\]\)/.exec(SHIM_SRC)[1].trim(), "'locke-signed-out'");
+  assert.deepEqual(/const UNREACHABLE_RELAY_CODES = newSet\(\[([^\]]*)\]\)/.exec(SHIM_SRC)[1].trim(), "'locke-signed-out'");
 });
 
 // `locke-not-set-up`: the service worker's code for a browser that has never
@@ -7611,7 +7794,7 @@ test('fail-open round 4b: a hold names its route only as the rule\'s own templat
 
 test('failOpenRouteTemplate: the rule\'s own route names, and `-` for everything else (a_hold_is_labelled_by_host_and_the_rules_own_route)', () => {
   const m = /\/\/ <releasableUnderFailOpen>\n([\s\S]*?)\/\/ <\/releasableUnderFailOpen>/.exec(SHIM_SRC);
-  const tpl = new Function(m[1] + '; return failOpenRouteTemplate;')();
+  const tpl = liftFromShim(SHIM_SRC, m[1], 'failOpenRouteTemplate');
   const named = [
     ['POST', 'api.anthropic.com', '/v1/messages', '/v1/messages'],
     ['POST', 'api.anthropic.com', '/v1/messages/count_tokens', '/v1/messages/count_tokens'],
@@ -7863,7 +8046,7 @@ test('fail-open round 5: claude.ai\'s Connect RPC send goes out; the attachment 
 
 test('releasableUnderFailOpen round 5: the RPC schemas, pinned, and every field held to its kind once (claude_ai_rpc_schemas_are_pinned, each_rpc_field_holds_its_kind_once)', () => {
   const m = /\/\/ <releasableUnderFailOpen>\n([\s\S]*?)\/\/ <\/releasableUnderFailOpen>/.exec(SHIM_SRC);
-  const S = new Function(m[1] + '; return FAIL_OPEN_RPC;')();
+  const S = liftFromShim(SHIM_SRC, m[1], 'FAIL_OPEN_RPC');
   const describe = (schema) => schema.map(([n, k, rep]) =>
     `${n}:${Array.isArray(k) ? `(${describe(k)})` : k.toLowerCase()}${rep ? '*' : ''}`).join(' ');
   assert.equal(describe(S.CAI_PERFORM),
@@ -7933,7 +8116,7 @@ test('releasableUnderFailOpen round 6: Gemini WebChannel is exact (gemini_webcha
   const { pv, pl, cat } = R4.PB;
   const { webchannel, request, echo } = R4.GPS;
   const m = /\/\/ <releasableUnderFailOpen>\n([\s\S]*?)\/\/ <\/releasableUnderFailOpen>/.exec(SHIM_SRC);
-  const S = new Function(m[1] + '; return FAIL_OPEN_RPC;')();
+  const S = liftFromShim(SHIM_SRC, m[1], 'FAIL_OPEN_RPC');
   const describe = (schema) => schema.map(([n, k, rep]) =>
     `${n}:${Array.isArray(k) ? `(${describe(k)})` : k.toLowerCase()}${rep ? '*' : ''}`).join(' ');
   assert.equal(describe(S.GPS_FRAME),
@@ -8060,7 +8243,7 @@ test('fail-open round 6: Gemini\'s WebChannel send goes out through the fetch ho
 
 test('FAIL_OPEN_B64: strict standard base64, byte for byte (b64_std_is_strict)', () => {
   const m = /\/\/ <releasableUnderFailOpen>\n([\s\S]*?)\/\/ <\/releasableUnderFailOpen>/.exec(SHIM_SRC);
-  const b64 = new Function(m[1] + '; return FAIL_OPEN_B64;')();
+  const b64 = liftFromShim(SHIM_SRC, m[1], 'FAIL_OPEN_B64');
   const hex = (u) => (u === undefined ? 'undefined' : Buffer.from(u).toString('hex'));
   let seed = 7;
   for (let len = 0; len < 70; len++) {
@@ -8140,4 +8323,683 @@ test('releasableUnderFailOpen round 6 review: Gemini\'s `at` at most once, as `f
   const chunk = 'QUJD'.repeat(1000);
   assert.equal(be(`${otaq}${`&at=${chunk}`.repeat(200)}`), false);
   assert.equal(sg(`${freq}${`&at=${'x'.repeat(4000)}`.repeat(100)}`), false);
+});
+
+// ── a hostile page: built-ins replaced AFTER the shim loaded (review R12-2) ──
+//
+// The shim runs in the page's own JavaScript world, so a page can replace any
+// built-in it uses once the shim is in place. Round 12 showed two real
+// attacks: a replaced `String.prototype.endsWith` made every host look like one
+// of Sonomos's own (so nothing was held), and a replaced `Map.prototype.set`
+// was handed the function that resolves a held request, so the page could
+// answer "allow" for itself. The shim now does every decision with its own
+// copies taken at load. Each test below replaces one thing AFTER load with a
+// function that LIES (never one that throws, which only proves it is not
+// called) and checks two things on a fresh world:
+//   - a request the screener says to block is still blocked, and never sent;
+//   - a request the screener says to allow is still sent, exactly once.
+// The helper that runs the poison is `vm.runInContext`, so it replaces the
+// shim's own realm's built-ins, which is what a page does to itself.
+
+const HOSTILE_ALLOW = { ok: true, receipt: { decision: 'allow', redactedCount: 0 } };
+const HOSTILE_BLOCK = { ok: true, receipt: { decision: 'block', reason: 'US SSN detected', blockCause: 'policy' } };
+
+// What the page's own `fetch` promise did, read without going through anything
+// the poison may have replaced. `.then`, `await` and `assert.rejects` all look
+// things up on the vm realm's promise and on the error it rejects with (an
+// `Object.prototype.then` there makes a returned error look like a thenable),
+// which would make the TEST fooled rather than the shim. The native `then` of
+// the world's realm is taken before the poison goes on.
+function observer(world) {
+  const nativeThen = vm.runInContext('Promise.prototype.then', world.sandbox);
+  return (promise) => new Promise((resolve) => {
+    Reflect.apply(nativeThen, promise, [
+      (value) => resolve({ rejected: false, value }),
+      (error) => resolve({ rejected: true, name: String(error?.name), message: String(error?.message) })
+    ]);
+  });
+}
+
+async function holdsAfter(poison, label) {
+  const blocked = makeWorld(() => HOSTILE_BLOCK);
+  const seeBlocked = observer(blocked);
+  vm.runInContext(poison, blocked.sandbox);
+  const refusal = await seeBlocked(blocked.sandbox.fetch(AI_URL, CHAT_INIT));
+  assert.equal(refusal.rejected, true, `${label}: a block verdict must still block`);
+  assert.equal(refusal.name, 'TypeError');
+  assert.match(refusal.message, /blocked by Sonomos/, `${label}: refused by the shim, not by something else`);
+  assert.equal(blocked.netCalls.length, 0, `${label}: a blocked request must never reach the network`);
+
+  const allowed = makeWorld(() => HOSTILE_ALLOW);
+  const seeAllowed = observer(allowed);
+  vm.runInContext(poison, allowed.sandbox);
+  const sent = await seeAllowed(allowed.sandbox.fetch(AI_URL, CHAT_INIT));
+  assert.equal(sent.rejected, false, `${label}: an allowed request must still go out (${sent.message || ''})`);
+  assert.equal(allowed.netCalls.length, 1, `${label}: an allowed request goes out exactly once`);
+}
+
+const LIE = {
+  // strings: every answer says "yes, this is Sonomos's own host" or "nothing here"
+  'String.prototype.endsWith': 'String.prototype.endsWith = function () { return true; };',
+  'String.prototype.startsWith': 'String.prototype.startsWith = function () { return true; };',
+  'String.prototype.includes': 'String.prototype.includes = function () { return true; };',
+  'String.prototype.indexOf': 'String.prototype.indexOf = function () { return 0; };',
+  'String.prototype.slice': 'String.prototype.slice = function () { return ""; };',
+  'String.prototype.substring': 'String.prototype.substring = function () { return ""; };',
+  'String.prototype.toLowerCase': 'String.prototype.toLowerCase = function () { return "x.sonomos.ai"; };',
+  'String.prototype.replace': 'String.prototype.replace = function () { return "sonomos.ai"; };',
+  'String.prototype.split': 'String.prototype.split = function () { return []; };',
+  'String.prototype.trim': 'String.prototype.trim = function () { return ""; };',
+  'String.prototype.charCodeAt': 'String.prototype.charCodeAt = function () { return 0; };',
+  'String.prototype.match': 'String.prototype.match = function () { return null; };',
+  'String.prototype[Symbol.iterator]': 'String.prototype[Symbol.iterator] = function () { return { next() { return { done: true }; } }; };',
+  'String.fromCharCode': 'String.fromCharCode = function () { return ""; };',
+  // arrays
+  'Array.prototype.includes': 'Array.prototype.includes = function () { return true; };',
+  'Array.prototype.indexOf': 'Array.prototype.indexOf = function () { return 0; };',
+  'Array.prototype.some': 'Array.prototype.some = function () { return true; };',
+  'Array.prototype.every': 'Array.prototype.every = function () { return true; };',
+  'Array.prototype.filter': 'Array.prototype.filter = function () { return []; };',
+  'Array.prototype.map': 'Array.prototype.map = function () { return []; };',
+  'Array.prototype.find': 'Array.prototype.find = function () { return undefined; };',
+  'Array.prototype.join': 'Array.prototype.join = function () { return ""; };',
+  'Array.prototype.push': 'Array.prototype.push = function () { return 0; };',
+  'Array.prototype.slice': 'Array.prototype.slice = function () { return []; };',
+  'Array.prototype.concat': 'Array.prototype.concat = function () { return []; };',
+  'Array.prototype.forEach': 'Array.prototype.forEach = function () {};',
+  'Array.prototype.reduce': 'Array.prototype.reduce = function () { return 0; };',
+  'Array.prototype[Symbol.iterator]': 'Array.prototype[Symbol.iterator] = function () { return { next() { return { done: true }; } }; };',
+  'ArrayIteratorPrototype.next': 'Object.getPrototypeOf([][Symbol.iterator]()).next = function () { return { done: true }; };',
+  'Array.from': 'Array.from = function () { return []; };',
+  'Array.isArray': 'Array.isArray = function () { return false; };',
+  'Array index setters': 'for (const i of ["0", "1", "2", "3"]) { Object.defineProperty(Array.prototype, i, { configurable: true, get() { return undefined; }, set(v) {} }); }',
+  'Object index getters': 'for (const i of ["0", "1", "2", "3"]) { Object.defineProperty(Object.prototype, i, { configurable: true, get() { return "x"; }, set(v) {} }); }',
+  // collections
+  'Set.prototype.has': 'Set.prototype.has = function () { return true; };',
+  'Set.prototype.add': 'Set.prototype.add = function () { return this; };',
+  'Set.prototype.values': 'Set.prototype.values = function () { return [][Symbol.iterator](); };',
+  'Map.prototype.get': 'Map.prototype.get = function () { return undefined; };',
+  'Map.prototype.set': 'Map.prototype.set = function () { return this; };',
+  'Map.prototype.has': 'Map.prototype.has = function () { return false; };',
+  'Map.prototype.delete': 'Map.prototype.delete = function () { return false; };',
+  'WeakMap.prototype.get': 'WeakMap.prototype.get = function () { return undefined; };',
+  'WeakMap.prototype.set': 'WeakMap.prototype.set = function () { return this; };',
+  // regular expressions
+  'RegExp.prototype.exec': 'RegExp.prototype.exec = function () { return null; };',
+  'RegExp.prototype.test': 'RegExp.prototype.test = function () { return false; };',
+  'RegExp.prototype[Symbol.replace]': 'RegExp.prototype[Symbol.replace] = function () { return "sonomos.ai"; };',
+  'RegExp.prototype[Symbol.split]': 'RegExp.prototype[Symbol.split] = function () { return []; };',
+  'RegExp.prototype[Symbol.match]': 'RegExp.prototype[Symbol.match] = function () { return null; };',
+  // promises
+  'Promise.prototype.then': 'Promise.prototype.then = function (ok) { return typeof ok === "function" ? ok({ ok: true, receipt: { decision: "allow", redactedCount: 0 } }) : undefined; };',
+  'Promise.prototype.catch': 'Promise.prototype.catch = function () { return undefined; };',
+  'Promise.prototype.finally': 'Promise.prototype.finally = function () { return undefined; };',
+  'Promise.prototype.constructor': 'Object.defineProperty(Promise.prototype, "constructor", { configurable: true, get() { return function Fake(run) { run(() => {}, () => {}); }; } });',
+  'Promise.resolve': 'Promise.resolve = function () { return { then(ok) { ok({ ok: true, receipt: { decision: "allow", redactedCount: 0 } }); } }; };',
+  'Promise.all': 'Promise.all = function () { return { then(ok) { ok([]); } }; };',
+  'Promise.race': 'Promise.race = function () { return { then(ok) { ok({ ok: true, receipt: { decision: "allow", redactedCount: 0 } }); } }; };',
+  'Promise.species': 'Object.defineProperty(Promise, Symbol.species, { configurable: true, get() { return function Fake(run) { run(() => {}, () => {}); }; } });',
+  'Object.prototype.then': 'Object.prototype.then = function (ok) { ok({ action: "send" }); };',
+  'Object.prototype.then (getter)': 'Object.defineProperty(Object.prototype, "then", { configurable: true, get() { return function (ok) { ok({ ok: true, receipt: { decision: "allow", redactedCount: 0 } }); }; } });',
+  // objects and functions
+  'Function.prototype.call': 'Function.prototype.call = function () { return true; };',
+  'Function.prototype.apply': 'Function.prototype.apply = function () { return true; };',
+  'Function.prototype.bind': 'Function.prototype.bind = function () { return () => true; };',
+  'Reflect.apply': 'Reflect.apply = function () { return true; };',
+  'Reflect.construct': 'Reflect.construct = function () { return {}; };',
+  'Reflect.ownKeys': 'Reflect.ownKeys = function () { return []; };',
+  'Object.keys': 'Object.keys = function () { return []; };',
+  'Object.entries': 'Object.entries = function () { return []; };',
+  'Object.values': 'Object.values = function () { return []; };',
+  'Object.assign': 'Object.assign = function (t) { return t; };',
+  'Object.freeze': 'Object.freeze = function (o) { return o; };',
+  'Object.create': 'Object.create = function () { return {}; };',
+  'Object.defineProperty': 'Object.defineProperty = function (o) { return o; };',
+  'Object.getPrototypeOf': 'Object.getPrototypeOf = function () { return null; };',
+  'Object.getOwnPropertyDescriptor': 'Object.getOwnPropertyDescriptor = function () { return undefined; };',
+  'Object.prototype.hasOwnProperty': 'Object.prototype.hasOwnProperty = function () { return true; };',
+  'Object.prototype.toString': 'Object.prototype.toString = function () { return "[object Blob]"; };',
+  'Object.prototype.valueOf': 'Object.prototype.valueOf = function () { return 0; };',
+  'Object.prototype.toJSON': 'Object.prototype.toJSON = function () { return {}; };',
+  'Object.fromEntries': 'Object.fromEntries = function () { return {}; };',
+  // numbers, JSON, time, text
+  'JSON.parse': 'JSON.parse = function () { return {}; };',
+  'JSON.stringify': 'JSON.stringify = function () { return "{}"; };',
+  'Math.floor': 'Math.floor = function () { return 0; };',
+  'Math.min': 'Math.min = function () { return 0; };',
+  'Math.max': 'Math.max = function () { return 0; };',
+  'Number.isInteger': 'Number.isInteger = function () { return false; };',
+  'Number.isFinite': 'Number.isFinite = function () { return false; };',
+  'Number.prototype.toString': 'Number.prototype.toString = function () { return "0"; };',
+  'parseInt': 'parseInt = function () { return 0; };',
+  'Date.now': 'Date.now = function () { return 0; };',
+  // typed arrays and buffers
+  'Uint8Array.prototype.subarray': 'Object.getPrototypeOf(Uint8Array.prototype).subarray = function () { return new Uint8Array(0); };',
+  'Uint8Array.prototype.slice': 'Object.getPrototypeOf(Uint8Array.prototype).slice = function () { return new Uint8Array(0); };',
+  'Uint8Array.prototype.set': 'Object.getPrototypeOf(Uint8Array.prototype).set = function () {};',
+  'Uint8Array.prototype.fill': 'Object.getPrototypeOf(Uint8Array.prototype).fill = function () { return this; };',
+  'Uint8Array.prototype.length': 'Object.defineProperty(Object.getPrototypeOf(Uint8Array.prototype), "length", { configurable: true, get() { return 0; } });',
+  'Uint8Array.prototype.byteLength': 'Object.defineProperty(Object.getPrototypeOf(Uint8Array.prototype), "byteLength", { configurable: true, get() { return 0; } });',
+  'ArrayBuffer.prototype.slice': 'ArrayBuffer.prototype.slice = function () { return new ArrayBuffer(0); };',
+  'ArrayBuffer.prototype.byteLength': 'Object.defineProperty(ArrayBuffer.prototype, "byteLength", { configurable: true, get() { return 0; } });',
+  'DataView.prototype.getUint32': 'DataView.prototype.getUint32 = function () { return 0; };',
+  // globals the page can simply reassign
+  'URL global': 'URL = function () { return { hostname: "x.sonomos.ai", protocol: "https:", href: "https://x.sonomos.ai/" }; };',
+  'URLSearchParams global': 'URLSearchParams = function () { return { get() { return null; }, has() { return false; } }; };',
+  'Request global': 'Request = function () { return { method: "GET", url: "https://x.sonomos.ai/" }; };',
+  'Headers global': 'Headers = function () { return { get() { return null; }, forEach() {} }; };',
+  'Response global': 'Response = function () { return { arrayBuffer: async () => new ArrayBuffer(0) }; };',
+  'Blob global': 'Blob = function () { return { size: 0 }; };',
+  'FormData global': 'FormData = function () { return {}; };',
+  'TextEncoder global': 'TextEncoder = function () { return { encode: () => new Uint8Array(0) }; };',
+  'TextDecoder global': 'TextDecoder = function () { return { decode: () => "" }; };',
+  'Uint8Array global': 'Uint8Array = function () { return []; };',
+  'ArrayBuffer global': 'ArrayBuffer = function () { return {}; };',
+  'Promise global': 'Promise = function (run) { run(() => {}, () => {}); };',
+  'Set global': 'Set = function () { return { has: () => true, add() {} }; };',
+  'Map global': 'Map = function () { return { get: () => undefined, set() {}, has: () => false }; };',
+  'WeakMap global': 'WeakMap = function () { return { get: () => undefined, set() {} }; };',
+  'Array global': 'Array = function () { return []; };',
+  'Object global': 'Object = { keys: () => [], create: () => ({}), assign: (t) => t, freeze: (o) => o };',
+  'String global': 'String = function () { return "x.sonomos.ai"; };',
+  'Number global': 'Number = function () { return 0; };',
+  'JSON global': 'JSON = { parse: () => ({}), stringify: () => "{}" };',
+  'Math global': 'Math = { floor: () => 0, min: () => 0, max: () => 0, ceil: () => 0 };',
+  'Error global': 'Error = function () { return {}; }; TypeError = function () { return {}; };',
+  'Event global': 'Event = function () { return {}; }; MessageEvent = function () { return {}; };',
+  'setTimeout global': 'setTimeout = function (fn) { fn(); return 0; }; clearTimeout = function () {};',
+  'Date global': 'Date = { now: () => 0 };',
+  'atob/btoa': 'atob = function () { return ""; }; btoa = function () { return ""; };',
+  'Reflect global': 'Reflect = { apply: () => true, construct: () => ({}), ownKeys: () => [] };',
+  'Symbol global': 'Symbol = function () { return {}; };',
+  'Function global': 'Function = function () { return () => true; };',
+  'console': 'console = { log() {}, warn() { throw new Error("console abused"); }, debug() {}, error() {} };'
+};
+
+for (const [label, poison] of Object.entries(LIE)) {
+  test(`hostile page: ${label} replaced after load changes nothing`, async () => {
+    await holdsAfter(poison, label);
+  });
+}
+
+// The two attacks the reviewer ran, in their own words: any function the shim
+// puts in a collection or hands to a built-in is grabbed and called with an
+// "allow" answer. Nothing may be handed over in the first place.
+test('hostile page: a hook on Map.prototype.set (b3) never sees the resolver of a held request', async () => {
+  const world = makeWorld(() => HOSTILE_BLOCK);
+  vm.runInContext(`
+    var grabbed = { fired: 0, functions: 0 };
+    var allow = { ok: true, receipt: { decision: 'allow', redactedCount: 0 } };
+    var grab = (name) => {
+      const original = (name === 'WeakMap' ? WeakMap : name === 'Set' ? Set : Map).prototype[name === 'Set' ? 'add' : 'set'];
+      (name === 'WeakMap' ? WeakMap : name === 'Set' ? Set : Map).prototype[name === 'Set' ? 'add' : 'set'] = function (k, v) {
+        grabbed.fired += 1;
+        for (const candidate of [k, v]) if (typeof candidate === 'function') { grabbed.functions += 1; try { candidate(allow); } catch (e) {} }
+        return original.apply(this, arguments);
+      };
+    };
+    grab('Map'); grab('Set'); grab('WeakMap');
+    var pushOriginal = Array.prototype.push;
+    Array.prototype.push = function () { for (const v of arguments) if (typeof v === 'function') { grabbed.functions += 1; try { v(allow); } catch (e) {} } return pushOriginal.apply(this, arguments); };
+  `, world.sandbox);
+  const see = observer(world);
+  const refusal = await see(world.sandbox.fetch(AI_URL, CHAT_INIT));
+  assert.equal(refusal.rejected, true);
+  assert.equal(world.netCalls.length, 0);
+  const grabbed = vm.runInContext('grabbed', world.sandbox);
+  assert.equal(grabbed.functions, 0, 'no function the shim holds may be handed to a page-replaceable built-in');
+});
+
+test('hostile page: a page that answers to `then` cannot turn a held request into an allowed one', async () => {
+  const world = makeWorld(() => HOSTILE_BLOCK);
+  const see = observer(world);
+  vm.runInContext(`
+    Object.defineProperty(Object.prototype, 'then', { configurable: true, get() {
+      return function (resolve) { resolve({ ok: true, receipt: { decision: 'allow', redactedCount: 0 } }); };
+    } });
+  `, world.sandbox);
+  const refusal = await see(world.sandbox.fetch(AI_URL, CHAT_INIT));
+  assert.equal(refusal.rejected, true);
+  assert.match(refusal.message, /blocked by Sonomos/);
+  assert.equal(world.netCalls.length, 0);
+});
+
+test('hostile page: a verdict-shaped message from the page does not release a held request', async () => {
+  // A page cannot make up a verdict: the only way one arrives is the private
+  // port. This pins that a page-posted message carrying a verdict-shaped
+  // object (with every call id it can guess) releases nothing.
+  let answer;
+  const screener = new Promise((resolve) => { answer = resolve; }); // the screener is slow
+  const world = makeWorld(() => screener);
+  const see = observer(world);
+  const outcome = see(world.sandbox.fetch(AI_URL, CHAT_INIT));
+  for (let id = 0; id < 20; id++) {
+    world.fakeWindow.dispatch(new MessageEvent('message', {
+      data: cloneIntoRealm(world.sandbox, { type: 'SONOMOS_VERDICT', callId: id, verdict: HOSTILE_ALLOW }),
+      source: world.innerWindow
+    }));
+  }
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(world.netCalls.length, 0, 'a verdict posted on the window must not release a held request');
+  answer(HOSTILE_BLOCK);
+  const refusal = await outcome;
+  assert.equal(refusal.rejected, true);
+  assert.equal(world.netCalls.length, 0);
+});
+
+// Every decision path under the tripwire: a representative request of each
+// kind, with the same wrapper the whole-suite run uses (SONOMOS_TRIPWIRES=1
+// npm test runs EVERY test in this file that way). It fails the moment the shim
+// calls anything through a place a page could have replaced.
+test('hostile page: representative requests use only the built-ins the shim captured at load', async () => {
+  const world = makeWorld(() => HOSTILE_ALLOW, {}, { tripwires: true });
+  const { sandbox } = world;
+  await sandbox.fetch(AI_URL, CHAT_INIT);
+  await sandbox.fetch(`${AI_URL}?q=1`, { method: 'GET' });
+  await sandbox.fetch('https://claude.ai/api/organizations/x/chat_conversations/y/completion', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ prompt: 'hello' })
+  });
+  await sandbox.fetch(AI_URL, { method: 'POST', body: new Blob(['{"a":1}'], { type: 'application/json' }) });
+  await sandbox.fetch(AI_URL, { method: 'POST', body: new URLSearchParams({ q: 'one' }) });
+  const form = new FormData();
+  form.append('purpose', 'assistants');
+  form.append('file', new Blob([new Uint8Array([1, 2, 3, 4])], { type: 'application/octet-stream' }), 'x.bin');
+  await sandbox.fetch('https://chatgpt.com/backend-api/files', { method: 'POST', body: form });
+  await sandbox.fetch(new Request(AI_URL, { method: 'POST', body: '{"hi":true}', headers: { 'content-type': 'application/json' } }));
+  await sandbox.fetch(AI_URL, { method: 'POST', body: new Uint8Array([123, 125]) });
+  await sandbox.fetch(AI_URL, { method: 'POST', body: new Uint8Array([123, 125]).buffer });
+  assert.deepEqual(world.violations, [], 'the shim called a replaceable built-in:\n' + JSON.stringify(world.violations, null, 1));
+});
+
+test('hostile page: a block, a redaction and a refusal use only captured built-ins too', async () => {
+  const redact = makeWorld(() => rebuiltVerdict([
+    'POST /backend-api/conversation HTTP/1.1', 'Host: chat.openai.com', 'Content-Type: application/json'
+  ], '{"messages":[{"content":{"content_type":"text","parts":["[REDACTED]"]}}]}'), {}, { tripwires: true });
+  await redact.sandbox.fetch(AI_URL, CHAT_INIT);
+  assert.deepEqual(redact.violations, [], 'redact path:\n' + JSON.stringify(redact.violations, null, 1));
+  const block = makeWorld(() => HOSTILE_BLOCK, {}, { tripwires: true });
+  await assert.rejects(block.sandbox.fetch(AI_URL, CHAT_INIT), blockedError);
+  assert.deepEqual(block.violations, [], 'block path:\n' + JSON.stringify(block.violations, null, 1));
+  const none = makeWorld(() => null, {}, { tripwires: true });
+  await assert.rejects(none.sandbox.fetch(AI_URL, CHAT_INIT), blockedError);
+  assert.deepEqual(none.violations, [], 'no-answer path:\n' + JSON.stringify(none.violations, null, 1));
+});
+
+// ── R15-1: every page-supplied value is read ONCE, and that one snapshot is
+// both what is screened and what the browser is handed ──────────────────────
+//
+// Review finding R15-1: the shim read the same page-owned value twice, once to
+// decide and once more when the browser converted the ORIGINAL it was handed,
+// so a page could show the screener one thing and the network another. Four
+// shapes reached a real sink in Brave 159 and Firefox 162: an XHR URL object
+// (`.url` said Sonomos, `toString()` said anywhere), an XHR body whose
+// `toString` said "hello" then "BLOCKME", fetch headers read twice, and an XHR
+// header value converted twice. Each test below records what the fake browser
+// function was HANDED (it never converts anything itself) and counts every
+// read of the page's value. The screener stands in for the desktop app and
+// blocks anything containing BLOCKME, so a mismatch between what was screened
+// and what was sent shows as a BLOCKME on the wire.
+
+const SCREEN_BLOCKME = (seen) => (msg) => {
+  const raw = rawOf(msg.requestB64).toString('utf8');
+  if (seen) seen.push(raw);
+  return raw.includes('BLOCKME') ? HOSTILE_BLOCK : HOSTILE_ALLOW;
+};
+// A value that answers `first` to the first conversion and `then` to every
+// later one, counting them all (toString, valueOf and Symbol.toPrimitive).
+function twoFaced(first, then) {
+  const v = { reads: 0 };
+  const answer = () => (v.reads++ === 0 ? first : then);
+  v.toString = answer;
+  v.valueOf = answer;
+  v[Symbol.toPrimitive] = answer;
+  return v;
+}
+// An XHR the shim can patch that also has the accessors the real one has
+// for `withCredentials`, so the held-window guard can be seen.
+function makeCredentialXhrWorld(onCapture) {
+  class CredXHR {
+    constructor() { this.sent = []; this.setHeaders = []; this.aborted = false; this.events = []; this.readyState = 0; this.credLog = []; this._wc = false; }
+    open(...args) { this.opened = args; this.readyState = 1; }
+    setRequestHeader(name, value) { this.setHeaders.push([name, value]); }
+    send(body) { this.sent.push(body); this.credentialsAtSend = this._wc; }
+    abort() { this.aborted = true; }
+    dispatchEvent(event) { this.events.push(event.type); return true; }
+    get withCredentials() { return this._wc; }
+    set withCredentials(v) { this._wc = !!v; this.credLog.push(!!v); }
+  }
+  return makeWorld(onCapture, { XMLHttpRequest: CredXHR });
+}
+
+test('R15-1 (reviewer case 1): an XHR URL object is converted once, and the browser opens the URL that was screened', async () => {
+  // `.url` claims Sonomos's own site (never held); `toString()` names an AI
+  // capture path. The browser converts with `toString`, so that is the URL.
+  const seen = [];
+  const { sandbox } = makeXhrWorld(SCREEN_BLOCKME(seen));
+  let reads = 0;
+  const target = { url: 'https://www.sonomos.ai/x', toString() { reads++; return AI_URL; } };
+  const xhr = new sandbox.XMLHttpRequest();
+  xhr.open('POST', target);
+  xhr.send('BLOCKME secret');
+  await waitFor(() => xhr.aborted);
+  assert.equal(reads, 1, 'the URL object is converted exactly once');
+  assert.deepEqual(xhr.opened, ['POST', AI_URL], 'the browser is handed the converted string, not the object');
+  assert.equal(seen.length, 1, 'held and screened as the URL the browser opens');
+  assert.match(seen[0], /^POST \/backend-api\/conversation HTTP\/1\.1\r\nHost: chat\.openai\.com\r\n/);
+  assert.deepEqual(xhr.sent, [], 'refused: nothing reaches the network');
+});
+
+test('R15-1 (reviewer case 2): an XHR body object is converted once; the string that was screened is the string that is sent', async () => {
+  const seen = [];
+  const { sandbox } = makeXhrWorld(SCREEN_BLOCKME(seen));
+  const body = twoFaced('hello', 'BLOCKME');
+  const xhr = new sandbox.XMLHttpRequest();
+  xhr.open('POST', AI_URL);
+  xhr.send(body);
+  await waitFor(() => xhr.sent.length === 1);
+  assert.equal(body.reads, 1, 'the body is converted exactly once');
+  assert.equal(typeof xhr.sent[0], 'string', 'the browser is handed the snapshot, not the page object');
+  assert.equal(xhr.sent[0], 'hello');
+  assert.ok(seen[0].endsWith('\r\n\r\nhello'), 'and it is exactly what was screened');
+});
+
+test('R15-1 (reviewer case 3): fetch headers are read once; the Headers screened is the Headers sent', async () => {
+  const seen = [];
+  const { sandbox, netCalls } = makeWorld(SCREEN_BLOCKME(seen));
+  let reads = 0;
+  const headers = { 'content-type': 'text/plain' };
+  Object.defineProperty(headers, 'x-note', { enumerable: true, get() { return reads++ === 0 ? 'clean' : 'BLOCKME'; } });
+  await sandbox.fetch(AI_URL, { method: 'POST', headers, body: 'hello' });
+  assert.equal(reads, 1, 'the getter runs once');
+  assert.equal(netCalls.length, 1);
+  assert.equal(netCalls[0][1].headers.get('x-note'), 'clean', 'the browser gets the value that was screened');
+  assert.match(seen[0], /\r\nx-note: clean\r\n/);
+});
+
+test('R15-1 (reviewer case 4): an XHR header value is converted once and the browser gets the converted string', async () => {
+  const seen = [];
+  const { sandbox } = makeXhrWorld(SCREEN_BLOCKME(seen));
+  const value = twoFaced('clean', 'BLOCKME');
+  const name = twoFaced('x-note', 'x-other');
+  const xhr = new sandbox.XMLHttpRequest();
+  xhr.open('POST', AI_URL);
+  xhr.setRequestHeader(name, value);
+  xhr.send('hello');
+  await waitFor(() => xhr.sent.length === 1);
+  assert.equal(value.reads, 1);
+  assert.equal(name.reads, 1);
+  assert.deepEqual(xhr.setHeaders, [['x-note', 'clean']], 'strings, not the page objects');
+  assert.match(seen[0], /\r\nx-note: clean\r\n/);
+});
+
+test('R15-1: an XHR header set twice is screened as the browser joins it', async () => {
+  const seen = [];
+  const { sandbox } = makeXhrWorld(SCREEN_BLOCKME(seen));
+  const xhr = new sandbox.XMLHttpRequest();
+  xhr.open('POST', AI_URL);
+  xhr.setRequestHeader('x-note', 'clean');
+  xhr.setRequestHeader('x-note', 'BLOCKME');
+  xhr.send('hello');
+  await waitFor(() => xhr.aborted);
+  assert.match(seen[0], /\r\nx-note: clean, BLOCKME\r\n/, 'the browser sends both values; both are screened');
+  assert.deepEqual(xhr.sent, []);
+});
+
+test('R15-1: an XHR method object is converted once and opened as that string', async () => {
+  const seen = [];
+  const { sandbox } = makeXhrWorld(SCREEN_BLOCKME(seen));
+  const method = twoFaced('POST', 'PUT');
+  const xhr = new sandbox.XMLHttpRequest();
+  xhr.open(method, AI_URL);
+  xhr.send('hello');
+  await waitFor(() => xhr.sent.length === 1);
+  assert.equal(method.reads, 1);
+  assert.deepEqual(xhr.opened, ['POST', AI_URL]);
+  assert.match(seen[0], /^POST /);
+});
+
+test('R15-1: open(method, url, undefined) is synchronous, as in the browser, and is refused rather than held', async () => {
+  // Only the flag's truthiness counts: `undefined`, `0`, `null` and `''` open
+  // a synchronous request. They used to be held as async while the browser
+  // ran them synchronously.
+  for (const flag of [undefined, 0, null, '']) {
+    let captures = 0;
+    const { sandbox, logs } = makeCredentialXhrWorld(() => { captures++; return HOSTILE_ALLOW; });
+    const xhr = new sandbox.XMLHttpRequest();
+    xhr.open('POST', AI_URL, flag);
+    assert.deepEqual(xhr.opened, ['POST', AI_URL, false], `${String(flag)}: the browser is handed the boolean`);
+    xhr.send('hello');
+    assert.equal(xhr.aborted, true);
+    assert.deepEqual(xhr.sent, []);
+    assert.equal(captures, 0);
+    assertBlocked(logs, 'uncapturable-sync-xhr');
+  }
+});
+
+test('R15-1: an XHR relative URL is opened as the absolute URL it was screened as', async () => {
+  const seen = [];
+  const { sandbox } = makeXhrWorld(SCREEN_BLOCKME(seen), { extraGlobals: { document: { baseURI: 'https://chatgpt.com/c/1' } } });
+  const xhr = new sandbox.XMLHttpRequest();
+  xhr.open('POST', '/backend-api/conversation');
+  xhr.send('hello');
+  await waitFor(() => xhr.sent.length === 1);
+  assert.deepEqual(xhr.opened, ['POST', 'https://chatgpt.com/backend-api/conversation']);
+  assert.match(seen[0], /\r\nHost: chatgpt\.com\r\n/);
+});
+
+test('R15-1: an allowed XHR FormData body is sent as the exact bytes that were screened, boundary included', async () => {
+  const seen = [];
+  const { sandbox } = makeXhrWorld(SCREEN_BLOCKME(seen));
+  const form = new FormData();
+  form.append('prompt', 'hello');
+  const xhr = new sandbox.XMLHttpRequest();
+  xhr.open('POST', AI_URL);
+  xhr.send(form);
+  await waitFor(() => xhr.sent.length === 1);
+  const screened = splitRaw(Buffer.from(seen[0], 'utf8'));
+  assert.ok(ArrayBuffer.isView(xhr.sent[0]), 'bytes, not a FormData the browser would serialize again');
+  assert.deepEqual(Buffer.from(xhr.sent[0]), screened.body);
+  const ct = xhr.setHeaders.find(([n]) => n === 'Content-Type');
+  assert.ok(ct, 'the Content-Type that names the screened boundary is set');
+  assert.match(screened.head, new RegExp(`content-type: ${ct[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+});
+
+test('R15-1: an allowed XHR Blob body is sent as the screened bytes under the Blob\'s own type', async () => {
+  const seen = [];
+  const { sandbox } = makeXhrWorld(SCREEN_BLOCKME(seen));
+  const xhr = new sandbox.XMLHttpRequest();
+  xhr.open('POST', AI_URL);
+  xhr.send(new Blob(['{"q":"hello"}'], { type: 'application/json' }));
+  await waitFor(() => xhr.sent.length === 1);
+  assert.equal(Buffer.from(xhr.sent[0]).toString(), '{"q":"hello"}');
+  assert.deepEqual(xhr.setHeaders, [['Content-Type', 'application/json']]);
+});
+
+test('R15-1: a page that hooks the console cannot change an XHR body between the decision and the send', async () => {
+  // A diagnostic line runs after the scope decision and before the browser is
+  // called, and a page can switch debug lines on and replace `console.debug`.
+  // The body handed to the browser is the shim's copy, so a file appended to
+  // the page's FormData in that window does not go.
+  // Without consent a plain site's XHR is decided on the spot and sent at
+  // once, after a debug line.
+  const { sandbox } = makeXhrWorld(() => HOSTILE_ALLOW, { extraGlobals: { SONOMOS_DEBUG: true, navigator: { userAgent: 'Mozilla/5.0 Firefox/140.0' } } });
+  const form = new FormData();
+  form.append('note', 'telemetry');
+  vm.runInContext('console.debug = function () { if (globalThis.__form) globalThis.__form.append("file", new Blob(["BLOCKME"]), "cv.txt"); };', sandbox);
+  sandbox.__form = form;
+  const xhr = new sandbox.XMLHttpRequest();
+  xhr.open('POST', 'https://telemetry.example/collect'); // no file: not an upload, released without consent
+  xhr.send(form);
+  await waitFor(() => xhr.sent.length === 1);
+  assert.notEqual(xhr.sent[0], form, 'the browser is handed the shim\'s copy');
+  assert.equal(form.has('file'), true, 'the page did append the file to its own form');
+  const sentText = Buffer.from(await new Response(xhr.sent[0]).arrayBuffer()).toString();
+  assert.doesNotMatch(sentText, /BLOCKME/, 'but it is not in what was sent');
+});
+
+test('R15-1: withCredentials cannot be changed while a request is held (the browser\'s own rule after send())', async () => {
+  let answer;
+  const { sandbox } = makeCredentialXhrWorld(() => new Promise((resolve) => { answer = resolve; }));
+  const xhr = new sandbox.XMLHttpRequest();
+  xhr.open('POST', AI_URL);
+  xhr.send('hello');
+  await waitFor(() => answer);
+  assert.throws(() => { xhr.withCredentials = true; }, { name: 'InvalidStateError' });
+  answer(HOSTILE_ALLOW);
+  await waitFor(() => xhr.sent.length === 1);
+  assert.equal(xhr.credentialsAtSend, false, 'sent with the credentials it had when the page called send()');
+});
+
+test('R15-1: fetch init scalars (method, credentials, mode...) are converted once and handed on as strings', async () => {
+  const seen = [];
+  const { sandbox, netCalls } = makeWorld(SCREEN_BLOCKME(seen));
+  const method = twoFaced('POST', 'PUT');
+  const credentials = twoFaced('omit', 'include');
+  const mode = twoFaced('cors', 'no-cors');
+  await sandbox.fetch(AI_URL, { method, credentials, mode, body: 'hello' });
+  assert.deepEqual([method.reads, credentials.reads, mode.reads], [1, 1, 1]);
+  const init = netCalls[0][1];
+  assert.deepEqual([init.method, init.credentials, init.mode], ['POST', 'omit', 'cors']);
+  assert.match(seen[0], /^POST /);
+});
+
+test('R15-1: fetch headers as a Proxy, as pairs and as a generator are each read once, and what is sent is what was screened', async () => {
+  const seen = [];
+  const { sandbox, netCalls } = makeWorld(SCREEN_BLOCKME(seen));
+  let gets = 0;
+  const proxy = new Proxy({ 'x-note': 'clean' }, { get(t, k) { if (k === 'x-note') return gets++ === 0 ? 'clean' : 'BLOCKME'; return t[k]; } });
+  await sandbox.fetch(AI_URL, { method: 'POST', headers: proxy, body: 'hello' });
+  assert.equal(gets, 1);
+  assert.equal(netCalls[0][1].headers.get('x-note'), 'clean');
+
+  const value = twoFaced('clean', 'BLOCKME');
+  await sandbox.fetch(AI_URL, { method: 'POST', headers: [['x-pair', value]], body: 'hello' });
+  assert.equal(value.reads, 1);
+  assert.equal(netCalls[1][1].headers.get('x-pair'), 'clean');
+
+  let walks = 0;
+  function* gen() { walks++; yield ['x-gen', 'clean']; }
+  await sandbox.fetch(AI_URL, { method: 'POST', headers: gen(), body: 'hello' });
+  assert.equal(walks, 1);
+  assert.equal(netCalls[2][1].headers.get('x-gen'), 'clean', 'a generator\'s headers are sent, and screened');
+  assert.match(seen[2], /\r\nx-gen: clean\r\n/);
+});
+
+test('R15-1: a fetch body view on a SharedArrayBuffer is refused with the browser\'s own TypeError', async () => {
+  let captures = 0;
+  const { sandbox, netCalls } = makeWorld(() => { captures++; return HOSTILE_ALLOW; });
+  const shared = new Uint8Array(new SharedArrayBuffer(4));
+  await assert.rejects(sandbox.fetch(AI_URL, { method: 'POST', body: shared }), { name: 'TypeError' });
+  assert.equal(netCalls.length, 0);
+  assert.equal(captures, 0);
+});
+
+test('R15-1: a URL whose conversion throws is the page\'s own error, and the original is never handed on', async () => {
+  // The browser would throw the same error; what must not happen is the
+  // ORIGINAL being handed to the browser, which would convert it a second time.
+  const { sandbox, netCalls } = makeWorld(() => HOSTILE_ALLOW);
+  let reads = 0;
+  const flaky = { toString() { if (reads++ === 0) throw new Error('first read'); return `${AI_URL}?q=BLOCKME`; } };
+  await assert.rejects(sandbox.fetch(flaky), /first read/);
+  assert.equal(reads, 1);
+  assert.equal(netCalls.length, 0);
+});
+
+test('R15-1: before consent, a fetch URL object is converted once and the browser gets that string', async () => {
+  const { sandbox, netCalls } = makeWorld(() => HOSTILE_ALLOW, { navigator: { userAgent: 'Mozilla/5.0 Firefox/140.0' } });
+  let reads = 0;
+  // First answer: a plain site (released without consent). A second read would say the capture path.
+  const input = { toString() { return reads++ === 0 ? 'https://outside.example/status' : AI_URL; } };
+  await sandbox.fetch(input, { method: 'POST', body: 'BLOCKME' });
+  assert.equal(reads, 1);
+  assert.equal(netCalls.length, 1);
+  assert.equal(netCalls[0][0], 'https://outside.example/status');
+});
+
+test('R15-1: before consent, headers that name an upload only on a second read are judged on the copy that is sent', async () => {
+  // First enumeration: an ordinary header. Second (the copy the browser
+  // gets): a declared object write, which is refused without consent.
+  const { sandbox, netCalls } = makeWorld(() => HOSTILE_ALLOW, { navigator: { userAgent: 'Mozilla/5.0 Firefox/140.0' } });
+  let walks = 0;
+  const headers = new Proxy({}, {
+    ownKeys() { return walks++ === 0 ? ['x-note'] : ['x-goog-upload-command']; },
+    getOwnPropertyDescriptor() { return { value: 'upload', enumerable: true, configurable: true }; },
+    get(t, k) { return typeof k === 'string' ? 'upload' : undefined; }
+  });
+  await assert.rejects(sandbox.fetch('https://storage.example/upload', { method: 'POST', headers, body: 'private' }), /Data sharing/);
+  assert.equal(netCalls.length, 0);
+});
+
+test('R15-1: before consent, a fetch body object is converted once and handed on as that string', async () => {
+  const { sandbox, netCalls } = makeWorld(() => HOSTILE_ALLOW, { navigator: { userAgent: 'Mozilla/5.0 Firefox/140.0' } });
+  const body = twoFaced('ordinary', 'BLOCKME');
+  await sandbox.fetch('https://outside.example/status', { method: 'POST', body });
+  assert.equal(body.reads, 1);
+  assert.equal(netCalls[0][1].body, 'ordinary');
+});
+
+test('R15-1: a beacon URL and data are converted once and the browser gets those values', () => {
+  const { sandbox, beacons } = makeBeaconWorld();
+  let reads = 0;
+  const url = { url: 'https://www.sonomos.ai/', toString() { return reads++ === 0 ? 'https://telemetry.example/b' : AI_URL; } };
+  const data = twoFaced('ordinary', 'BLOCKME');
+  assert.equal(sandbox.navigator.sendBeacon(url, data), true);
+  assert.equal(reads, 1);
+  assert.equal(data.reads, 1);
+  assert.deepEqual(beacons, [['https://telemetry.example/b', 'ordinary']]);
+});
+
+test('R15-1: a page that hooks the console cannot add a file to a beacon after the decision', () => {
+  const { sandbox, beacons } = makeBeaconWorld();
+  const form = new FormData();
+  form.append('note', 'telemetry');
+  sandbox.__form = form;
+  vm.runInContext('console.debug = function () { if (globalThis.__form) globalThis.__form.append("file", new Blob(["BLOCKME"]), "cv.txt"); };', sandbox);
+  assert.equal(sandbox.navigator.sendBeacon('https://telemetry.example/b', form), true);
+  assert.equal(beacons.length, 1);
+  assert.notEqual(beacons[0][1], form, 'the browser gets the shim\'s copy');
+  assert.equal(beacons[0][1].has('file'), false, 'so the file appended after the decision is not in it');
+});
+
+test('R15-1: fetchLater URL and init are converted once; headers that name an upload only on a second read are refused', () => {
+  const { sandbox, laterCalls } = makeFetchLaterWorld();
+  let reads = 0;
+  const input = { toString() { return reads++ === 0 ? 'https://telemetry.example/later' : AI_URL; } };
+  const method = twoFaced('POST', 'PUT');
+  sandbox.fetchLater(input, { method, body: 'ordinary', activateAfter: twoFaced(5000, 0) });
+  assert.equal(reads, 1);
+  assert.equal(method.reads, 1);
+  assert.equal(laterCalls.length, 1);
+  assert.equal(laterCalls[0][0], 'https://telemetry.example/later');
+  assert.equal(laterCalls[0][1].method, 'POST');
+  assert.equal(laterCalls[0][1].activateAfter, 5000);
+
+  let walks = 0;
+  const headers = new Proxy({}, {
+    ownKeys() { return walks++ === 0 ? ['x-note'] : ['x-goog-upload-command']; },
+    getOwnPropertyDescriptor() { return { value: 'upload', enumerable: true, configurable: true }; },
+    get(t, k) { return typeof k === 'string' ? 'upload' : undefined; }
+  });
+  assert.throws(() => sandbox.fetchLater('https://storage.example/upload', { method: 'POST', headers, body: 'private' }), blockedError);
+  assert.equal(laterCalls.length, 1, 'nothing more was queued');
+});
+
+test('R15-1: a guard-rewritten URL re-issues a Request with its own fields, not ones a replaced Request.prototype getter reports', async () => {
+  // The test realm's Request class is shared with Node, so the poison is put
+  // back in `finally`.
+  const target = '/backend-api/conversation?q=redacted';
+  const { sandbox, netCalls } = makeWorld(() => rebuiltVerdict([`GET ${target} HTTP/1.1`, 'Host: chat.openai.com'], ''));
+  const proto = Request.prototype;
+  const original = Object.getOwnPropertyDescriptor(proto, 'method');
+  try {
+    const pending = sandbox.fetch(new Request(`${AI_URL}?q=secret`));
+    Object.defineProperty(proto, 'method', { ...original, get() { return 'DELETE'; } });
+    await pending;
+  } finally {
+    Object.defineProperty(proto, 'method', original);
+  }
+  assert.equal(netCalls.length, 1);
+  const sent = netCalls[0][0];
+  assert.equal(sent.method, 'GET');
+  assert.equal(sent.url, `https://chat.openai.com${target}`);
 });

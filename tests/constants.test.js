@@ -144,10 +144,11 @@ test('constants: MSG / BRIDGE_MSG / PAGE_MSG are frozen', () => {
 });
 
 test('constants: BRIDGE_MSG matches the native messaging protocol', () => {
-  // The native messaging host knows exactly these three types.
+  // A current native messaging host knows exactly these four types.
+  // `extension-live` is the newest; older hosts know the first three.
   assert.deepEqual(
     new Set(Object.values(BRIDGE_MSG)),
-    new Set(['hello', 'status', 'capture'])
+    new Set(['hello', 'status', 'capture', 'extension-live'])
   );
 });
 
@@ -358,25 +359,39 @@ test('constants: the shim’s inlined copy of the set has not drifted', async ()
   assert.deepEqual(inShim, [...INFRASTRUCTURE_REASONS]);
 });
 
-test('constants: both halves of the page channel post to the window, not to an origin', async () => {
-  // The PAGE_MSG protocol above crosses `window.postMessage`, and its two ends
-  // carry one rule between them: a message aimed at THIS window names no
-  // origin. `location.origin` — what all three posts used to pass — is the
-  // origin of the frame's URL rather than of its document, and in an
-  // opaque-origin frame (`about:blank`, `about:srcdoc`, `data:`, anything
-  // sandboxed, all of which `match_about_blank` / `match_origin_as_fallback`
-  // opt us into) it either throws ('null' is not a parseable URL) or names an
-  // origin the receiving document does not have and is silently dropped.
-  // Either way the shim holds a request nobody can answer. Neither file can
-  // import the other, so the pair is pinned here.
-  for (const rel of ['../content/shim.js', '../content/content-script.js']) {
-    const src = await readFile(new URL(rel, import.meta.url), 'utf8');
-    const declared = /const SAME_WINDOW = '([^']*)';/.exec(src);
-    assert.ok(declared, `${rel} must declare SAME_WINDOW`);
-    assert.equal(declared[1], '*', `${rel} must post to the window, not to an origin`);
-    assert.ok(!/postMessage\([^)]*location\.origin/.test(src),
-      `${rel} must not read a postMessage target off location`);
-  }
+test('constants: the one window post left in the channel names no origin; the shim posts to the window never', async () => {
+  // Since review finding R9-1 the page ⇄ extension channel is a MessagePort,
+  // not `window.postMessage`. What still crosses `window` is ONE message: the
+  // content script's offer of that port. It aims at THIS window and names no
+  // origin. `location.origin` — what the old posts passed — is the origin of
+  // the frame's URL rather than of its document, and in an opaque-origin frame
+  // (`about:blank`, `about:srcdoc`, `data:`, anything sandboxed, all of which
+  // `match_about_blank` / `match_origin_as_fallback` opt us into) it either
+  // throws ('null' is not a parseable URL) or names an origin the receiving
+  // document does not have and is silently dropped — leaving the shim with no
+  // channel at all.
+  const code = (src) => src.split('\n').filter((l) => !/^\s*\/\//.test(l)).join('\n');
+  const cs = await readFile(new URL('../content/content-script.js', import.meta.url), 'utf8');
+  const declared = /const SAME_WINDOW = '([^']*)';/.exec(cs);
+  assert.ok(declared, 'content-script.js must declare SAME_WINDOW');
+  assert.equal(declared[1], '*', 'content-script.js must post to the window, not to an origin');
+  assert.ok(!/postMessage\([^)]*location\.origin/.test(code(cs)),
+    'content-script.js must not read a postMessage target off location');
+  const posts = code(cs).match(/\bwindow\.postMessage\s*\(/g) || [];
+  assert.equal(posts.length, 2, 'the offer and the give-up note are the only things the content script posts to window');
+  assert.ok(/window\.postMessage\(\{ type: PORT_OFFER \}, SAME_WINDOW,/.test(code(cs)) &&
+    /window\.postMessage\(\{ type: PORT_GIVE_UP \}, SAME_WINDOW\)/.test(code(cs)),
+  'and both name no origin');
+
+  const shim = await readFile(new URL('../content/shim.js', import.meta.url), 'utf8');
+  assert.ok(!/\bpostMessage\s*\(/.test(code(shim).replace(/portProto\.postMessage/g, '')),
+    'the shim never calls postMessage; it answers on the port it was handed');
+  assert.ok(!/addEventListener\('message'/.test(code(shim)),
+    'and registers no window message listener by name outside the handshake helper');
+  assert.equal((code(shim).match(/\blisten\('message'/g) || []).length, 1,
+    'exactly one window message listener, the handshake one, which is never removed');
+  assert.ok(!/unlisten\('message'/.test(code(shim)),
+    'and it stays registered so a late repeat of the offer is swallowed, not passed to the page');
 });
 
 // ── screening availability ─────────────────────────────────────────
@@ -502,4 +517,12 @@ test('the vendored catalog: every host entry is well-formed, and no web_host car
   for (const p of surfaces.providers) {
     for (const h of p.web_hosts ?? []) assert.ok(!h.includes('*'), `${p.id} web_host ${h} carries a wildcard`);
   }
+});
+
+// ── the tab sweep ping (R14-1) ─────────────────────────────────────
+
+test('constants: the sweep ping name is the same in the worker constants and the content script', async () => {
+  const contentScript = await readFile(new URL('../content/content-script.js', import.meta.url), 'utf8');
+  assert.equal(MSG.LIVE_PING, 'liveTabPing');
+  assert.ok(contentScript.includes(`const LIVE_PING = '${MSG.LIVE_PING}';`), 'content-script.js keeps an inline copy');
 });

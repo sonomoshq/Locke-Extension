@@ -204,6 +204,34 @@ html.theme-dark .status-note { color: #8A8A8A; }
 
 .status-note[hidden] { display: none; }
 
+/* The private-windows hint: same amber the toolbar `!` uses, so the badge and
+   this block read as one thing. */
+.private-hint {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-left: 3px solid #f59e0b;
+  border-radius: 8px;
+  background: #FFF7E6;
+  font-size: 0.78rem;
+  line-height: 1.5;
+  color: #1A1A1A;
+}
+
+html.theme-dark .private-hint {
+  background: #3A3320;
+  color: #ECECEC;
+}
+
+.private-hint[hidden] { display: none; }
+
+.private-hint p { margin: 0 0 6px; }
+
+.private-hint .private-hint-title { font-weight: 600; }
+
+.private-hint ol { margin: 0; padding-left: 18px; }
+
+.private-hint li { margin: 0 0 3px; }
+
 /* ── Status Badges ────────────────────────────────────────────── */
 
 /* The base is deliberately the neutral grey, and `data-status="checking"`

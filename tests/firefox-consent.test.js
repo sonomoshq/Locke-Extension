@@ -18,6 +18,7 @@ let permissionError = false;
 let builtin = true;
 let technical = false;
 let hang = false;
+let managedValue = {};
 let delayConnectedWrite = false;
 let releaseConnectedWrite;
 const broadcasts = [], badges = [];
@@ -75,12 +76,13 @@ globalThis.browser = {
     onAdded: event('permissions-added'), onRemoved: event('permissions-removed')
   },
   tabs: { async create(options) { tabs.push(options); } },
-  storage: { local: area('local'), session: area('session'), managed: { get: async () => ({}) }, onChanged: event('storage') },
+  storage: { local: area('local'), session: area('session'), managed: { get: async () => managedValue }, onChanged: event('storage') },
   alarms: { create: async () => {}, get: async () => ({}), onAlarm: event('alarm') },
   action: { setBadgeText: async value => { badges.push(value.text); }, setBadgeBackgroundColor: async () => {} }
 };
 globalThis.fetch = async (...args) => { fetches.push(args); return { json: async () => ({}) }; };
 const { nativeRequest } = await import('../shared/native-client.js');
+const { resetOrgConsentCache } = await import('../shared/data-consent.js');
 await import('../background/service-worker.js');
 const trusted = { id: browser.runtime.id, tab: { id: 4 } };
 const deliver = message => new Promise(resolve => {
@@ -98,13 +100,36 @@ beforeEach(async () => {
   await flush();
   store.local = {}; store.session = {};
   ports.length = 0; sent.length = 0; fetches.length = 0; tabs.length = 0;
-  storageError = false; permissionError = false; builtin = true; technical = false; hang = false;
+  resetOrgConsentCache(); managedValue = {}; storageError = false; permissionError = false; builtin = true; technical = false; hang = false;
   delayConnectedWrite = false; releaseConnectedWrite = null; broadcasts.length = 0; badges.length = 0;
 });
 
 test('Firefox native boundary refuses all transfers before explicit consent', async () => {
   await assert.rejects(nativeRequest({ type: 'capture', requestB64: 'sensitive' }, 100, 'timeout'), /data-consent-required/);
   assert.equal(ports.length, 0);
+});
+
+test('org consent through managed policy opens the native boundary with no tab and no local record', async () => {
+  managedValue = { orgDataConsent: true };
+  resetOrgConsentCache();
+  await emit('installed', { reason: 'install' });
+  await flush();
+  assert.equal(tabs.length, 0);
+  assert.equal(store.local[CONSENT_KEY], undefined);
+  const result = await deliver({ type: 'capture', requestB64: 'sensitive' });
+  assert.equal(result.ok, true);
+  assert.ok(sent.some(p => p.type === 'capture'));
+  // no technical grant: the presence beacon stays silent
+  assert.equal(fetches.length, 0);
+});
+
+test('without the org grant the native boundary stays shut (managed present but false)', async () => {
+  managedValue = { orgDataConsent: false };
+  resetOrgConsentCache();
+  const result = await deliver({ type: 'capture', requestB64: 'sensitive' });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'data-consent-required');
+  assert.equal(sent.length, 0);
 });
 
 test('fresh install and upgrade show a focused single-page disclosure without egress', async () => {
@@ -230,8 +255,11 @@ test('manifest declares native request data and optional technical information w
   assert.deepEqual(manifest.host_permissions, ['http://127.0.0.1/*', 'https://www.google.com/*']);
 });
 
-test('Edge also requires explicit consent while Chrome retains its existing behavior', async () => {
+test('the Edge Add-ons copy requires explicit consent while every other Chromium copy retains Chrome behavior', async () => {
   const getBrowserInfo = browser.runtime.getBrowserInfo;
+  const originalId = browser.runtime.id;
+  browser.runtime.id = 'lfmmhkkghindbnphkkfbhiinnanmmgjo';
+  trusted.id = browser.runtime.id; // the worker only answers its own id
   const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
   delete browser.runtime.getBrowserInfo;
   Object.defineProperty(globalThis, 'navigator', { configurable: true, value: { userAgent: 'Mozilla/5.0 Chrome/130.0 Safari/537.36 Edg/130.0' } });
@@ -245,10 +273,22 @@ test('Edge also requires explicit consent while Chrome retains its existing beha
     assert.equal(fetches.length, 0);
     await deny();
     assert.equal((await deliver({ type: 'capture', requestB64: 'sensitive' })).code, 'data-consent-required');
-    navigator.userAgent = 'Mozilla/5.0 Chrome/130.0 Safari/537.36';
+    // The Chrome Web Store copy force-installed into Edge: same Edg/ UA, no consent.
+    await deny();
+    browser.runtime.id = 'jkpchenllbgfknebokdncegdddknnbpp';
     assert.equal((await nativeRequest({ type: 'capture', requestB64: 'sensitive' }, 100, 'timeout')).type, 'receipt');
+    for (const id of ['abcdefghijklmnopabcdefghijklmnop', undefined]) {
+      browser.runtime.id = id;
+      assert.equal((await nativeRequest({ type: 'capture', requestB64: 'sensitive' }, 100, 'timeout')).type, 'receipt', String(id));
+    }
+    // The Edge Add-ons id still needs consent even if the UA stops saying Edge: the copy decides.
+    browser.runtime.id = 'lfmmhkkghindbnphkkfbhiinnanmmgjo';
+    navigator.userAgent = 'Mozilla/5.0 Chrome/130.0 Safari/537.36';
+    await assert.rejects(nativeRequest({ type: 'capture', requestB64: 'sensitive' }, 100, 'timeout'), /data-consent-required/);
   } finally {
     browser.runtime.getBrowserInfo = getBrowserInfo;
+    browser.runtime.id = originalId;
+    trusted.id = originalId;
     Object.defineProperty(globalThis, 'navigator', originalNavigator);
   }
 });

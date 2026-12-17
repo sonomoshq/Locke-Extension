@@ -8,6 +8,124 @@ strict SemVer.
 
 ## [Unreleased]
 
+- **On a team-locked PC, tabs that were open before the extension arrived are
+  checked, and reloaded once if they have no page script, before the extension
+  reports private windows allowed** (reviews R14-1, R15-2, R15-3). A browser puts
+  an extension's page script only into pages that load after it. A private
+  window opened before "Allow in Incognito" was ticked, and a tab open during
+  the force-install, have none. Now the extension opens its connection, says
+  `private_allowed: false`, and does nothing else until the Locke helper's
+  answer says `team_locked: true`. On a PC that is not locked, with no answer,
+  or with an older Locke, no tab is listed and none is reloaded. On a locked PC:
+  private-window tabs reload once when Locke is first allowed in private
+  windows; all tabs reload once when the lock is first seen (a first install on
+  a locked PC counts); every other start reloads nothing. Only a tab whose page
+  script does not answer a ping is reloaded, and only once per browser session
+  (the list is kept in session storage, so a restart of the worker does not
+  reload it again; an extension reload or update clears it). The real value of
+  `private_allowed` is sent only after the
+  check has finished clean. **No permission was added**: the extension never
+  reads a tab's address, and `tests/manifest.test.js` pins every build's
+  permissions to what they were before the check. A page the browser will not
+  script (settings, new tab, a store page, a PDF viewer, error pages) stays
+  silent after its reload and is accepted only if some other tab shows scripts
+  do run here. Frames and back/forward-cache pages are not covered; HONEST.md
+  says so.
+- **A page can no longer show the screener one thing and the network
+  another** (review R15-1). The shim read a page's value to decide, then gave
+  the browser the page's original object, which the browser read again. A
+  reviewer used that four ways, and each reached a server in Brave and
+  Firefox: an XHR URL object, an XHR body, fetch headers with a getter, and
+  an XHR header value. Now each hook reads each URL, method, header, option
+  and body once, at the call. That copy is what is screened and what the
+  browser gets. The same fix covers fetch before consent, `fetchLater`,
+  `sendBeacon` and `WebSocket.send`. Side effects: relative URLs are resolved
+  against the page's `<base>`, as the browser does; `open(m, u, undefined)`
+  counts as synchronous, as the browser counts it; `withCredentials` cannot
+  change while a request is held; an allowed XHR sends the exact screened
+  bytes; a typed array on a `SharedArrayBuffer` is refused with the
+  browser's own error; a value whose conversion throws now fails with the
+  page's own error. `ReadableStream` bodies are still refused where they
+  would need screening. HONEST.md says what is and is not covered.
+- **A page can no longer change the shim's decisions by replacing a built-in
+  after the shim has loaded** (review R12-2). A reviewer replaced
+  `String.prototype.endsWith` so that every host looked like one of Sonomos's
+  own, and nothing was held. A second one replaced `Map.prototype.set` to grab
+  the function that resolves a held request and answer "allow" for the page.
+  Both worked. The shim's own steps now use copies of the built-ins taken
+  when the shim loads. Over 120 new tests replace each built-in after load with a
+  function that lies; a test tool reports any call the shim still makes
+  through a place a page could change. HONEST.md no longer says a replaced
+  built-in can only "break or confuse" the shim, and now names Workers and
+  service workers among the things the shim does not hook (a request from a
+  blob Worker is not screened).
+- **On a team-locked PC the extension tells Locke it is running, and whether
+  it may run in private windows.** It keeps one connection open to the Locke
+  helper on the same PC and says so when it starts, when the private-window
+  setting could have changed, and then every 25 seconds while the connection
+  is open (`extension-live`; a yes/no about private windows and nothing else:
+  no browser name, no page data, no settings). It matters only on a team-locked
+  PC whose administrator has turned on Locke's live-extension check
+  (`RequireLiveExtension`). With the check off, which is the default, the proxy
+  does not look at it. With the check on, the proxy uses it to decide whether
+  to leave a browser's AI traffic to the extension. **It is part of screening,
+  not an optional indicator,** so it is sent whenever the extension
+  may talk to Locke for screening, that is under the same data consent that
+  lets it send a request for screening (on Firefox, an organisation's
+  `orgDataConsent` counts), on every build and store copy. It does not wait for
+  the optional "technical" consent (`orgTechnicalConsent`). With no data
+  consent it is not sent. The presence beacon and the other optional
+  indicators are gated exactly as before. An older helper that does not know
+  the message is left alone and asked again at most every five minutes. A
+  helper that answers and then dies at once is counted as a failure too: a
+  port counts as healthy only after it has lived 30 seconds, so it is started
+  a few times and then at most once every five minutes, not every two seconds.
+  The message itself needs no new permission. Plainly: the file the helper writes can be edited by the
+  member; this closes the easy paths, not a determined member.
+
+- **The popup and the toolbar badge say when private windows are not
+  covered.** When the helper's latest answer says the PC is team-locked and
+  the extension is not allowed in private windows, the popup shows a short
+  hint with the two steps for the browser (Chrome: Allow in Incognito; Edge:
+  Allow in InPrivate; Firefox: Run in Private Windows) and the toolbar badge
+  shows the amber `!`. Both clear as soon as it is allowed or the helper says
+  the PC is not locked. No answer, or an answer from an older Locke, shows
+  nothing. Nothing is drawn in web pages, and screening does not depend on it.
+
+- **A page can no longer switch the extension off for its own tab.** The
+  extension used to take its settings, and the screening verdicts, from
+  `window.postMessage`, which any script in the page can call. Someone with
+  the DevTools console open, or a `javascript:` bookmarklet, could post a fake
+  "off" message to a chat site and stop screening in that tab (review finding
+  R9-1). Now the extension hands its page script one private connection when
+  the page starts and the page script listens to nothing else. If the
+  connection does not arrive, requests are held and then blocked, never sent.
+  Chrome, Edge and Firefox use the same code. **Follow-up (review round 12):**
+  the page script now accepts the connection only from a real browser event,
+  not from a message the page built itself (a page could hand the script its
+  own connection before the real one and send its own settings and verdicts);
+  repeats of the offer can no longer reach a page listener; and if the content
+  script is never answered it tells the page script and the service worker, and
+  the page script then blocks every request in that frame until it is reloaded.
+  Not fixed, and said plainly in
+  `HONEST.md`: DevTools can still run code inside the extension's own
+  context, and a page can still go round the hook with an untouched `fetch`.
+
+- **Org-granted data-sharing consent (Firefox).** New managed keys
+  `orgDataConsent` and `orgTechnicalConsent`. When enterprise policy sets
+  `orgDataConsent` to true (read only from `storage.managed`), the Firefox
+  consent tab is not opened and the consent page and popup say the
+  organisation granted it. Anything else, including a failed or slow read,
+  keeps today's explicit consent. Edge keeps the click flow (Edge Add-ons policy
+  has no enterprise exemption); Chrome is unchanged.
+  The Edge consent now follows the extension copy (Edge Add-ons id), not the
+  browser: the Chrome Web Store copy running in Edge, unpacked builds and unknown
+  ids behave like Chrome. The content script honours
+  the same rule (one shared, test-pinned block), the managed read is cached
+  (60 s, dropped on a managed change), the grant is tied to the disclosure
+  version (`orgDataConsentVersion`), and on pre-140 Firefox the user can still
+  switch the optional indicators off.
+
 - **After a fresh install, Locke comes back in front of the browser.** For
   20 minutes after install the presence beacon to the desktop app also says
   `justInstalled: true`, and Locke (Desktop-Frontend) brings its window back,

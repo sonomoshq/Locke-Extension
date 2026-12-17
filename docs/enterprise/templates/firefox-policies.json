@@ -27,6 +27,11 @@
     "   Windows: HKLM\\Software\\Mozilla\\ManagedStorage\\desktop-connector@sonomos.ai",
     "See firefox-managed-storage.json in this directory for that file.",
     "",
+    "private_browsing (Firefox 136+, ESR 128.8+) makes the force-installed",
+    "extension run in private windows with no click; an older Firefox does not",
+    "know the key and may reject the whole ExtensionSettings policy, so drop",
+    "that line if you still run an older Firefox.",
+    "",
     "The install_url below points at the AMO slug this add-on has been",
     "listed under in docs/store/LISTING.md (`locke-extension`). No release",
     "has been published to AMO yet, so that URL does not resolve today;",
@@ -38,7 +43,8 @@
       "desktop-connector@sonomos.ai": {
         "installation_mode": "force_installed",
         "install_url": "https://addons.mozilla.org/firefox/downloads/latest/locke-extension/latest.xpi",
-        "default_area": "navbar"
+        "default_area": "navbar",
+        "private_browsing": true
       }
     },
 

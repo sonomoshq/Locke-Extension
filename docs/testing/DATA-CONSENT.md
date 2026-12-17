@@ -35,6 +35,18 @@ Firefox required categories cover what a supported request can actually contain:
 | searchTerms | Search terms in supported request payloads |
 | technicalAndInteraction (optional) | Presence browser/version, Edge registration ID and applied disabled-site acknowledgement |
 
+The `extension-live` message (`{ type, v, private_allowed }`, see
+`docs/security/PERMISSIONS.md`) is NOT in the technical row. It is part of
+screening (it matters on a team-locked PC whose administrator has turned on
+Locke's live-extension check; with the check off, the default, the proxy does
+not look at it), so it is sent under the required data consent
+(on Firefox, `orgDataConsent` counts), never under the optional technical
+consent, and it names no browser. It carries one yes/no about the extension's
+own private-window setting and goes only to the Locke app on the same PC. If a
+store reviewer counts that yes/no as technical data, the store-listing and
+data-disclosure text (AMO data collection, the Edge Add-ons privacy form) needs
+a matching line. Listings are edited by people, not by this repository.
+
 `websiteActivity` is not declared: the extension does not transmit a separate
 keystroke, click or scroll activity stream. `bookmarksInfo` is not declared: it
 does not access bookmarks. Do not use `none` for local native messaging.

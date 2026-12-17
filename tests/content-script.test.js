@@ -4,6 +4,8 @@ import { strict as assert } from 'node:assert';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 
+import { MessagePort, cloneIntoRealm } from './helpers/page-channel.js';
+
 // content/content-script.js is the isolated-world half of the capture chain.
 // It is three things, and all of them are boundaries:
 //
@@ -12,8 +14,10 @@ import vm from 'node:vm';
 //      in a null verdict, because the shim reads null as "block". A branch that
 //      answered nothing would leave the page hanging forever; one that answered
 //      a truthy verdict on a failure would SEND an unscreened body.
-//   2. the TRUST test. `event.source !== window` is what stops an embedded
-//      frame posting captures in, or draining verdicts out.
+//   2. the TRUST test. The two halves talk over a MessagePort handed to the
+//      shim in one window message; the content script listens to NOTHING on
+//      `window`, so a page (or an embedded frame) cannot post a capture in or
+//      read a verdict out.
 //   3. the SETTINGS bridge. A MAIN-world script has no extension APIs, so the
 //      shim's config is read here and posted across, admin policy winning.
 //
@@ -55,10 +59,14 @@ const plain = (v) => JSON.parse(JSON.stringify(v));
 function makeWorld({ dialect = 'chromium', relay, local = {}, session = {}, managed = null, userAgent = '',
                     consentRecord = { version: 1, granted: true, technical: false },
                     location = { origin: 'https://chat.openai.com', href: 'https://chat.openai.com/' },
-                    documentOrigin = null } = {}) {
-  const posted = [];       // everything the content script posted to the page
-  const listeners = [];    // its window message listeners
+                    documentOrigin = null, extensionId = undefined, autoBind = true } = {}) {
+  const posted = [];       // everything the content script sent the shim over the port
+  const listeners = [];    // its window message listeners (there should be none)
+  const windowPosts = [];  // everything it posted to `window`: only the port offers
+  const offers = [];       // the ports it offered
+  let shimEnd = null;      // the shim's end of the adopted port, once bound
   const relayed = [];      // everything it handed the service worker
+  const runtimeListeners = []; // its runtime.onMessage listeners (the worker's tab sweep ping)
   const logs = [];
   const answer = relay || (async () => VERDICT);
 
@@ -80,7 +88,9 @@ function makeWorld({ dialect = 'chromium', relay, local = {}, session = {}, mana
   // a torn-down context throws out of sendMessage itself.
   const chromeNs = {
     runtime: {
+      id: extensionId,
       lastError: null,
+      onMessage: { addListener: (fn) => { runtimeListeners.push(fn); } },
       getURL: (path) => `chrome-extension://abcdefghijklmnop/${path}`,
       sendMessage(message, callback) {
         relayed.push(message);
@@ -103,7 +113,9 @@ function makeWorld({ dialect = 'chromium', relay, local = {}, session = {}, mana
   // a type error, not a fallback.
   const browserNs = {
     runtime: {
+      id: extensionId,
       lastError: null,
+      onMessage: { addListener: (fn) => { runtimeListeners.push(fn); } },
       getURL: (path) => `moz-extension://0e2b6c1a-uuid/${path}`,
       sendMessage(message, options) {
         if (options !== undefined) throw new TypeError('Incorrect argument types for runtime.sendMessage');
@@ -163,12 +175,26 @@ function makeWorld({ dialect = 'chromium', relay, local = {}, session = {}, mana
     navigator: { userAgent },
     console: { log: record('log'), warn: record('warn'), debug: record('debug'), error: record('error') },
     addEventListener: (type, fn) => { if (type === 'message') listeners.push(fn); },
-    postMessage: (data, targetOrigin) => {
+    // The shim's side of the handshake: take the offered port, and (unless a
+    // test is driving the handshake itself) answer SONOMOS_BOUND on it.
+    postMessage: (data, targetOrigin, transfer) => {
       if (!deliverable(targetOrigin)) return;
-      posted.push({ data, targetOrigin });
+      windowPosts.push({ data, targetOrigin, transfer });
+      if (data && data.type === 'SONOMOS_PORT_OFFER' && transfer && transfer[0]) {
+        offers.push(transfer[0]);
+        if (autoBind && shimEnd === null) bind(transfer[0]);
+      }
     },
+    MessageChannel: class { constructor() { [this.port1, this.port2] = MessagePort.pair(); this.port1.receiveIn((v) => cloneIntoRealm(sandbox, v)); } },
+    setTimeout,
+    clearTimeout,
     ...namespace
   };
+  function bind(port) {
+    shimEnd = port;
+    port.onmessage = (event) => { posted.push({ data: event.data, targetOrigin: undefined }); };
+    port.postMessage({ type: 'SONOMOS_BOUND' });
+  }
   sandbox.window = sandbox;
   vm.createContext(sandbox);
   const innerWindow = vm.runInContext('window', sandbox);
@@ -176,8 +202,12 @@ function makeWorld({ dialect = 'chromium', relay, local = {}, session = {}, mana
     vm.runInContext(source, sandbox, { filename: path });
   }
 
-  // Post a message INTO the isolated world the way the MAIN-world shim does.
-  const fromPage = (data, source = innerWindow) => {
+  // Send a message INTO the isolated world the way the MAIN-world shim does:
+  // on the private port.
+  const fromPage = (data) => { shimEnd.postMessage(data); };
+  // What a PAGE can do: post to `window`. The content script has no listener
+  // there, so this reaches nothing.
+  const fromWindow = (data, source = innerWindow) => {
     for (const fn of listeners) fn({ source, data });
   };
   const verdicts = () => posted.filter((p) => p.data?.type === 'SONOMOS_VERDICT');
@@ -187,7 +217,15 @@ function makeWorld({ dialect = 'chromium', relay, local = {}, session = {}, mana
     stored.dataSharingConsent = record;
     storageChanged({ dataSharingConsent: { newValue: record } }, 'local');
   };
-  return { sandbox, posted, relayed, logs, fromPage, verdicts, configs, warning, innerWindow, changeConsent };
+  // What the worker's tab sweep does: a message to this frame from the
+  // extension. `replies` is every response a listener gave.
+  const fromWorker = (message, sender = { id: extensionId }) => {
+    const replies = [];
+    for (const fn of runtimeListeners) fn(message, sender, (r) => replies.push(plain(r)));
+    return replies;
+  };
+  return { sandbox, posted, relayed, logs, fromPage, fromWindow, fromWorker, verdicts, configs, warning, innerWindow, changeConsent, runtimeListeners,
+    windowListeners: listeners, windowPosts, offers, bind, shimEnd: () => shimEnd };
 }
 
 for (const dialect of ['chromium', 'firefox']) {
@@ -281,8 +319,8 @@ for (const dialect of ['chromium', 'firefox']) {
     assert.ok(pushed.length >= 1, 'the shim is pushed its config at document_start');
     assert.deepEqual(
       Object.keys(pushed[0].data.config).sort(),
-      ['allowedProviders', ...(dialect === 'firefox' ? ['dataSharingAllowed'] : []), 'debugLogging', 'enforceTimeoutMs', 'failOpenActive', 'failOpenUntilMs', 'lockeNotSetUp'],
-      'only shim settings, the consent boolean and the not-set-up boolean cross; private preferences stay isolated'
+      ['allowedProviders', 'dataSharingAllowed', 'debugLogging', 'enforceTimeoutMs', 'failOpenActive', 'failOpenUntilMs', 'lockeNotSetUp'],
+      'only shim settings, the (always explicit) consent boolean and the not-set-up boolean cross; private preferences stay isolated'
     );
     assert.equal(pushed[0].data.config.lockeNotSetUp, false, 'absent flag reads false: screen as usual');
     assert.equal(pushed[0].data.config.enforceTimeoutMs, 9000);
@@ -336,15 +374,17 @@ for (const dialect of ['chromium', 'firefox']) {
 
 // ── the trust test ─────────────────────────────────────────────────
 
-test('content-script: a message from anything but this window is ignored', async () => {
+test('content-script: a capture posted to the window — by the page or a frame — is ignored', async () => {
   const world = makeWorld();
-  // An embedded frame posting into the top document. If this were relayed, a
-  // frame we do not cover could push captures through our chain; if the
-  // verdict came back, it could observe them.
+  // A page (or an embedded frame) posting into the document. If this were
+  // relayed, the page could push captures through our chain and read the
+  // verdict, and a frame we do not cover could do the same.
   await settle();
-  world.fromPage(capture(), { notThisWindow: true });
+  world.fromWindow(capture());
+  world.fromWindow(capture(), { notThisWindow: true });
   await settle();
 
+  assert.equal(world.windowListeners.length, 0, 'the content script listens to nothing on window');
   assert.deepEqual(world.relayed, [], 'nothing may reach the service worker');
   assert.deepEqual(world.verdicts(), [], 'and nothing may be answered');
 });
@@ -730,8 +770,12 @@ test('content consent: Chrome with a `browser` namespace needs no consent', asyn
   assert.notEqual(world.configs().at(-1)?.data.config.dataSharingAllowed, false);
 });
 
-test('content consent: Edge still needs consent, whatever namespace it exposes', async () => {
-  const world = makeWorld({ dialect: 'chrome-with-browser', consentRecord: null,
+const EDGE_ADDONS_ID = 'lfmmhkkghindbnphkkfbhiinnanmmgjo';
+const CHROME_STORE_ID = 'jkpchenllbgfknebokdncegdddknnbpp';
+const EDGE_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Safari/537.36 Edg/153.0.0.0';
+
+test('content consent: the Edge Add-ons copy still needs consent, whatever namespace it exposes', async () => {
+  const world = makeWorld({ dialect: 'chrome-with-browser', consentRecord: null, extensionId: EDGE_ADDONS_ID,
     userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Safari/537.36 Edg/153.0.0.0' });
   world.fromPage(capture());
   await settle();
@@ -746,6 +790,74 @@ test('content consent version cannot be bypassed by managed settings', async () 
   await settle();
   assert.equal(world.relayed.length, 0);
   assert.equal(world.configs().at(-1).data.config.dataSharingAllowed, false);
+});
+
+// ── org-granted consent through the content-script hop ──────────────────────
+//
+// The consent record lives in storage.local, but an org grant lives only in
+// storage.managed and leaves no local record. The page-side gate must honour it
+// or every screened request is answered data-consent-required.
+
+const FIREFOX_ORG = { dialect: 'firefox', consentRecord: null };
+for (const [name, managed, allowed] of [
+  ['true', { orgDataConsent: true }, true],
+  ['DWORD 1', { orgDataConsent: 1 }, true],
+  ['with a matching version', { orgDataConsent: true, orgDataConsentVersion: 1 }, true],
+  ['false', { orgDataConsent: false }, false],
+  ['string "true"', { orgDataConsent: 'true' }, false],
+  ['number 2', { orgDataConsent: 2 }, false],
+  ['too-old version', { orgDataConsent: true, orgDataConsentVersion: 0 }, false],
+  ['absent', {}, false],
+  ['no policy at all (managed.get throws)', null, false]
+]) {
+  test(`content consent (firefox): managed orgDataConsent ${name} ${allowed ? 'is relayed' : 'stays blocked'}`, async () => {
+    const world = makeWorld({ ...FIREFOX_ORG, managed });
+    await settle();
+    world.fromPage(capture());
+    await settle();
+    assert.equal(world.relayed.length, allowed ? 1 : 0);
+    assert.equal(world.configs().at(-1).data.config.dataSharingAllowed, allowed);
+    if (!allowed) assert.equal(world.verdicts().at(-1).data.verdict.code, 'data-consent-required');
+  });
+}
+
+test('content consent: a local pause does not override an org grant, and a local record cannot fake one', async () => {
+  const paused = makeWorld({ dialect: 'firefox', consentRecord: { version: 1, granted: false }, managed: { orgDataConsent: true } });
+  await settle();
+  paused.fromPage(capture());
+  await settle();
+  assert.equal(paused.relayed.length, 1);
+  const faked = makeWorld({ dialect: 'firefox', consentRecord: null, local: { orgDataConsent: true, settings: { orgDataConsent: true } }, managed: {} });
+  await settle();
+  faked.fromPage(capture());
+  await settle();
+  assert.equal(faked.relayed.length, 0);
+});
+
+test('content consent: the Chrome Web Store copy running in Edge needs no consent and screens normally', async () => {
+  for (const extensionId of [CHROME_STORE_ID, 'abcdefghijklmnopabcdefghijklmnop', undefined]) {
+    const world = makeWorld({ dialect: 'chrome-with-browser', consentRecord: null, extensionId, userAgent: EDGE_UA });
+    await settle();
+    world.fromPage(capture());
+    await settle();
+    assert.equal(world.relayed.length, 1, String(extensionId));
+    assert.notEqual(world.configs().at(-1)?.data.config.dataSharingAllowed, false);
+  }
+});
+
+test('content consent: Edge and Chrome never take the org path', async () => {
+  const edge = makeWorld({ dialect: 'chrome-with-browser', consentRecord: null, managed: { orgDataConsent: true }, extensionId: EDGE_ADDONS_ID,
+    userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/153.0.0.0 Safari/537.36 Edg/153.0.0.0' });
+  await settle();
+  edge.fromPage(capture());
+  await settle();
+  assert.equal(edge.relayed.length, 0, 'Edge keeps the click flow');
+  assert.equal(edge.verdicts().at(-1).data.verdict.code, 'data-consent-required');
+  const chrome = makeWorld({ dialect: 'chromium', consentRecord: null, managed: { orgDataConsent: false } });
+  await settle();
+  chrome.fromPage(capture());
+  await settle();
+  assert.equal(chrome.relayed.length, 1, 'Chrome never needed consent');
 });
 
 // ── the desktop app's fail-open window ─────────────────────────────
@@ -770,5 +882,42 @@ for (const dialect of ['chromium', 'firefox']) {
       assert.equal(config.failOpenActive, expected, JSON.stringify(session));
       assert.equal(config.failOpenUntilMs, expected ? until : 0);
     }
+  });
+}
+
+// ── the tab sweep ping (R14-1) ─────────────────────────────────────
+//
+// The service worker asks the top frame of every open tab "is the page script
+// of this extension, from this run, alive here?" (shared/tab-sweep.js). A tab
+// that does not answer is reloaded. Only the extension itself can ask, the
+// answer is the run id it came with and nothing else, and a page cannot ask.
+
+for (const dialect of ['chromium', 'firefox']) {
+  test(`content-script (${dialect}): the sweep ping is answered with the same run id and nothing else`, () => {
+    const world = makeWorld({ dialect, extensionId: 'locke-id' });
+    assert.equal(world.runtimeListeners.length, 1);
+    assert.deepEqual(world.fromWorker({ type: 'liveTabPing', run: 'abc123def456' }, { id: 'locke-id' }), [{ ok: true, run: 'abc123def456' }]);
+  });
+
+  test(`content-script (${dialect}): the sweep ping is ignored from any other sender, with a bad run id, or of another kind`, () => {
+    const world = makeWorld({ dialect, extensionId: 'locke-id' });
+    const none = (message, sender) => assert.deepEqual(world.fromWorker(message, sender), [], JSON.stringify([message, sender]));
+    none({ type: 'liveTabPing', run: 'abc' }, { id: 'another-extension' });
+    none({ type: 'liveTabPing', run: 'abc' }, {});
+    none({ type: 'liveTabPing', run: 'abc' }, null);
+    none({ type: 'liveTabPing', run: '' }, { id: 'locke-id' });
+    none({ type: 'liveTabPing', run: 'x'.repeat(65) }, { id: 'locke-id' });
+    none({ type: 'liveTabPing', run: 12 }, { id: 'locke-id' });
+    none({ type: 'liveTabPing' }, { id: 'locke-id' });
+    none({ type: 'capture', run: 'abc' }, { id: 'locke-id' });
+    none(null, { id: 'locke-id' });
+    none('liveTabPing', { id: 'locke-id' });
+  });
+
+  test(`content-script (${dialect}): a page cannot ask the ping or hear the answer: nothing listens on window`, () => {
+    const world = makeWorld({ dialect, extensionId: 'locke-id' });
+    world.fromWindow({ type: 'liveTabPing', run: 'abc' });
+    assert.equal(world.windowListeners.length, 0);
+    assert.equal(world.relayed.length, 0);
   });
 }

@@ -23,3 +23,26 @@ export function detectBrowser(userAgent, nav) {
   if (ua.includes('Chrome/')) return 'chrome';
   return 'other';
 }
+
+/**
+ * The browser name the native host's `extension-live` message carries: exactly
+ * one of 'chrome' | 'edge' | 'firefox'.
+ *
+ * Firefox is told by the build (the Firefox build is the one whose runtime has
+ * `getBrowserInfo`), not by the user-agent. Chrome and Edge run the SAME
+ * chromium build, so the build cannot tell them apart: the Edge Add-ons copy
+ * is known by its store id, and a Chrome Web Store copy running in Edge (which
+ * is how a fleet is advised to install it) only by the `Edg/` token. Every
+ * other Chromium browser (Brave, Opera, Vivaldi ...) says 'chrome', which is
+ * what its engine is; the proxy matches the browser's own image name, so a
+ * browser that is not Chrome, Edge or Firefox never matches and is not handed
+ * anything.
+ *
+ * @param {{ firefox: boolean, edgeAddonsCopy: boolean, userAgent?: string, nav?: object }} how
+ * @returns {'chrome'|'edge'|'firefox'}
+ */
+export function liveBrowserName({ firefox, edgeAddonsCopy, userAgent, nav }) {
+  if (firefox) return 'firefox';
+  if (edgeAddonsCopy || detectBrowser(userAgent, nav) === 'edge') return 'edge';
+  return 'chrome';
+}

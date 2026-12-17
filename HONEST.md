@@ -163,10 +163,9 @@ verdict means no send. The residuals we accept and document:
   - *Without data-sharing consent* (where the browser requires it) nothing
     is relayed: catalog prompt paths are refused as before, and every other
     request leaves untouched and unclassified.
-  - *A hostile page can forge its own `coverage`.* It gains nothing it could
-    not get from a pristine `fetch` (the forgeable-channel entry below): the
-    worst a forged `open_web` does is let the classifier decide about the
-    page's own request.
+  - *A hostile page can no longer forge `coverage` or any other message to
+    the extension* (the private-channel entry below). It can still go
+    around the hook with a pristine `fetch`, and then nothing is screened.
 
 - **On three hosts, only a short list of PATHS is screened; every other
   bodied request on those hosts leaves unscreened — attachment uploads
@@ -331,18 +330,267 @@ verdict means no send. The residuals we accept and document:
   nothing to lock, because the popup has no settings UI. Neither was
   wired or removed in the same change; the enterprise deployment docs
   say plainly which keys are enforced and which are accepted and inert.
-- **The page↔shim channel is `window.postMessage` and is forgeable.**
-  A hostile *page* can observe or forge `SONOMOS_CAPTURE` /
-  `SONOMOS_VERDICT` messages, and `SONOMOS_CONFIG` with them — which
-  since the disable set rides that channel means a page can switch
-  *itself* out of scope. We accept this: the channel carries no
-  secret, and the worst any of it can do is downgrade to "send the
-  original" — which a hostile page could already do by issuing the
-  request through a transport we don't hook, at lower cost than
-  forging anything. It can never read anything, force a redacted body
-  to leak, or put a host we do not ship *into* scope. On a
-  cooperative site this is a non-issue; on a hostile one there is
-  nothing to gain.
+- **The page↔shim channel is private now. The page can still go around the
+  shim.** `[changed 2026-12-16; this entry used to say the channel was
+  forgeable — review finding R9-1]` The shim runs in the page's own
+  JavaScript world, so anything running in the page shares its globals. The
+  settings, the verdicts and the "sent unchecked" tally used to travel on
+  `window.postMessage`, which every script in the page can call. A site
+  script, a bookmarklet or the DevTools console could post a fake settings
+  message and switch screening off for that tab.
+
+  What happens now. At the start of the page, before any page script runs,
+  the extension's content script hands the shim a private connection (a
+  `MessagePort`) in one message. The shim keeps it in a closure and swallows
+  that message so no page listener sees it. It only binds an offer that is a
+  real browser event (`isTrusted`): a page can build and dispatch its own
+  `MessageEvent` with itself as `source` and a port of its own, but it can
+  never make that flag true. `[added after review finding R12-1: this used to
+  be accepted, and a page could hand the shim its own port and then send its
+  own settings and verdicts.]` The shim keeps ONE window listener for the life
+  of the page, and it only knows two things: it swallows any later copy of the
+  offer (the content script repeats the offer a few times while it waits for
+  the shim's answer, and a repeat must never reach a page listener with a live
+  port on it; review note R12-4), and it understands "give up" (below). It
+  takes no settings, verdicts or anything else from `window`; the page can post
+  whatever it likes. The browser functions the shim uses on that path
+  (and `JSON`, timers, `btoa`/`atob`) were captured at the same moment, so a
+  page that replaces them later changes nothing. Messages are copied into
+  plain objects first, so a page that writes to `Object.prototype` cannot
+  fill in a field a real message left out. The catalog lists the shim reads
+  are copied once and removed from the page's globals. The per-request state
+  of the XHR hook lives in a private table, not on the page's XHR object.
+  Both the Chromium and the Firefox build use the same code. If the
+  connection never arrives, the shim holds the request and then blocks it
+  (`verdict-channel-failed`); if the settings never arrive it keeps the
+  screening defaults. Nothing in the failure paths turns screening off.
+
+  **Why the shim cannot check WHO made the offer, and what it does instead.**
+  There is no secret the content script could show the shim that a page could
+  not also copy, because both live in the same page world and the only link
+  between them is a message anyone in that world can post. What separates the
+  real offer from a forged one is `isTrusted`, and that the content script posts
+  its offer at the start of the page, so a page's own real `window.postMessage`
+  (the one way to make a trusted message) is always queued behind it. If that
+  ordering ever fails (a frame the page scripts before the extension is
+  injected into it), the shim could bind the page's port. The net for that
+  case: if the content script's own port is never answered, it waits, then
+  tells the shim ("give up") and the service worker. A shim that holds a port at
+  that moment blocks every in-scope request in that frame until it is reloaded,
+  and throws away whatever settings that port gave it ("Locke is not set up",
+  "this site is off", a consent answer). The worker only records it: the
+  extension has no host permission, so it cannot block network traffic itself.
+  Until the content script gives up (about 4.5 seconds, longer if the page was
+  busy) the page's port would still be in charge. A busy page that delays the
+  answer for longer than that is blocked too, and a reload fixes it.
+
+  What this does **not** do:
+  - *DevTools can still reach the extension's own context.* In Chrome, Edge
+    and Firefox the DevTools console can switch to the extension's content
+    script and run code there, with the extension's own powers, and a person
+    at DevTools can pause scripts. That is the same as being the extension.
+    Nothing inside the extension can prevent it. On a team-locked PC the
+    installer can optionally turn DevTools off by browser policy; that is a
+    separate switch, off by default.
+  - *The hook can still be walked around.* The `fetch`, XHR and WebSocket
+    hooks sit in the page. A page can take an untouched `fetch` from a new
+    iframe, or use a transport we do not hook. That has always been so.
+  - *A frame the page creates and scripts before the extension is injected
+    into it* is not covered by the "before any page script" argument. In such
+    a frame the page already holds that frame's untouched `fetch`.
+  - *Workers and service workers are not hooked at all.* The shim runs in the
+    page's own world. It is not injected into a `Worker`, `SharedWorker` or
+    `ServiceWorker`. A page can start a worker, even from a `blob:` address it
+    writes itself, and call `fetch` there. That request is **not screened**
+    and is not blocked. A reviewer showed it (a blob worker posting a
+    request the screener would have blocked: it reached the server). The same
+    is true of a service worker a site installs. This is a gap, not a
+    limitation we accept quietly; closing it needs a hook inside the worker,
+    which this extension cannot add, or screening that does not depend on the
+    page, which is the proxy's job on a team-locked PC.
+  - *Built-ins a page replaces after load.* `[changed 2026-12-16]` This line
+    used to say the rest of the shim "can break or confuse" if a page replaced
+    `Map`, `Set`, `Promise`, `URL` and so on. That was too mild: a reviewer
+    replaced `String.prototype.endsWith` so every host looked like Sonomos's
+    own (nothing was held), and replaced `Map.prototype.set` to grab the
+    function that resolves a held request and answer "allow" for itself. Both
+    worked. Now the shim's own steps use copies of the built-ins taken when
+    the shim loads: which host and path are screened, the table of held
+    requests, how a verdict is applied, how a body is read. There is no `Map`
+    or `Set` in that path, no `for…of` or spread, no `.then` or `await` on
+    anything the shim did not make itself, no `instanceof`. Over 120 tests
+    replace each built-in after load with a function that lies, and a test
+    tool (`SONOMOS_TRIPWIRES=1 npm test` runs the whole shim suite under it)
+    reports any call the shim makes through a place a page could have
+    changed; it reports none. `[changed 2026-12-16, R15-1]` This line used to
+    say "every decision" was safe that way. It was not: copied built-ins do
+    not help when the shim reads the page's own VALUE twice. See the next
+    line. What this does **not** mean: it is only as good as the paths the
+    tests drive, so a path no test runs could still read something a page
+    planted on `Object.prototype` or `Array.prototype`; the shim still uses
+    `console` for its diagnostics (a page can silence them; since R15-1 what
+    is sent is the shim's own copy, so a hooked `console` cannot change it
+    either); and the hooks themselves (`fetch`, XHR, WebSocket) can still be
+    walked around as the other lines say.
+  - *Each value a page hands a hooked call is read once.* `[added 2026-12-16,
+    R15-1]` A reviewer showed four ways a page could show the screener one
+    thing and the network another, all of which reached a real server in
+    Brave 159 and Firefox 162: an XHR URL object whose `.url` named Sonomos
+    while its `toString()` named another host; an XHR body whose `toString()`
+    said "hello" and then "BLOCKME"; fetch headers whose getter answered
+    differently the second time; and an XHR header value converted twice. The
+    shim read the value for its decision and then handed the page's ORIGINAL
+    object to the browser, which read it again. Now each hook reads each
+    argument once, at the call, and turns it into something no page code can
+    change. That one snapshot is what is screened and what the browser is
+    handed:
+    - URL: one `String()` (a real `Request` is read through its internal
+      slots). It is resolved against the document's base URL, as the browser
+      resolves it, and the browser is handed the ABSOLUTE URL. So a `<base>`
+      tag moves the request and its screening together.
+    - Method, `credentials`, `mode`, `cache`, `redirect`, `referrer`,
+      `referrerPolicy`, `integrity`, `duplex`, `priority`: one `String()`
+      each. `keepalive` and `browsingTopics`: true or false. `activateAfter`
+      (`fetchLater`): one `Number()`. `attributionReporting` is copied.
+      `signal` and `window` are passed as given; the browser reads those
+      through internal slots, not page code. Each field is read once, and a
+      field the browser's own `RequestInit` does not have is not read at all.
+    - Headers (fetch, `fetchLater`): copied once into a `Headers` the shim
+      builds, from a `Headers`, a `Map`, an array of pairs, any other
+      iterable (walked once), or a plain object or Proxy (one read per key).
+      XHR header names and values: one `String()` each; a header set twice is
+      screened joined, as the browser sends it.
+    - Body: a string, `Blob` or `File` is kept (a Blob's bytes cannot change).
+      `FormData`, `URLSearchParams`, `ArrayBuffer` and typed arrays are
+      copied. Anything else (a plain object, a Proxy) becomes one `String()`,
+      which is what the browser would send. An allowed XHR sends the screened
+      bytes themselves.
+    - XHR `open()`: the async flag counts as the browser counts it, so
+      `open(m, u, undefined)` is a synchronous request and is refused when it
+      carries a body. `withCredentials` cannot be changed while a request is
+      held, which is the browser's own rule after `send()`.
+    - `WebSocket.send()`: a buffer is copied, a Blob kept, anything else one
+      `String()`; that frame is what is sent, also when nothing needed
+      screening.
+
+    Where this still falls short, exactly: a `ReadableStream` body can only
+    be read once, so it is never screened; it is refused wherever it would
+    need screening, as before. A typed array on a `SharedArrayBuffer` is
+    refused with the browser's own error (another thread could change it at
+    any time). A value whose conversion throws is the page's own error, as in
+    the browser, and nothing is sent. Before consent the shim decides on
+    header NAMES and the body's type only, and does not copy the body; a
+    request it does not refuse is decided again on its own copy of the
+    headers and sent with that copy. The WebSocket URL and protocols,
+    `EventSource` and form posts are not hooked, so this says nothing about
+    them. It does not stop a page that takes an untouched `fetch` from a new
+    iframe (on Firefox, an empty frame used before its first document), or a
+    request from a Worker or service worker, or DevTools.
+  - `SONOMOS_DEBUG = true` in the page still turns on the shim's debug log
+    lines. It changes no decision.
+- **On a team-locked PC the extension tells Locke it is running, and whether
+  it may run in private windows. The member can still forge that.**
+  `[added 2026-12-16]` The extension keeps one open connection to the Locke
+  helper (the native host) on the same PC and says, every 25 seconds: "I am
+  running, and I am (or am not) allowed in private windows." The message has
+  no page data, no settings and no browser name. On Windows the
+  helper writes it to a small file. The message only matters on a team-locked
+  PC whose administrator has turned on Locke's live-extension check
+  (`RequireLiveExtension`); with the check off, which is the default, the proxy
+  does not look at it. With the check on, the proxy reads that file to
+  decide whether to leave a browser's AI traffic to this extension. No file,
+  an old file, or "not allowed in private windows" means the proxy does not
+  leave it to us. What this does not do: **that file is one the member's own
+  account can write.** With the check on, it stops the easy ways round (opening
+  a private window the extension is not allowed in, or pointing Firefox at a
+  fake helper). It does not stop a member who forges Locke's own files. Two
+  more limits.
+  The message is part of screening, so it is sent under the same data consent
+  that lets the extension send a request for screening (on Firefox an
+  organisation's `orgDataConsent` counts), on every build and store copy; it
+  does not wait for the optional "technical" consent. With no data consent
+  nothing is sent, and, where the check is on, the proxy then does not hand
+  that browser's traffic to us. And this extension cannot make Chrome or Edge run in
+  private windows: only the member can, in the browser's own extension
+  settings. So when the helper's latest answer says the PC is team-locked and
+  the extension is not allowed in private windows, the popup says so, with
+  the two steps for that browser, and the toolbar badge shows the amber `!`
+  while that is true. No answer, or an answer from an older Locke that does
+  not say, shows nothing. Nothing is drawn in the page, and nothing about
+  screening depends on that answer.
+- **A tab that was open before the extension arrived has no page script. On a
+  team-locked PC the extension reloads the ones that need it, once, before it
+  says private windows are allowed.** `[added 2026-12-16, redesigned the same
+  day]` A browser puts an extension's page script into a page only when the page
+  loads. A private window opened before "Allow in Incognito" was ticked, and a
+  tab open while the extension was still being force-installed, run with
+  nothing hooked. That is a hole once the proxy hands the browser to us. (A tab
+  left over from an update or reload of the extension is different. Its old
+  script is cut off from the extension, and it blocks that page's requests with
+  "Locke was reloaded or updated after this page was opened" until the page is
+  reloaded. That was seen in Brave. **Firefox is different, and this check
+  does not fix it:** in a Firefox 162 test, after an extension reload, a tab
+  that was hooked before keeps its old script, and about 4.5 seconds later that
+  script stops holding requests to sites outside the known AI list (the
+  known AI paths stay refused with "needs your permission"). It does not turn
+  back on until the page is reloaded. The same happened before this change.
+  The cause looks like the give-up step setting the Firefox "no data consent"
+  default in the old script, but that was read from the code, not proved. A
+  page reload fixes it.) So, **only when the Locke helper's answer
+  says the PC is team-locked**, the extension pings the top frame of the tabs
+  that can have no script, and reloads one that does not answer. Anything the
+  member typed in that tab and did not send is lost.
+  - *Which tabs.* First time the extension sees the lock (this includes the
+    first install on a locked PC): every tab. First time private windows are
+    allowed on a locked PC: the private tabs only, and no normal tab is
+    reloaded. Any other start (browser start, update, the worker waking up,
+    a manual reload): none.
+  - *Nothing on a PC that is not locked.* The extension opens the connection
+    and says `private_allowed: false` first (unless it already knows that no
+    check can be owed). If the helper's answer says `team_locked: false`, or has
+    no such field (an older Locke), it lists no tab and reloads none, and the
+    next message says what the browser says about private windows. If no answer
+    arrives at all, it does nothing to any tab and the message stays `false`
+    when a check could have been owed; a helper that never answers is not
+    something this check can work with.
+  - *Order.* The real value is sent only after the check has finished clean.
+    If tabs cannot be listed, a reload fails, or a reload does not happen (the
+    page asked "leave this page?" and the member said no), it keeps saying
+    `private_allowed: false`, and tries again after 30 seconds. A reload that
+    was refused is not asked for again for five minutes.
+  - *Once per tab.* Which tabs were already reloaded is kept by tab id in
+    session storage, which survives the worker sleeping and is forgotten when
+    the browser closes or the extension itself is reloaded or updated. A
+    restart of the worker reloads nothing.
+  - *No address, no permission.* The extension never reads a tab's address,
+    title or icon, and the manifest asks for nothing it did not ask for
+    before. That is why it works from what changed, not from which sites a tab
+    is on, so it also pings tabs that are on pages we do not screen.
+  - *Pages the browser will not script.* A settings page, the new-tab page, a
+    store page, a PDF viewer, `view-source:`, an error page, an extension page,
+    a `file:` page without file access, a site the browser blocks extensions
+    from (`runtime_blocked_hosts`), and a site where the member set the
+    extension to "on click", cannot answer, before or after a reload. The
+    extension accepts such a tab only if some other tab has shown that our
+    scripts run in this browser; if none has, it says false. **It cannot tell a
+    page the browser will not script from a page whose script was removed on
+    purpose, so a prompt typed into one of those pages is not screened by the
+    extension.** It pings those tab ids again before each message and never
+    reloads them again.
+  - *Not covered.* Iframes: only the top frame of each tab is checked, so a
+    screened site inside an iframe of a page that was already open is not. The
+    back/forward cache: a page frozen there from before the extension arrived
+    comes back without our script. A copy the member turns off and on again:
+    a tab opened while it was off has no script and nothing triggers a check.
+    A copy the member installed themself before the PC was locked: covered only
+    when the lock is first seen. Tabs the browser has discarded are left alone;
+    they load fresh when they wake.
+  - *Firefox.* Firefox puts the extension's script into already-open tabs
+    itself when the extension starts, private tabs included. In a Firefox 162
+    test a private tab that was open before private windows were allowed
+    needed no reload, so the check reloaded nothing for it. The reload step
+    was only seen to run on a `view-source:` tab, which can never be scripted.
+    It was not tested on a Firefox that does not re-inject.
 - **Capture coverage is `fetch`, `XMLHttpRequest` and outgoing
   `WebSocket` frames.** Each frame a page passes to `WebSocket.send()` is
   held and screened like a fetch body (Grok web sends every prompt that
@@ -434,7 +682,7 @@ verdict means no send. The residuals we accept and document:
   a request before its first document is committed can still slip past
   there; a browser older than those versions ignores the keys silently;
   and none of this is a defence against a *hostile* page, which can
-  always reach a pristine `fetch` (see the forgeable-channel bullet
+  always reach a pristine `fetch` (see the private-channel bullet
   above) — it is a defence against a cooperative site whose upload or
   worker-ish path happens to live in one of these frames.
 - **Injecting into a frame is not the same as being able to ask about
