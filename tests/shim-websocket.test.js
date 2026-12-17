@@ -414,3 +414,29 @@ test('locke-not-set-up relay answer: a frame sent before the flag arrived is rel
   await waitFor(() => ws.wire.length === 2);
   assert.deepEqual(ws.wire, GROK.frames.slice(0, 2).map((f) => f.frame));
 });
+
+// ── R15-1: the frame is read ONCE, and the snapshot is what is sent ─────────
+//
+// A frame whose `toString` answered "" (nothing to screen, so it used to be
+// passed to the browser as the page's own object) and then "BLOCKME" when the
+// browser converted it again reached the wire unscreened. The frame is now
+// converted once and that string is what the socket is handed.
+test('R15-1: a frame object is converted once; an empty first answer is sent as the empty string, not as the object', async () => {
+  const { WebSocket, captures } = makeWorld(() => block);
+  const ws = new WebSocket(GROK_URL);
+  let reads = 0;
+  const frame = { toString() { return reads++ === 0 ? '' : 'BLOCKME'; } };
+  ws.send(frame);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(reads, 1);
+  assert.deepEqual(ws.wire, [''], 'the snapshot, not the page object the browser would convert again');
+  assert.equal(captures.length, 0);
+});
+
+test('R15-1: a frame view on a SharedArrayBuffer is refused with the browser\'s own TypeError and nothing is sent', () => {
+  const { WebSocket, captures } = makeWorld(() => allow);
+  const ws = new WebSocket(GROK_URL);
+  assert.throws(() => ws.send(new Uint8Array(new SharedArrayBuffer(4))), { name: 'TypeError' });
+  assert.deepEqual(ws.wire, []);
+  assert.equal(captures.length, 0);
+});

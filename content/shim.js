@@ -158,6 +158,18 @@
   //    watches every call the shim makes through a built-in and tests/shim.test.js
   //    replaces each of them after load.
   //
+  // 4. EVERY PAGE-SUPPLIED VALUE IS READ ONCE (review finding R15-1). Copies of
+  //    the built-ins do not help if the shim reads the page's own VALUE twice:
+  //    an object whose `toString` or getter answers "clean" the first time and
+  //    "BLOCKME" the second was screened clean and then handed to the browser,
+  //    which read it again. So each hook converts each argument once, at the
+  //    call (URL and method to strings, headers into a Headers the shim builds,
+  //    the body into one inert value and a copy, see `freezeFetchCall`,
+  //    `lightFetchCall`, `freezeBody`), decides on that snapshot, and hands
+  //    the browser that same snapshot (the URL as the absolute URL it was
+  //    scoped as) or the bytes screened from it. The page's arguments are
+  //    never passed on after a decision.
+  //
   // WHAT THIS DOES NOT DO, and it must not be read as more: it is only as
   // complete as the tests that drive the shim (a code path no test runs could
   // still read something a page planted on `Object.prototype`); the hooks on
@@ -551,7 +563,8 @@
       return (obj, name, args) => rApply(t[name], obj, args || []);
     };
     out.UrlGet = accessors(g.URL, ['href', 'protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'origin']);
-    out.ReqGet = accessors(g.Request, ['url', 'method', 'headers', 'body', 'bodyUsed']);
+    out.ReqGet = accessors(g.Request, ['url', 'method', 'headers', 'body', 'bodyUsed', 'credentials', 'mode',
+      'cache', 'redirect', 'referrer', 'referrerPolicy', 'integrity', 'keepalive', 'signal']);
     out.RespGet = accessors(g.Response, ['headers']);
     out.NodeGet = accessors(g.Node, ['baseURI', 'nodeType']);
     out.DvGet = accessors(g.DataView, ['buffer', 'byteOffset', 'byteLength']);
@@ -1189,48 +1202,63 @@
 
   // ── where is this request actually going? ───────────────────────────────
   //
-  // TWO BASES, TRIED IN THAT ORDER, AND THE ORDER IS THE SAFETY PROPERTY.
+  // THE BROWSER'S OWN BASE FIRST, AND THE BROWSER IS HANDED THE RESULT.
   //
-  // `location.href` first, exactly as before. On an ordinary page it is what
-  // the shim has always resolved against, so nothing that resolves today
-  // resolves anywhere different tomorrow. In particular a page that sets
-  // `<base href>` to somewhere else keeps being scoped by its location, which
-  // is the more closed reading: we would rather hold a request that turns out
-  // to be leaving than pass one because a `<base>` tag said it was.
+  // This used to try `location.href` first and `document.baseURI` only when
+  // that threw, on the reasoning that a page whose `<base href>` points
+  // elsewhere should be scoped by its location. But the hooks then passed the
+  // page's RELATIVE string on, and the browser resolved it against `<base>`:
+  // the request was screened as one URL and sent to another (R15-1). Now the
+  // URL is resolved the way the browser resolves it, and the absolute result
+  // is what the browser gets, so a `<base>` tag moves the request and the
+  // screening together. `document.baseURI` is also what an `about:blank`,
+  // `about:srcdoc` or `blob:` frame inherits from the page that made it (see
+  // the manifest's `match_origin_as_fallback`); `location.href` is the fallback
+  // for a realm with no document. Absolute URLs resolve the same against any
+  // base.
   //
-  // `document.baseURI` second, and ONLY when the first threw. That happens in
-  // exactly one situation: this frame's own location has an opaque path
-  // (`about:blank`, `about:srcdoc`, `blob:`, `data:`), so a relative URL has
-  // nothing to hang off. Those documents inherit their base from the document
-  // that created them (HTML's "about base URL"), which — see the manifest's
-  // `match_origin_as_fallback` — is the page that made the frame. Resolving
-  // there is resolving the request the way the browser will actually issue it.
+  // ONE STRING, READ ONCE (review finding R15-1). `input` is a string the hook
+  // has already made from the page's argument (`String(x)` once, the same
+  // conversion the browser does), or a real Request, whose URL is read off its
+  // internal slot by the getter captured at load. Nothing here asks the page
+  // anything: the old `input.url` shortcut read a property the browser never
+  // reads (it converts a non-Request object with `toString`), so
+  // `{ url: <Sonomos>, toString() { return <anywhere> } }` was screened as one
+  // URL and sent to another. A hook then hands the browser the ABSOLUTE `href`
+  // resolved here, so the browser cannot resolve the string differently (a
+  // `<base>` tag changed during a hold, say) from the way it was screened.
   //
-  // Absolute URLs never reach the fallback; they resolve against any base. So
-  // this can only ever turn "we could not tell where this was going" — which
-  // is a `scope-unresolvable` block — into "we can". It never moves a request
-  // out of scope.
+  // The base, in order: the document's base URL (what the browser resolves a
+  // relative URL against, `<base href>` included), then `location.href`. The
+  // two are the same on a page without `<base>`. Since the hooks pass the
+  // absolute URL on, the request goes exactly where it was scoped.
   function resolveUrl(input) {
     let raw;
     try {
-      // Request object, URL, or string — all coerce via the URL constructor.
-      raw = typeof input === 'string' ? input
-        : brandReq(input) ? ReqGet(input, 'url')
-        : (input && typeof input.url === 'string') ? input.url
-        : String(input);
+      if (typeof input === 'string') raw = input;
+      else if (brandReq(input)) raw = ReqGet(input, 'url');
+      else return null; // the hooks convert first; anything else is a bug → unresolvable → fail closed
     } catch {
       return null;
+    }
+    const base = currentBaseURI();
+    if (base) {
+      try { return parseUrl(raw, base); } catch { /* no usable base — try the location */ }
     }
     try {
       return parseUrl(raw, location.href);
-    } catch { /* opaque-scheme frame — try the base it inherited */ }
-    const base = currentBaseURI();
-    if (!base) return null;
-    try {
-      return parseUrl(raw, base);
     } catch {
       return null;
     }
+  }
+
+  // The page's RequestInfo argument, converted ONCE: a real Request stays as
+  // it is (every later read goes through captured getters to its internal
+  // slots); anything else becomes the string the browser itself would make of
+  // it. A conversion that throws throws to the page, as the native call does.
+  function requestInfoOnce(input) {
+    if (typeof input === 'string' || brandReq(input)) return input;
+    return String(input);
   }
 
   // The host a URL names, or '' — with the one indirection a `blob:` URL
@@ -1256,8 +1284,9 @@
   // scope acts only on requests a known AI surface initiated; everything else
   // is ordinary capture, classified like any other request.
   //
-  // Same two sources as resolveUrl, same order, same reason. `location.href`
-  // answers for every ordinary frame. It answers '' for `about:blank` and
+  // The same two sources as resolveUrl, in the OTHER order: this is the page's
+  // own identity, not where a request goes, so a `<base>` tag must not change
+  // it. `location.href` answers for every ordinary frame. It answers '' for `about:blank` and
   // `about:srcdoc` — frames that have no host of their own but were created BY
   // one — and only those fall through to the inherited base. (A `blob:` frame
   // needs neither fallback: hostOfHref reads the creating origin straight off
@@ -1412,10 +1441,15 @@
     const marker = ArrFind(OBJECT_WRITE_HEADERS, prefix => StrStartsWith(lower, prefix));
     if (marker) out[marker] = '';
   }
-  function readUploadHeaderMarkers(init, request) {
-    const out = {};
+  //
+  // `headers` is the HeadersInit value as the hook read it (once) off the
+  // page's init, or a Headers the shim owns. A read here can only ever REFUSE
+  // a request: whatever is finally sent is decided again on the shim's own
+  // copy of the headers (see `copyFetchCall`), because a page object can name
+  // one set of headers to this walk and another to the copy (R15-1).
+  function readUploadHeaderMarkers(headers) {
+    const out = objectCreate(null);
     try {
-      const headers = init?.headers || request?.headers;
       if (brandHeaders(headers)) {
         HeadersEach(headers, (name) => markUploadHeader(out, name));
       } else if (isArray(headers)) {
@@ -4398,51 +4432,154 @@
     return null;
   }
 
-  // A synchronous snapshot of everything one fetch call said, taken before the
-  // hook's first `await`. See `freezeBody` for why "before" is the whole point:
-  // `init` is an object the page still holds a reference to, and a Request's
-  // `headers` are writable, so both can be a different thing by the time the
-  // verdict lands.
+  // ── one snapshot of everything a call said (review finding R15-1) ──────
   //
-  // The header set is snapshotted as a `Headers` here rather than at release.
-  // That also applies the platform's validation before the first wait, instead
-  // of discovering a malformed header only after screening.
+  // Every value the page hands a hooked call is read ONCE, here, and turned
+  // into something no page code can change: a string, a boolean, a Headers the
+  // shim built, a copy of the body. That one snapshot is what is screened AND
+  // what is handed to the browser. The page keeps its own objects; nothing it
+  // does to them afterwards reaches the request, and nothing it would answer
+  // on a second read is ever asked, because there is no second read.
+  //
+  // Why: a value can be an object whose `toString`, `valueOf`,
+  // `Symbol.toPrimitive` or getter answers differently each time, or a Proxy
+  // that does the same for every property. Reading it for the decision and
+  // then passing the ORIGINAL to the browser let a page show the screener
+  // "hello" and the network "BLOCKME" (R15-1: an XHR URL object, an XHR body,
+  // fetch headers and an XHR header value all reached a real sink that way).
+  //
+  // It is also taken before the hook's first `await`: `init` is an object the
+  // page still holds, and a FormData, a URLSearchParams or a typed array can be
+  // changed in place while the verdict is awaited. Both specs extract the
+  // request synchronously at the call (Fetch §5.4, XHR §3.5.6); this puts the
+  // extraction back where they have it.
+  //
+  // How each RequestInit member is taken: one [[Get]], the way the browser
+  // reads a dictionary (`undefined` means absent), then
+  //   method, referrer, referrerPolicy, mode, credentials, cache, redirect,
+  //   integrity, duplex, priority      → one `String(v)` (the browser's own
+  //                                      conversion for these types)
+  //   keepalive, browsingTopics        → `!!v` (runs no page code)
+  //   activateAfter (fetchLater)       → one `Number(v)`
+  //   attributionReporting             → a record of its two booleans
+  //   headers                          → a Headers the shim builds (makeHeaders)
+  //   body                             → inertBody / freezeBody
+  //   signal, window                   → as given: an AbortSignal is a platform
+  //                                      object the browser brand-checks (its
+  //                                      only state is the page's own abort),
+  //                                      and `window` may only be null.
+  // A member not in the list is not passed on at all.
   const FETCH_INIT_MEMBERS = ObjFreeze([
     'method', 'headers', 'body', 'referrer', 'referrerPolicy', 'mode',
     'credentials', 'cache', 'redirect', 'integrity', 'keepalive', 'signal',
     'window', 'duplex', 'priority', 'attributionReporting', 'browsingTopics'
   ]);
+  const FETCH_LATER_MEMBERS = ObjFreeze([
+    'method', 'headers', 'body', 'referrer', 'referrerPolicy', 'mode',
+    'credentials', 'cache', 'redirect', 'integrity', 'keepalive', 'signal',
+    'window', 'duplex', 'priority', 'attributionReporting', 'browsingTopics',
+    'activateAfter'
+  ]);
+  const STRING_MEMBERS = newSet(['method', 'referrer', 'referrerPolicy', 'mode', 'credentials',
+    'cache', 'redirect', 'integrity', 'duplex', 'priority']);
+  const BOOLEAN_MEMBERS = newSet(['keepalive', 'browsingTopics']);
+  const SYM_ITERATOR = Symbol.iterator;
 
-  // A fresh Headers built from whatever the page passed, without the iterator
-  // protocol (a page can replace `Headers.prototype[Symbol.iterator]`, and the
-  // constructor would then fill the copy from the page's list).
+  const isObjectLike = (v) => v !== null && (typeof v === 'object' || typeof v === 'function');
+
+  function memberOnce(name, v) {
+    if (SetHas(STRING_MEMBERS, name)) return String(v);
+    if (SetHas(BOOLEAN_MEMBERS, name)) return !!v;
+    if (name === 'activateAfter') return Number(v);
+    if (name === 'attributionReporting' && isObjectLike(v)) {
+      const r = objectCreate(null);
+      const source = v.eventSourceEligible;
+      const trigger = v.triggerEligible;
+      if (source !== undefined) r.eventSourceEligible = !!source;
+      if (trigger !== undefined) r.triggerEligible = !!trigger;
+      return r;
+    }
+    return v; // signal, window; headers and body are taken by their own functions
+  }
+
+  // The page's init as a null-prototype record: each member read once, the
+  // scalar ones already converted. `headers` and `body` are the page's values
+  // still, for the caller to snapshot (or, before consent, to look at only
+  // as far as it needs to refuse).
+  function snapshotInit(init, members) {
+    const out = objectCreate(null);
+    if (init == null) return out;
+    if (!isObjectLike(init)) throw new TypeError("Failed to execute 'fetch' on 'Window': The provided value is not of type 'RequestInit'.");
+    for (let i = 0; i < members.length; i++) {
+      const name = members[i];
+      const v = init[name];
+      if (v === undefined) continue;
+      out[name] = name === 'headers' || name === 'body' ? v : memberOnce(name, v);
+    }
+    return out;
+  }
+
+  // The page's HeadersInit copied ONCE into a Headers the shim owns, without
+  // the iterator protocol for the shapes that have a platform walk (a Headers,
+  // a Map, an array of pairs walked by index). Each name and value is
+  // converted once, by the platform's own `append`. A plain object (or a Proxy)
+  // is read as a record, one [[Get]] per own enumerable key, as the browser
+  // reads it. Any other iterable (a generator, a Set of pairs) is walked once
+  // through its own iterator, because that is the only way to read it; the copy
+  // is what is screened and sent, so what the walk yields is what leaves.
+  // Something that is not a valid HeadersInit throws the browser's TypeError,
+  // and nothing is sent. The page's object is never read a second time.
+  function badHeaders() {
+    return new TypeError("Failed to construct 'Headers': The provided value is not a valid HeadersInit.");
+  }
+  function addPair(add, pair) {
+    if (!isArray(pair)) throw badHeaders();
+    const n = pair.length;
+    if (n !== 2) throw badHeaders();
+    add(pair[0], pair[1]);
+  }
   function makeHeaders(src) {
     const h = new Headers();
     if (src === undefined) return h;
-    if (src === null) return new Headers(src); // the platform's own TypeError
+    if (!isObjectLike(src)) throw badHeaders();
     const add = (k, v) => { HdrCall(h, 'append', [k, v]); };
     if (brandHeaders(src)) { HeadersEach(src, add); return h; }
+    if (brandMap(src)) { MapEach(src, add); return h; }
     if (isArray(src)) {
-      for (let i = 0; i < src.length; i++) {
-        const pair = src[i];
-        if (!isArray(pair) || pair.length !== 2) return new Headers(src); // the platform's own error
-        add(pair[0], pair[1]);
+      const n = src.length;
+      for (let i = 0; i < n; i++) addPair(add, src[i]);
+      return h;
+    }
+    const iter = src[SYM_ITERATOR];
+    if (iter !== undefined && iter !== null) {
+      if (typeof iter !== 'function') throw badHeaders();
+      const it = reflectApply(iter, src, []);
+      if (!isObjectLike(it)) throw badHeaders();
+      const next = it.next;
+      if (typeof next !== 'function') throw badHeaders();
+      for (;;) {
+        const step = reflectApply(next, it, []);
+        if (!isObjectLike(step)) throw badHeaders();
+        if (step.done) break;
+        addPair(add, step.value);
       }
       return h;
     }
-    if (brandMap(src)) { MapEach(src, add); return h; }
-    if (typeof src === 'object') {
-      const keys = ObjKeys(src);
-      for (let i = 0; i < keys.length; i++) add(keys[i], src[keys[i]]);
-      return h;
-    }
-    return new Headers(src);
+    const keys = ObjKeys(src);
+    for (let i = 0; i < keys.length; i++) add(keys[i], src[keys[i]]);
+    return h;
+  }
+  // The name → value record the screener and the scope rules read, from a
+  // Headers the shim owns (lowercase names, values as the platform joined
+  // them). Never from the page's object.
+  function headerMapOf(h) {
+    const out = objectCreate(null);
+    if (h) HeadersEach(h, (name, value) => { out[name] = value; });
+    return out;
   }
   // A document body (legacy XHR): only a real Node answers `nodeType`.
   function isDocument(body) {
-    try { return NodeGet(body, 'nodeType') === 9; } catch { /* not a platform Node */ }
-    // A page's own object that says it is a document is held, never screened.
-    return ownProp(body, 'nodeType') && body.nodeType === 9;
+    try { return NodeGet(body, 'nodeType') === 9; } catch { return false; }
   }
   // A new null-prototype record holding `a`'s own properties then `b`'s.
   function mergeInit(a, b) {
@@ -4454,55 +4591,96 @@
     return out;
   }
 
+  // The fetch snapshot, with consent: everything copied, before the first wait.
   function freezeFetchCall(input, init) {
-    const frozenInit = objectCreate(null);
-    if (init != null) {
-      const source = Object(init);
-      for (let _i25 = 0, _a25 = FETCH_INIT_MEMBERS; _i25 < _a25.length; _i25++) { const member = _a25[_i25];
-        if (member in source) frozenInit[member] = source[member];
-       }
-    }
-    const hasInitBody = 'body' in frozenInit;
-    const body = hasInitBody ? freezeBody(frozenInit.body) : undefined;
-    if (hasInitBody) frozenInit.body = body;
-    const headerMap = readHeaders(frozenInit, null);
-    if ('headers' in frozenInit) frozenInit.headers = makeHeaders(frozenInit.headers);
+    const info = requestInfoOnce(input);
+    const frozenInit = snapshotInit(init, FETCH_INIT_MEMBERS);
+    const hasInitBody = ownProp(frozenInit, 'body');
+    if (hasInitBody) frozenInit.body = freezeBody(frozenInit.body, false);
+    if (ownProp(frozenInit, 'headers')) frozenInit.headers = makeHeaders(frozenInit.headers);
 
-    const isRequest = brandReq(input);
-    if (isRequest) {
-      const request = new Request(input, frozenInit);
+    if (brandReq(info)) {
+      // The Request constructor reads the page's Request by its internal
+      // slots (no getter the page can replace, no subclass override), and the
+      // body moves into the shim's Request, as native fetch would move it.
+      const request = new Request(info, frozenInit);
+      const headers = makeHeaders(ReqGet(request, 'headers'));
       return {
         input: request,
         isRequest: true,
+        url: resolveUrl(request),
         init: objectCreate(null),
-        headers: makeHeaders(ReqGet(request, 'headers')),
-        headerMap: readHeaders(null, request),
+        headers,
+        headerMap: headerMapOf(headers),
         hasInitBody: false,
         body: undefined,
-        uncapturableBody: hasInitBody && (
-          brandStream(body) ||
-          (body && typeof body === 'object' && isDocument(body))
-        ) ? body : null
+        uncapturableBody: hasInitBody && brandStream(frozenInit.body) ? frozenInit.body : null
       };
     }
 
-    // RequestInfo's non-Request arm is a USVString. Native fetch converts any
-    // object supplied there synchronously, so retain that string rather than a
-    // page-owned object whose toString() result can change while we wait.
-    let frozenInput;
-    try { frozenInput = String(input); }
-    catch {
-      // Preserve the existing fail-closed/pass-through handling for a value the
-      // URL resolver cannot coerce. Successful conversions are always frozen;
-      // failed ones remain failed and never cross an async boundary in scope.
-      frozenInput = input;
-    }
-    const headers = makeHeaders(frozenInit.headers || {});
+    // The browser is handed the absolute URL this resolved to (see resolveUrl).
+    const url = resolveUrl(info);
+    const headers = ownProp(frozenInit, 'headers') ? frozenInit.headers : new Headers();
     frozenInit.headers = headers;
     return {
-      input: frozenInput, isRequest: false, init: frozenInit, headers, headerMap,
-      hasInitBody, body, uncapturableBody: null
+      input: url ? url.href : info, isRequest: false, url, init: frozenInit, headers,
+      headerMap: headerMapOf(headers), hasInitBody, body: hasInitBody ? frozenInit.body : undefined,
+      uncapturableBody: null
     };
+  }
+
+  // ── calls decided on metadata alone: fetch before consent, fetchLater ────
+  //
+  // These look only at where a request goes, its method, header NAMES and the
+  // body's TYPE, and either refuse the call or hand it to the browser at once.
+  // Before consent the header VALUES are not read and the body is not copied or
+  // serialized, so the work is split in two:
+  //
+  //   1. `lightFetchCall` takes the URL, the method and the other scalar
+  //      members once, and keeps the page's headers and body values as they
+  //      were handed over. A decision made from these can only REFUSE.
+  //   2. `completeLight` (only for a call that was not refused) copies the
+  //      headers into a Headers the shim owns, turns the body into one inert
+  //      value, and builds the shim's own Request for a Request input. The
+  //      decision is then made AGAIN, on exactly that copy, with no page code
+  //      left to run before the browser is called with it.
+  //
+  // So a page that names one set of headers to step 1 and another to step 2
+  // is judged on the second, which is the set that is sent.
+  function lightFetchCall(input, init, members) {
+    const info = requestInfoOnce(input);
+    const frozenInit = snapshotInit(init, members);
+    return rec({ info, init: frozenInit, isRequest: brandReq(info) });
+  }
+  // What a light call looks like to the scope rules, from either step.
+  function lightFacts(info, init, isRequest, headers, request) {
+    const req = request || (isRequest ? info : null);
+    const hasInitBody = ownProp(init, 'body');
+    const body = hasInitBody ? init.body : undefined;
+    const method = ownProp(init, 'method') ? init.method
+      : (req ? ReqGet(req, 'method') : 'GET');
+    return rec({
+      url: resolveUrl(req || info),
+      method,
+      hasBody: hasInitBody && body !== null ? body !== '' : (!!req && requestMayHaveBody(req)),
+      markers: readUploadHeaderMarkers(headers !== undefined ? headers : (req ? ReqGet(req, 'headers') : undefined)),
+      body
+    });
+  }
+  // `copyBody` (fetchLater) also copies a mutable body, because a diagnostic
+  // line runs between that hook's decision and its call; before consent the
+  // fetch hook calls the browser straight after deciding, with no page code in
+  // between, and so leaves the body uncopied, as consent requires.
+  function completeLight(light, copyBody) {
+    const init = light.init;
+    if (ownProp(init, 'headers')) init.headers = makeHeaders(init.headers);
+    if (ownProp(init, 'body')) init.body = copyBody ? freezeBody(init.body, false) : inertBody(init.body, false);
+    if (light.isRequest) {
+      const request = new Request(light.info, init);
+      return rec({ args: [request], facts: lightFacts(light.info, init, true, ReqGet(request, 'headers'), request) });
+    }
+    const facts = lightFacts(light.info, init, false, ownProp(init, 'headers') ? init.headers : undefined, null);
+    return rec({ args: [facts.url ? facts.url.href : light.info, init], facts });
   }
 
   // ── a prompt carried in the URL ─────────────────────────────────────────
@@ -4575,8 +4753,28 @@
   }
 
   // releaseFrozenFetch at a different URL: the snapshot's every other field.
+  // For a Request snapshot those fields are read off the shim's own Request
+  // through the getters captured at load. `new Request(url, request)` would
+  // read them as a dictionary, through `Request.prototype` getters a page can
+  // replace after load, and so send a method or credentials nobody screened.
+  const REQUEST_INIT_FIELDS = ObjFreeze(['method', 'credentials', 'mode', 'cache', 'redirect', 'referrer',
+    'referrerPolicy', 'integrity', 'keepalive', 'signal']);
+  function initFromRequest(request) {
+    const out = objectCreate(null);
+    for (let i = 0; i < REQUEST_INIT_FIELDS.length; i++) {
+      const name = REQUEST_INIT_FIELDS[i];
+      let v;
+      try { v = ReqGet(request, name); } catch { continue; } // not in this browser
+      if (v === undefined) continue;
+      // `navigate` is a mode only the browser may set; a fetch() Request never has it.
+      if (name === 'mode' && v === 'navigate') continue;
+      out[name] = v;
+    }
+    out.headers = makeHeaders(ReqGet(request, 'headers'));
+    return out;
+  }
   function releaseFetchAt(frozen, nextUrl) {
-    if (frozen.isRequest) return reflectApply(origFetch, window, [new Request(nextUrl.href, frozen.input)]);
+    if (frozen.isRequest) return reflectApply(origFetch, window, [new Request(nextUrl.href, initFromRequest(frozen.input))]);
     return reflectApply(origFetch, window, [nextUrl.href, frozen.init]);
   }
 
@@ -4826,47 +5024,16 @@
     fire(make, 'loadend');
   }
 
-  // Header collection is best-effort: the page may pass headers as a Headers
-  // object, a plain object, or an array of pairs. These are the headers the
-  // page/API caller set — they go into the synthesized raw request verbatim
-  // (sensitive, screened downstream, never logged). The browser's own
-  // network-layer headers (cookies, sec-fetch-*, UA) are added after our
-  // reach and are not part of the capture.
+  // The headers that go into the synthesized raw request are the page/API
+  // caller's own (sensitive, screened downstream, never logged), read from the
+  // Headers the snapshot built (`headerMapOf`), never from the page's object.
+  // The browser's network-layer headers (cookies, sec-fetch-*, UA) are added
+  // after our reach and are not part of the capture.
   //
   // `init.headers` REPLACES a Request input's own headers; it does not merge
-  // with them. That is the Request constructor's own rule (Fetch §5.4: when
-  // `init["headers"]` exists the header list is emptied and filled from it),
-  // and reading it as a merge screened headers the browser was never going to
-  // send — while `resendFetch` below has always read it as a replace, so the
-  // two halves of this file disagreed about what the request even was.
-  function readHeaders(init, requestObj) {
-    const out = objectCreate(null);
-    const setHdr = (k, v) => { out[StrLower(String(k))] = String(v); };
-    const absorb = (h) => {
-      if (!h) return;
-      try {
-        if (brandHeaders(h)) {
-          HeadersEach(h, setHdr);
-        } else if (isArray(h)) {
-          for (let i = 0; i < h.length; i++) {
-            const pair = h[i];
-            if (pair && pair.length === 2) setHdr(pair[0], pair[1]);
-          }
-        } else if (brandMap(h)) {
-          MapEach(h, setHdr);
-        } else if (typeof h === 'object') {
-          const keys = ObjKeys(h);
-          for (let i = 0; i < keys.length; i++) setHdr(keys[i], h[keys[i]]);
-        }
-      } catch { /* ignore malformed header containers */ }
-    };
-    if (init && init.headers) {
-      absorb(init.headers);
-      return out;
-    }
-    if (requestObj && brandReq(requestObj)) absorb(ReqGet(requestObj, 'headers'));
-    return out;
-  }
+  // with them. That is the Request constructor's own rule (Fetch §5.4), and
+  // the snapshot gets it for free by building the shim's Request with the
+  // Request constructor.
 
   // ── body capture: exact bytes ───────────────────────────────────────────
   // Capture the EXACT bytes the page is about to send. Strings encode as
@@ -4899,53 +5066,66 @@
     return rec({ hadBody: true, bytes, effectiveCt: effectiveCt || null, reason: null });
   }
 
-  // ── freezing a mutable body ─────────────────────────────────────────────
+  // ── a body, as one value no page code can change (R15-1) ─────────────
   //
-  // Both specs extract the body SYNCHRONOUSLY, at the call: `fetch()` builds a
-  // Request there and then (Fetch §5.4), and `send()` extracts the body before
-  // it returns (XHR §3.5.6). Nothing the page does afterwards can change what a
-  // native call puts on the wire.
+  // `inertBody` is the conversion the browser itself does to a body argument,
+  // done once: a platform body type (Blob/File, FormData, URLSearchParams,
+  // ArrayBuffer or a view on one, ReadableStream, and for XHR a real
+  // Document) is recognised by the platform's own brand check, and anything
+  // else (a plain object, a Proxy, an object with a lying `toString`, a
+  // number) becomes the string `String(x)` makes of it, which is what the
+  // browser would send. The page's `toString` runs exactly once.
   //
-  // Holding the request breaks that, because the screening round trip puts real
-  // time between the call and the send. In that window the page — or anything
-  // running in it — can `set()` a field on the FormData it handed us, write
-  // over the bytes of the typed array it passed, or swap `init.body` outright,
-  // and the request that finally leaves is not the one we screened. Screening
-  // that cannot say WHICH bytes it approved is not screening.
-  //
-  // So the extraction goes back where the specs have it: a stable copy, taken
-  // before the first `await`, from which everything downstream is built — the
-  // bytes we screen AND the body we release.
-  //
-  // Strings and Blobs are already immutable and come back as they are. A
-  // ReadableStream or a Document cannot be copied at all; they come back
-  // untouched and `captureBodyBytes` fails closed on them, exactly as before.
-  function freezeBody(body) {
+  // `freezeBody` then makes the mutable platform types the shim's own:
+  //   string                 → as is (a primitive)
+  //   Blob / File            → as is: its bytes cannot change, and the shim and
+  //                            the browser both read them through the
+  //                            platform, never through a `stream()` or
+  //                            `arrayBuffer()` a page put on the object
+  //   FormData               → a new FormData with the same entries (each entry
+  //                            is a string or a Blob, both immutable)
+  //   URLSearchParams        → a new one from its serialization
+  //   ArrayBuffer, any view  → a copy of the bytes
+  //   a view on a SharedArrayBuffer → the TypeError the browser throws for it
+  //                            (another thread could change it at any moment)
+  //   ReadableStream         → as is: it can be read only once, so it cannot be
+  //                            screened; every hook that would have to screen
+  //                            it refuses it
+  //   XHR Document           → as is, and refused when it would be screened
+  // A copy that fails throws, so the call fails and nothing is sent.
+  function inertBody(body, xhr) {
     if (body == null || typeof body === 'string') return body;
-    try {
-      if (brandForm(body)) {
-        // Entry values are strings and Blobs, both immutable, so copying the
-        // entry LIST is enough — the parts themselves cannot change under us.
-        const copy = new FormData();
-        FormCall(body, 'forEach', [(value, name) => { FormCall(copy, 'append', [name, value]); }]);
-        return copy;
-      }
-      if (brandParams(body)) {
-        return new URLSearchParams(ParamsCall(body, 'toString'));
-      }
-      // Byte-exact whatever the view's element type is, and off the page's
-      // buffer — a DataView or an Int32Array shares memory the same way a
-      // Uint8Array does.
+    if (isObjectLike(body)) {
+      if (brandBlob(body) || brandForm(body) || brandParams(body) || brandBuffer(body) || brandStream(body)) return body;
       if (IsView(body)) {
-        return Slice(new Uint8Array(ViewBuffer(body), ViewOffset(body), ViewLength(body)));
+        if (!brandBuffer(ViewBuffer(body))) {
+          throw new TypeError('The provided ArrayBufferView value must not be shared.');
+        }
+        return body;
       }
-      if (brandBuffer(body)) {
-        const copy = new Uint8Array(ByteLength(body));
-        TaSet(copy, new Uint8Array(body));
-        return TaBuffer(copy);
-      }
-    } catch { /* a body we cannot copy — capture answers for it below */ }
-    return body;
+      if (xhr && isDocument(body)) return body;
+    }
+    return String(body);
+  }
+  function freezeBody(body, xhr) {
+    const b = inertBody(body, xhr);
+    if (b == null || typeof b === 'string') return b;
+    if (brandForm(b)) {
+      const copy = new FormData();
+      FormCall(b, 'forEach', [(value, name) => { FormCall(copy, 'append', [name, value]); }]);
+      return copy;
+    }
+    if (brandParams(b)) return new URLSearchParams(ParamsCall(b, 'toString'));
+    // Byte-exact whatever the view's element type is, and off the page's
+    // buffer: a DataView or an Int32Array shares memory the same way a
+    // Uint8Array does.
+    if (IsView(b)) return Slice(new Uint8Array(ViewBuffer(b), ViewOffset(b), ViewLength(b)));
+    if (brandBuffer(b)) {
+      const copy = new Uint8Array(ByteLength(b));
+      if (TaLength(copy) > 0) TaSet(copy, new Uint8Array(b));
+      return TaBuffer(copy);
+    }
+    return b;
   }
 
   async function captureBodyBytes(body) {
@@ -5153,14 +5333,21 @@
         // (catalog_host, open_web) passes untouched without consent: it can't
         // be classified without sending it to the desktop app, which is what
         // the user hasn't agreed to, and refusing it would break every site.
-        const url = resolveUrl(input);
-        const method = init?.method || (brandReq(input) ? ReqGet(input, 'method') : input?.method) || 'GET';
-        if (hasFetchBody(input, init) && (!url ? pageIsAiSurface() : (isCapturePathUrl(url) ||
-            isUploadScope(url, method, () => readUploadHeaderMarkers(init, input), () => true,
-              () => (init != null && 'body' in Object(init) ? init.body : undefined))))) {
+        //
+        // Decided twice, on the two steps described at `lightFetchCall`: the
+        // first look may only refuse; what is sent is decided again on the
+        // shim's own copy, and that copy is what the browser is handed. The
+        // page's arguments are never passed on (R15-1).
+        const refuses = (f) => f.hasBody && (!f.url ? pageIsAiSurface() : (isCapturePathUrl(f.url) ||
+          isUploadScope(f.url, f.method, () => f.markers, () => true, () => f.body)));
+        const light = lightFetchCall(input, init, FETCH_INIT_MEMBERS);
+        if (refuses(lightFacts(light.info, light.init, light.isRequest,
+          ownProp(light.init, 'headers') ? light.init.headers : undefined, null))) {
           throw new TypeError(blockMessage('data-consent-required'));
         }
-        return reflectApply(origFetch, this, arguments);
+        const call = completeLight(light, false);
+        if (refuses(call.facts)) throw new TypeError(blockMessage('data-consent-required'));
+        return reflectApply(origFetch, this, call.args);
       }
       const consentGeneration = dataConsentGeneration;
       const frozen = freezeFetchCall(input, init);
@@ -5175,7 +5362,7 @@
       const shape = newShape('fetch');
       const say = reporter(shape, Date.now());
       try {
-        const url = resolveUrl(frozen.input);
+        const url = frozen.url;
         fillUrl(shape, url);
         const reqObj = frozen.isRequest ? frozen.input : null;
         const method = frozen.isRequest
@@ -5374,6 +5561,26 @@
     const origAbort = typeof XHR.prototype.abort === 'function' ? XHR.prototype.abort : null;
 
     XHR.prototype.open = function (method, url) {
+      // Fewer than two arguments: the browser's own TypeError, nothing to record.
+      if (arguments.length < 2) return reflectApply(origOpen, this, arguments);
+      // Every argument converted ONCE, here, and the converted values are what
+      // the browser's open() is handed (R15-1). The page's `url` used to be
+      // read twice: as `url.url` for the decision and with `toString()` by the
+      // browser, so `{ url: <Sonomos>, toString() { return <anywhere> } }` was
+      // screened as one and sent to the other. A conversion that throws
+      // throws to the page, as the native open() would, and opens nothing.
+      const verb = String(method);
+      const target = String(url);
+      // Only the async flag's truthiness counts, as for the native open():
+      // `open(m, u, undefined)` is a SYNCHRONOUS request. (This used to test
+      // `=== false`, so `0`, `null` or `undefined` were held as async while the
+      // browser ran them synchronously.)
+      const isAsync = arguments.length > 2 ? !!arguments[2] : true;
+      const credential = (v) => (v == null ? v : String(v));
+      const args = [verb, target];
+      if (arguments.length > 2) ArrPush(args, isAsync);
+      if (arguments.length > 3) ArrPush(args, credential(arguments[3]));
+      if (arguments.length > 4) ArrPush(args, credential(arguments[4]));
       // A refused XHR is not necessarily a dead one. `open()` on a used object
       // is precisely how a page RESTARTS an XHR — jQuery-era wrappers and retry
       // loops do it routinely — and blockXhr leaves own properties behind: a
@@ -5395,23 +5602,27 @@
       for (let _i29 = 0, _a29 = BLOCK_PROPS; _i29 < _a29.length; _i29++) { const prop = _a29[_i29];
         try { delete this[prop]; } catch { /* non-configurable — nothing we can undo */ }
        }
+      let routed = null;
       try {
         // A FRESH state object every time, and its identity is this request's
         // generation — the thing a deferred branch checks to find out whether
         // the object it is holding still describes the request it screened. See
         // the `abandoned` guard in `send`.
         //
-        // arguments[2] is the async flag; only `false` means a synchronous XHR,
-        // which we can't defer (see send) and therefore fail closed.
-        const routed = resolveUrl(url);
-        if (!dataSharingAllowed && routed) {
+        // Only a synchronous XHR cannot be deferred (see send), and it is
+        // therefore refused when it carries a body in scope.
+        routed = resolveUrl(target);
+        // The browser opens the absolute URL that was scoped (see resolveUrl).
+        if (routed) args[1] = routed.href;
+        const kept = routed ? rec(routed) : null;
+        if (!dataSharingAllowed && kept) {
           // Classification needs protocol/host/path, never query credentials
           // or URL userinfo for a request we cannot screen without consent.
-          routed.search = ''; routed.hash = ''; routed.username = ''; routed.password = '';
+          kept.search = ''; kept.hash = ''; kept.username = ''; kept.password = '';
         }
-        weakSet(xhrStates, this, { method, url: routed, headers: {}, consentMissing: !dataSharingAllowed, consentGeneration: dataConsentGeneration, async: !(arguments.length > 2 && arguments[2] === false) });
+        weakSet(xhrStates, this, { method: verb, url: kept, headers: objectCreate(null), consentMissing: !dataSharingAllowed, consentGeneration: dataConsentGeneration, async: isAsync });
       } catch { /* ignore */ }
-      return reflectApply(origOpen, this, arguments);
+      return reflectApply(origOpen, this, args);
     };
 
     XHR.prototype.setRequestHeader = function (name, value) {
@@ -5424,13 +5635,26 @@
       // captured, and quietly appending it would put an unscreened header on a
       // request that has already been screened.
       if (s && s.held === true) throw invalidState('setRequestHeader');
+      if (arguments.length < 2) return reflectApply(origSetHeader, this, arguments);
+      // Name and value converted ONCE; the strings are both what is recorded
+      // for screening and what the browser is handed (R15-1). The browser used
+      // to convert the page's value a second time, so an object whose
+      // `toString` answered "clean" then "BLOCKME" was screened clean and sent
+      // dirty. The browser's own checks run first: a header it refuses is
+      // never recorded.
+      const n = String(name);
+      const v = String(value);
+      const result = reflectApply(origSetHeader, this, [n, v]);
       try {
         if (s) {
-          if (dataSharingAllowed && !s.consentMissing && s.consentGeneration === dataConsentGeneration) s.headers[StrLower(String(name))] = String(value);
-          else markUploadHeader(s.headers, name);
+          if (dataSharingAllowed && !s.consentMissing && s.consentGeneration === dataConsentGeneration) {
+            const key = StrLower(n);
+            // Repeated names are comma-joined, as the browser joins them.
+            s.headers[key] = ownProp(s.headers, key) ? `${s.headers[key]}, ${v}` : v;
+          } else markUploadHeader(s.headers, n);
         }
       } catch { /* ignore */ }
-      return reflectApply(origSetHeader, this, arguments);
+      return result;
     };
 
     // ── abort ───────────────────────────────────────────────────────────────
@@ -5463,6 +5687,30 @@
         return result;
       };
     }
+
+    // `withCredentials` decides whether cookies ride the request. The browser
+    // refuses a change once send() has been called (XHR §3.5.4,
+    // InvalidStateError); while we hold a request the browser's send() has not
+    // run yet, so without this the page could change it during the hold and
+    // send with credentials it did not have when it called send(). The native
+    // rule, applied to the held window.
+    try {
+      const wc = ObjDescriptor(XHR.prototype, 'withCredentials');
+      if (wc && typeof wc.set === 'function' && typeof wc.get === 'function' && wc.configurable) {
+        const origWcSet = wc.set;
+        ObjDefine(XHR.prototype, 'withCredentials', {
+          get: wc.get,
+          set: function withCredentials(v) {
+            let st = null;
+            try { st = weakGet(xhrStates, this); } catch { /* ignore */ }
+            if (st && st.held === true) throw invalidState('withCredentials');
+            return reflectApply(origWcSet, this, [v]);
+          },
+          enumerable: wc.enumerable,
+          configurable: true
+        });
+      }
+    } catch { /* not redefinable here — the request itself is still screened */ }
 
     // Re-issue a held XHR with the screener's rebuilt body BYTES. XHR headers are
     // append-only (a second setRequestHeader comma-joins), so the rebuilt
@@ -5506,6 +5754,33 @@
       }
     }
 
+    // Release an allowed XHR with exactly what was screened (R15-1). A string
+    // body is a primitive and goes as it is: its UTF-8 bytes are the bytes that
+    // were screened, and the browser's own charset handling still applies.
+    // Every other body goes as the screened BYTES. Its Content-Type is the one
+    // the page set, or, when it set none, the one the screened serialization
+    // carried (a Blob's type, the form-encoded type, a multipart boundary that
+    // must match these bytes), set the way resendXhr sets a rebuilt one.
+    function sendScreenedXhr(xhr, frozen, cap, pageCt, say, reason, fields) {
+      releaseXhr(xhr);
+      if (typeof frozen === 'string') {
+        say(levelFor('send', reason), reason, { action: 'send', ...fields });
+        reflectApply(origSend, xhr, [frozen]);
+        return;
+      }
+      if (!pageCt && cap.effectiveCt) {
+        try {
+          reflectApply(origSetHeader, xhr, ['Content-Type', cap.effectiveCt]);
+        } catch {
+          say('warn', 'redact-ct-set-failed', { action: 'block', ...fields });
+          blockXhr(xhr, 'redact-ct-set-failed');
+          return;
+        }
+      }
+      say(levelFor('send', reason), reason, { action: 'send', ...fields });
+      reflectApply(origSend, xhr, [cap.bytes]);
+    }
+
     XHR.prototype.send = function (body) {
       let s = null;
       try { s = weakGet(xhrStates, this); } catch { /* ignore */ }
@@ -5517,6 +5792,13 @@
       // whichever verdict landed last would answer for a request it never saw.
       if (s && s.held === true) throw invalidState('send');
       if (lockeNotSetUp) return reflectApply(origSend, this, arguments);
+      // The body, converted and copied ONCE (R15-1): see `freezeBody`. Every
+      // branch below decides on THIS value and hands the browser this value or
+      // the bytes screened from it, never the page's argument, whose
+      // `toString` could answer differently the second time. A copy, not the
+      // page's object, even on the branches that send at once: a diagnostic
+      // line runs before the send, and a page can hook the console.
+      const b = freezeBody(body, true);
       // Same two-step scope as the fetch hook, in the same order: the
       // cross-origin object-write test first, ordinary capture for everything
       // it declines. `body` is not consulted here — the bodyless case is
@@ -5524,8 +5806,8 @@
       let scope = null;
       try {
         if (s && s.url) {
-          scope = isUploadScope(s.url, s.method, () => s.headers, () => body != null && body !== '',
-            () => body)
+          scope = isUploadScope(s.url, s.method, () => s.headers, () => b != null && b !== '',
+            () => b)
             ? SCOPE.UPLOAD
             : isScreenedUrl(s.url) ? SCOPE.AI : null;
         }
@@ -5542,9 +5824,9 @@
       } catch { /* diagnostics must never be the thing that throws */ }
       const say = reporter(shape, Date.now());
 
-      if (body == null || body === '') { // nothing to scan → untouched
+      if (b == null || b === '') { // nothing to scan → untouched
         say('debug', 'no-body', { action: 'send' });
-        return reflectApply(origSend, this, arguments);
+        return reflectApply(origSend, this, [b]);
       }
       // A bodied send whose target we could not record or resolve — open()
       // never ran through our wrapper, or the URL would not parse. Every page
@@ -5557,7 +5839,7 @@
       }
       if (!scope) { // a host the user switched off, or not http(s) → untouched
         say('debug', 'not-in-scope', { action: 'send' });
-        return reflectApply(origSend, this, arguments);
+        return reflectApply(origSend, this, [b]);
       }
 
       // Two refusals that only the old scope (a capture path) earns. Without
@@ -5571,7 +5853,7 @@
         s.consentGeneration !== dataConsentGeneration;
       if ((consentMissing || !s.async) && !capturePath) {
         say('debug', 'not-in-scope', { action: 'send' });
-        return reflectApply(origSend, this, arguments);
+        return reflectApply(origSend, this, [b]);
       }
       if (consentMissing) {
         blockXhr(this, 'data-consent-required');
@@ -5590,11 +5872,11 @@
         return;
       }
 
-      // Freeze the body here, which is where XHR §3.5.6 extracts it. From this
-      // line on, both what we screen and what we release are this copy — see
-      // `freezeBody`. The page keeps its own object and may do as it likes with
-      // it; nothing it does can reach the request any more.
-      const frozen = freezeBody(body);
+      // The body was frozen at the top of send(), which is where XHR §3.5.6
+      // extracts it. Both what we screen and what we release are that copy.
+      // The page keeps its own object and may do as it likes with it; nothing
+      // it does can reach the request any more.
+      const frozen = b;
 
       // From here the request is ours until one of the branches below forwards
       // or refuses it. See `releaseXhr` for what this window means.
@@ -5725,9 +6007,9 @@
           say('warn', veto, { action: 'block', ...d.fields });
           blockXhr(xhr, veto, { bytes: shape.bytes, ...d.fields });
         } else if (d.action === 'send') {
-          say(levelFor('send', d.reason), d.reason, { action: 'send', ...d.fields });
-          releaseXhr(xhr);
-          reflectApply(origSend, xhr, [frozen]);
+          // The screened bytes themselves (R15-1), under the Content-Type they
+          // were screened with; see `sendScreenedXhr`.
+          sendScreenedXhr(xhr, frozen, cap, s.headers['content-type'] || null, say, d.reason, d.fields);
         } else if (d.action === 'redact') {
           const built = rebuildFrom(res.verdict.receipt.requestB64);
           if (!built.rebuilt) { // malformed rebuild → fail closed
@@ -5792,16 +6074,26 @@
     const origSendBeacon = beaconOwner.sendBeacon;
     try {
       beaconOwner.sendBeacon = function (url, data) {
-        if (lockeNotSetUp) return reflectApply(origSendBeacon, this, arguments);
+        if (lockeNotSetUp || arguments.length === 0) return reflectApply(origSendBeacon, this, arguments);
+        // The URL and the data, each converted ONCE (R15-1). The decision below
+        // is made on these values and the browser is handed these values (the
+        // URL as the absolute one it was scoped as), never the page's
+        // arguments, whose `toString` could answer differently the second time.
+        const urlText = String(url);
+        // A copy (see `freezeBody`): a diagnostic line runs between the
+        // decision and the send, and a page can hook the console.
+        const payload = arguments.length > 1 ? freezeBody(data, false) : undefined;
         const shape = newShape('beacon');
         shape.method = 'POST'; // sendBeacon is always a POST
         let target = null;
         try {
-          target = resolveUrl(url);
+          target = resolveUrl(urlText);
           fillUrl(shape, target);
         } catch { /* diagnostics must never be the thing that throws */ }
+        const args = [target ? target.href : urlText];
+        if (arguments.length > 1) ArrPush(args, payload);
         const say = reporter(shape, Date.now());
-        const hasData = data != null && data !== '';
+        const hasData = payload != null && payload !== '';
         if (hasData) {
           let inScope = false;
           // isCapturePathUrl (catalog surface + capture-path), not
@@ -5837,8 +6129,8 @@
           // capture paths, or cross-origin from an AI surface (isUploadScope).
           // Telemetry beacons carry strings and JSON/text Blobs, which
           // bodyCarriesFile leaves alone.
-          if (target && ((isScreenedUrl(target) && bodyCarriesFile(data)) ||
-              isUploadScope(target, 'POST', () => ({}), () => true, () => data))) {
+          if (target && ((isScreenedUrl(target) && bodyCarriesFile(payload)) ||
+              isUploadScope(target, 'POST', () => ({}), () => true, () => payload))) {
             markUpload(shape);
             say('warn', 'uncapturable-beacon', { action: 'block' });
             return false;
@@ -5852,7 +6144,7 @@
           }
         }
         say('debug', hasData ? 'not-in-scope' : 'no-body', { action: 'send' });
-        return reflectApply(origSendBeacon, this, arguments);
+        return reflectApply(origSendBeacon, this, args);
       };
     } catch { /* sendBeacon not writable here — nothing to install */ }
   }
@@ -5897,41 +6189,42 @@
       window.fetchLater = function (input, init) {
         if (lockeNotSetUp) return reflectApply(origFetchLater, this, arguments);
         const shape = newShape('fetch-later');
-        let refuse = null;
-        try {
-          const url = resolveUrl(input);
-          fillUrl(shape, url);
-          const reqObj = (typeof input === 'object' && input) ? input : null;
-          const method = (init && init.method) || (reqObj && reqObj.method) || 'GET';
-          shape.method = StrUpper(String(method));
-          const hasBody = () => hasFetchBody(input, init);
-          let headerCache = null;
-          const headersOf = () => (headerCache ??= dataSharingAllowed
-            ? readHeaders(init, reqObj) : readUploadHeaderMarkers(init, reqObj));
-          if (hasBody()) {
-            // isCapturePathUrl — same rule as the beacon hook above, one API
-            // later: unholdable, so unclassifiable, so refused only where the
-            // catalog already says a prompt travels.
-            if (isCapturePathUrl(url)) {
-              shape.scope = SCOPE.AI;
-              refuse = 'uncapturable-deferred-fetch';
-            } else if (url && isUploadScope(url, method, headersOf, hasBody,
-              () => (init != null && 'body' in Object(init) ? init.body : undefined))) {
-              markUpload(shape);
-              refuse = 'uncapturable-deferred-fetch';
-            } else if (!url && pageIsAiSurface()) {
-              // Same rule as the beacon: on a catalog surface, a bodied
-              // request we cannot even address is a "couldn't check" state.
-              refuse = 'scope-unresolvable';
-            }
+        // One snapshot (R15-1), in the two steps `lightFetchCall` describes:
+        // the first look may only refuse; a call that is not refused is
+        // decided again on the shim's own copy of its headers and body, and
+        // that copy is what the browser is handed. A conversion the page's
+        // values make throw is thrown to the page, as the native call would.
+        const light = lightFetchCall(input, init, FETCH_LATER_MEMBERS);
+        const judge = (f) => {
+          fillUrl(shape, f.url);
+          shape.method = StrUpper(f.method);
+          if (!f.hasBody) return null;
+          // isCapturePathUrl — same rule as the beacon hook above, one API
+          // later: unholdable, so unclassifiable, so refused only where the
+          // catalog already says a prompt travels.
+          if (isCapturePathUrl(f.url)) {
+            shape.scope = SCOPE.AI;
+            return 'uncapturable-deferred-fetch';
           }
-        } catch (e) {
-          // Our own scoping threw. We never held anything — refusing is what
-          // committing would mean here — so this follows the fetch hook's
-          // uncommitted branch and passes through.
-          const say = reporter(shape, Date.now());
-          say('debug', 'internal-error-out-of-scope', { action: 'send', detail: clip(e && e.message) });
-          return reflectApply(origFetchLater, this, arguments);
+          if (f.url && isUploadScope(f.url, f.method, () => f.markers, () => true, () => f.body)) {
+            markUpload(shape);
+            return 'uncapturable-deferred-fetch';
+          }
+          // Same rule as the beacon: on a catalog surface, a bodied request we
+          // cannot even address is a "couldn't check" state.
+          if (!f.url && pageIsAiSurface()) return 'scope-unresolvable';
+          return null;
+        };
+        let refuse = null;
+        let scopingError = null;
+        try {
+          refuse = judge(lightFacts(light.info, light.init, light.isRequest,
+            ownProp(light.init, 'headers') ? light.init.headers : undefined, null));
+        } catch (e) { scopingError = e; }
+        let call = null;
+        if (!refuse) {
+          call = completeLight(light, true);
+          try { refuse = judge(call.facts); } catch (e) { scopingError = e; }
         }
         const say = reporter(shape, Date.now());
         if (refuse) {
@@ -5941,8 +6234,12 @@
           say('warn', dReason, { action: 'block', ...(dReason !== refuse ? { cause: refuse } : {}) });
           throw new TypeError(blockMessage(dReason, null));
         }
-        say('debug', 'not-in-scope', { action: 'send' });
-        return reflectApply(origFetchLater, this, arguments);
+        // Our own scoping threw: we never held anything, so this follows the
+        // fetch hook's uncommitted branch and sends, but the snapshot, never
+        // the page's arguments.
+        if (scopingError) say('debug', 'internal-error-out-of-scope', { action: 'send', detail: clip(scopingError && scopingError.message) });
+        else say('debug', 'not-in-scope', { action: 'send' });
+        return reflectApply(origFetchLater, this, call.args);
       };
     } catch { /* fetchLater not writable here — nothing to install */ }
   }
@@ -6028,7 +6325,11 @@
     // A synchronous copy of what the page sent: a native socket copies the
     // bytes at send() time, so a buffer the page reuses afterwards must not
     // change what we screen or release. A Blob is immutable and is read later.
+    // A view on a SharedArrayBuffer is refused with the browser's own error.
     const wsSnapshot = (data) => {
+      if (IsView(data) && !brandBuffer(ViewBuffer(data))) {
+        throw new TypeError("Failed to execute 'send' on 'WebSocket': The provided ArrayBufferView value must not be shared.");
+      }
       if (brandBuffer(data)) {
         const bytes = new Uint8Array(ByteLength(data));
         TaSet(bytes, new Uint8Array(data));
@@ -6045,8 +6346,9 @@
       return { text, bytes, blob: null, size: TaByteLength(bytes) };
     };
 
-    // What an allow releases: the page's own value for text and Blob frames,
-    // the snapshot for buffers (see wsSnapshot).
+    // What an allow releases: the snapshot (see wsSnapshot). For a text frame
+    // that is the string `String()` made of the page's value once; for a Blob,
+    // the Blob; for a buffer, the copy.
     const wsOriginal = (snap) => (snap.text !== null ? snap.text : (snap.blob || TaBuffer(snap.bytes)));
 
     const wsDomError = (name, message) => {
@@ -6169,12 +6471,17 @@
       // platform's own answers, untouched.
       if (ready !== WS_OPEN || arguments.length === 0) return reflectApply(origWsSend, this, arguments);
       const queued = st !== null && st.queue.length > 0;
+      // The frame, read ONCE (R15-1): a buffer or view is copied, a Blob kept
+      // (its bytes cannot change), anything else converted with `String()`
+      // once. Every branch below decides on this snapshot and sends it, never
+      // `data`: an object whose `toString` answered "" (so: nothing to screen)
+      // and then "BLOCKME" used to be passed to the browser as itself. A
+      // conversion that throws throws to the page, as the native send would.
+      const snap = wsSnapshot(data);
       let decision = null;
-      let snap = null;
       try {
         let url = null;
         try { url = wsHttpUrl(this); } catch { url = null; }
-        snap = wsSnapshot(data);
         if (lockeNotSetUp) {
           // Not set up: nothing to screen. `decision` stays null, so the frame
           // goes out directly, or behind any frames already queued, in order.
@@ -6209,11 +6516,11 @@
         debug('internal-error-out-of-scope', { via: 'websocket', action: 'send', detail: clip(e && e.message) });
         decision = null;
       }
-      if (decision === null && !queued) return reflectApply(origWsSend, this, arguments);
+      if (decision === null && !queued) return reflectApply(origWsSend, this, [wsOriginal(snap)]);
       st = st || wsStateOf(this);
       const item = {
-        size: snap ? snap.size : 0,
-        decision: decision || resolved(rec({ action: 'send', payload: snap ? wsOriginal(snap) : data }))
+        size: snap.size,
+        decision: decision || resolved(rec({ action: 'send', payload: wsOriginal(snap) }))
       };
       ArrPush(st.queue, item);
       st.queuedBytes += item.size;
