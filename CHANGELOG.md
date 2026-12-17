@@ -22,7 +22,8 @@ strict SemVer.
   a locked PC counts); every other start reloads nothing. Only a tab whose page
   script does not answer a ping is reloaded, and only once per browser session
   (the list is kept in session storage, so a restart of the worker does not
-  reload it again). The real value of `private_allowed` is sent only after the
+  reload it again; an extension reload or update clears it). The real value of
+  `private_allowed` is sent only after the
   check has finished clean. **No permission was added**: the extension never
   reads a tab's address, and `tests/manifest.test.js` pins every build's
   permissions to what they were before the check. A page the browser will not

@@ -548,7 +548,8 @@ verdict means no send. The residuals we accept and document:
     was refused is not asked for again for five minutes.
   - *Once per tab.* Which tabs were already reloaded is kept by tab id in
     session storage, which survives the worker sleeping and is forgotten when
-    the browser closes. A restart of the worker reloads nothing.
+    the browser closes or the extension itself is reloaded or updated. A
+    restart of the worker reloads nothing.
   - *No address, no permission.* The extension never reads a tab's address,
     title or icon, and the manifest asks for nothing it did not ask for
     before. That is why it works from what changed, not from which sites a tab
