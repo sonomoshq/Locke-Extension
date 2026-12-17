@@ -1,151 +1,169 @@
 // Copyright © 2026 Sonomos, Inc. All rights reserved.
 //
-// The tab sweep: "does every open tab that should have our page script have
-// one?" It runs when the background worker starts, before the extension says
-// it is live with private windows allowed (shared/extension-live.js).
+// The tab sweep: "does every open tab that can have NO page script have one?"
+// It runs when the background worker starts, before the extension says it is
+// live with private windows allowed (shared/extension-live.js). WHICH tabs it
+// looks at is decided by shared/tab-plan.js from the kind of start; this file
+// does the looking.
 //
 // WHY. A browser puts an extension's content scripts into a page only when the
 // page LOADS. A tab that was already open when the extension arrived (a fresh
-// profile before the force-install finished, an update that orphaned the old
-// scripts, a private window opened before "Allow in Incognito" was ticked) has
-// no page script. Its fetch, XHR and WebSocket are untouched, so a prompt
-// typed there leaves unscreened. On a team-locked PC the Locke proxy hands a
-// browser's AI traffic to this extension once the extension says it is live
-// and allowed in private windows, so at that moment such a tab is a hole
-// (review finding R14-1).
+// profile before the force-install finished; a private window opened before
+// "Allow in Incognito" was ticked) has no page script. Its fetch, XHR and
+// WebSocket are untouched, so a prompt typed there leaves unscreened. On a
+// team-locked PC the Locke proxy hands a browser's AI traffic to this extension
+// once the extension says it is live and allowed in private windows, so at that
+// moment such a tab is a hole (review finding R14-1).
 //
-// WHAT IT DOES. For every open tab (every window, private ones included when
-// the extension is allowed there):
-//   - a tab on a page we do not screen (not http/https, a Sonomos site, a site
-//     the user or an admin switched off) is left alone;
-//   - a tab with no document yet (discarded, "unloaded") is left alone: it has
-//     nothing to protect, and it loads fresh, with our scripts, when it wakes;
+// WHAT IT NEEDS NO PERMISSION FOR. It never reads a tab's address. The browser
+// hands an extension without the `tabs` permission, for every tab, the id,
+// whether it is private, whether it is loading, and whether it was discarded;
+// that is all this file uses. Pinging and reloading need no permission either.
+//
+// WHAT IT DOES, for each CANDIDATE tab (the caller says which tabs are
+// candidates; a private-only plan looks at private tabs only):
+//   - a discarded ("unloaded") tab is left alone: it has no page, and it loads
+//     fresh, with our scripts, when it wakes;
 //   - a tab still loading is waited for, a little;
-//   - the top frame is pinged with this run's id. A live script from this very
-//     extension answers with the same id: nothing to do;
-//   - a tab that does not answer is RELOADED, once, and pinged again. (We do
-//     not inject: a page that is already running has run its own scripts and
-//     may hold the untouched `fetch`, so only a new load puts our script
-//     first.)
-// Only when every such tab ended up with a live script does the sweep say so.
+//   - the top frame is pinged. A live script of this extension answers: nothing
+//     to do. The answer does not depend on which worker run asks (the script
+//     echoes whatever id it is sent), so a script that is alive answers after
+//     any number of worker sleeps and an ordinary wake reloads nothing;
+//   - a tab that does not answer is RELOADED, once. (We do not inject: a page
+//     that is already running has run its own scripts and may hold the
+//     untouched `fetch`, so only a new load puts our script first.) Then the
+//     sweep checks that the page really did load again, and pings again.
+//
+// THREE ENDINGS FOR A TAB THAT WAS SILENT.
+//   1. It answers after the reload: it had no script, now it has one.
+//   2. The reload never happened. The usual cause is a page's own "leave this
+//      page?" prompt that the member answered No to. The tab still has no
+//      script, so this FAILS CLOSED (the sweep is not clean). We do not ask
+//      again for five minutes, so a prompt is not shown over and over.
+//   3. The page loaded again and is STILL silent. Without the tab's address we
+//      cannot tell a page the browser will not run scripts in (settings pages,
+//      the new-tab page, a store page, an error page) from a page whose script
+//      failed to start. We accept it, ON ONE CONDITION: some tab in this
+//      browser has shown that our scripts do run (a candidate that answered or
+//      answered after its reload, or, failing that, any other open tab that
+//      answers a ping). That is the evidence that the silent page is one the
+//      browser refuses, not a browser that runs our scripts nowhere (a site
+//      access setting that waits for a click, say). With no such evidence the
+//      sweep is not clean, and it asks again later, so a profile whose only tab
+//      is the new-tab page says `private_allowed: false` until a page that can
+//      be scripted has loaded. An accepted tab's id is remembered for this
+//      browser session (never reloaded again); the worker re-pings remembered
+//      tabs on its beat and forgets one that answers or closes.
 //
 // FAIL CLOSED. The sweep reports `ok: false` (and the extension then reports
 // `private_allowed: false`, so the proxy keeps screening the browser itself)
-// when it could not list the tabs, when it could not read any tab's address,
-// when a reload failed, when a tab was still silent after its reload, when a
-// tab was still loading after the wait, or when it ran out of time. A tab that
-// stayed silent after a reload is remembered by id and address and is not
-// reloaded again; it keeps the sweep "not ok" until it navigates or closes.
-// That is the price of a page the browser will not run scripts in (a PDF
-// viewer, a store page): AI sites then go through the proxy's own screening
-// instead of being handed to the extension.
+// when the tabs could not be listed, when a reload failed or was declined, when
+// a tab was still loading after the wait, when tabs were silent and nothing at
+// all showed that our scripts run in this browser, or when it ran out of time.
 //
 // WHAT IT DOES NOT DO.
-//   - Frames. Only the top frame of each tab is pinged. A screened site inside
-//     an iframe of a page that was already open is not checked, and the
-//     extension has no way to list frames without another permission.
-//   - History. A page frozen in the browser's back/forward cache before the
-//     extension arrived comes back without our script when the member goes
-//     Back to it. The worker cannot see those pages.
-//   - Tabs the extension cannot see: a private window the extension is not
-//     allowed in (then the extension says `private_allowed: false` anyway).
-//
-// The address of a tab is read only to decide whether to reload it. It is not
-// stored, logged or sent anywhere.
+//   - Frames. Only the top frame of each tab is pinged.
+//   - History. A page frozen in the back/forward cache before the extension
+//     arrived comes back without our script when the member goes Back to it.
+//   - A tab nobody asked about: see shared/tab-plan.js for which starts sweep.
 //
 // Everything outside the logic (the tab list, the ping, the reload, the clock,
-// the scope rule) is injected, so tests drive it without a browser.
+// the remembered ids) is injected, so tests drive it without a browser.
 
 import {
-  hostMatches,
   TAB_SWEEP_CONCURRENCY,
   TAB_SWEEP_DEADLINE_MS,
+  TAB_SWEEP_DECLINE_COOLDOWN_MS,
   TAB_SWEEP_LOAD_WAIT_MS,
   TAB_SWEEP_PING_GAP_MS,
-  TAB_SWEEP_PING_TRIES
+  TAB_SWEEP_PING_TRIES,
+  TAB_SWEEP_RELOAD_SEEN_MS
 } from './constants.js';
 
 const sleepDefault = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-// "Is this page one the shim screens?" The same rule the shim applies
-// (content/shim.js isScreenedHost): every http(s) page is screened except
-// Sonomos's own sites, a site the Locke app switched off for this browser
-// (`disabledHosts`), and a provider an organisation's policy took out of the
-// list (`allowedProviders`, which is empty for "no restriction"). `providers`
-// is the catalog's host -> provider id map; a host it cannot place stays in
-// scope, as in the shim.
-export function buildScope({ disabledHosts = [], allowedProviders = [], providers = {} } = {}) {
-  const disabled = Array.isArray(disabledHosts) ? disabledHosts.filter((h) => typeof h === 'string') : [];
-  const allowed = Array.isArray(allowedProviders) && allowedProviders.length > 0 ? allowedProviders : null;
-  const known = Object.entries(providers || {});
-  const providerOf = (host) => {
-    let best = null;
-    for (const [entry, id] of known) {
-      if (host === entry || host.endsWith(`.${entry}`)) {
-        if (!best || entry.length > best.entry.length) best = { entry, id };
-      }
-    }
-    return best ? best.id : null;
-  };
-  return (url) => {
-    let parsed;
-    try { parsed = new URL(String(url)); } catch { return false; }
-    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
-    const host = parsed.hostname.replace(/\.+$/, '').toLowerCase();
-    if (host === '') return false;
-    if (host === 'sonomos.ai' || host.endsWith('.sonomos.ai')) return false;
-    if (disabled.some((entry) => hostMatches(entry, host))) return false;
-    if (allowed) {
-      const id = providerOf(host);
-      if (id !== null && !allowed.includes(id)) return false;
-    }
-    return true;
-  };
-}
+const OUTCOMES = [
+  'alive', 'reloaded', 'discarded', 'gone', 'silent-after-reload', 'known-silent',
+  'still-loading', 'reload-failed', 'reload-declined'
+];
+const DIRTY = ['still-loading', 'reload-failed', 'reload-declined'];
+// How many other tabs are pinged, at most, to find proof that our scripts run.
+const EVIDENCE_MAX_TABS = 30;
 
 export function createTabSweep({
-  runId,                 // string: this worker start's id, echoed by live scripts
-  listTabs,              // async () => [{ id, url, pendingUrl, status, discarded }]; throws if it cannot
+  runId,                 // string: an id for the pings this worker start sends
+  listTabs,              // async () => [{ id, incognito, status, discarded }]; throws if it cannot
   getTab,                // async (id) => the same shape, or null when the tab is gone
-  readScope,             // async () => (url: string) => boolean ("is this page screened?")
-  ping,                  // async (id) => the reply, or throws when nothing answers
+  ping,                  // async (id, runId) => the reply, or throws when nothing answers
   reload,                // async (id) => void; throws when the reload fails
+  watchLoads = null,     // () => { saw(id, sinceMs) => boolean, stop() } | null: tabs seen starting to load
+  loadMemory = async () => ({}), // async () => { silent: ids, declined: { id: askedAt } } kept for the browser session
+  saveMemory = async () => {},   // async ({ silent, declined }) => void
   sleep = sleepDefault,
   now = Date.now,
   setTimer = setTimeout,
   clearTimer = clearTimeout,
   deadlineMs = TAB_SWEEP_DEADLINE_MS,
   loadWaitMs = TAB_SWEEP_LOAD_WAIT_MS,
+  reloadSeenMs = TAB_SWEEP_RELOAD_SEEN_MS,
+  declineCooldownMs = TAB_SWEEP_DECLINE_COOLDOWN_MS,
   pingTries = TAB_SWEEP_PING_TRIES,
   pingGapMs = TAB_SWEEP_PING_GAP_MS,
   concurrency = TAB_SWEEP_CONCURRENCY,
   log = () => {}
 }) {
-  // Tabs reloaded once that still did not answer: id -> address at the time.
-  const stuck = new Map();
+  // What this sweep has already done to which tab, kept for the browser
+  // session by `loadMemory` / `saveMemory` (session storage in the worker, so it
+  // survives worker sleeps and is gone when the browser closes, like the tab
+  // ids): `silent` is tabs reloaded once that were still silent; `declined` is
+  // tabs whose reload we asked for and never saw happen, with when we asked.
+  // A tab that appears in either is not reloaded again (a declined one only
+  // after the cool-down), so one worker start after another never reloads the
+  // same tab twice.
+  let silent = null;           // Set<number>, loaded lazily
+  let declined = null;         // Map<number, number>
   let running = null;
 
-  const parse = (url) => {
-    try { return new URL(String(url)); } catch { return null; }
-  };
+  async function memory() {
+    if (silent) return;
+    let got = {};
+    try { got = (await loadMemory()) || {}; } catch { got = {}; }
+    silent = new Set(Array.isArray(got.silent) ? got.silent.filter((n) => Number.isInteger(n)) : []);
+    declined = new Map();
+    if (got.declined && typeof got.declined === 'object') {
+      for (const [k, v] of Object.entries(got.declined)) {
+        const id = Number(k);
+        if (Number.isInteger(id) && Number.isFinite(v)) declined.set(id, v);
+      }
+    }
+  }
 
-  // Did a live script from THIS run answer? A reply that is not exactly ours
-  // (no reply, someone else's id, a stale one) is "no".
-  async function alive(id) {
-    for (let i = 0; i < pingTries; i += 1) {
+  async function silentSet() { await memory(); return silent; }
+
+  async function remember() {
+    try {
+      await memory();
+      await saveMemory({ silent: [...silent], declined: Object.fromEntries(declined) });
+    } catch { /* unsaved memory only costs a second look */ }
+  }
+
+  // Did a live script answer? Any well-formed `ok` reply counts, from whichever
+  // run: what matters is that THIS extension load has a script in that tab.
+  async function alive(id, tries = pingTries) {
+    for (let i = 0; i < tries; i += 1) {
       try {
-        const reply = await ping(id);
-        if (reply && reply.ok === true && reply.run === runId) return true;
+        const reply = await ping(id, runId);
+        if (reply && reply.ok === true) return true;
       } catch { /* nobody there (yet) */ }
-      if (i + 1 < pingTries) await sleep(pingGapMs);
+      if (i + 1 < tries) await sleep(pingGapMs);
     }
     return false;
   }
 
   // Is this tab really closed? `getTab` saying "no such tab" is not enough: a
-  // browser can list a tab it will not let us get or reload (a window the
-  // extension API does not reach), and treating that as "closed" would wave an
-  // unhooked tab through. It is gone only if a fresh listing no longer has it.
+  // browser can list a tab it will not let us get or reload, and treating that
+  // as "closed" would wave an unhooked tab through. It is gone only if a fresh
+  // listing no longer has it.
   async function isGone(id) {
     let tab = null;
     try { tab = await getTab(id); } catch { tab = null; }
@@ -158,7 +176,7 @@ export function createTabSweep({
     }
   }
 
-  // Wait for a loading tab: 'complete', 'gone' or 'timeout'.
+  // Wait for a loading tab: 'complete', 'gone', 'unreachable' or 'timeout'.
   async function settle(id) {
     const end = now() + loadWaitMs;
     for (;;) {
@@ -171,60 +189,85 @@ export function createTabSweep({
     }
   }
 
-  // One tab -> one outcome word.
-  async function check(tab, inScope) {
-    const first = tab.url || tab.pendingUrl;
-    if (!first) return 'no-address';
-    const parsedFirst = parse(first);
-    if (!parsedFirst || (parsedFirst.protocol !== 'http:' && parsedFirst.protocol !== 'https:')) return 'not-web';
-    if (!inScope(first)) return 'not-screened';
+  // After a reload was asked for: did the tab really start loading again?
+  async function sawReload(id, since, watch) {
+    const end = now() + reloadSeenMs;
+    for (;;) {
+      let heard = false;
+      try { heard = !!watch && watch.saw(id, since) === true; } catch { heard = false; }
+      if (heard) return true;
+      let tab = null;
+      try { tab = await getTab(id); } catch { tab = null; }
+      if (tab && tab.status === 'loading') return true;
+      if (now() >= end) return false;
+      await sleep(50);
+    }
+  }
+
+  // One candidate tab -> one outcome word.
+  async function check(tab, watch) {
+    const id = tab.id;
     if (tab.discarded === true || tab.status === 'unloaded') return 'discarded';
 
-    let current = tab;
     if (tab.status === 'loading') {
-      const settled = await settle(tab.id);
+      const settled = await settle(id);
       if (settled === 'gone') return 'gone';
       if (settled === 'unreachable') return 'reload-failed';
       if (settled === 'timeout') return 'still-loading';
-      let fresh = null;
-      try { fresh = await getTab(tab.id); } catch { fresh = null; }
-      if (!fresh) return (await isGone(tab.id)) ? 'gone' : 'reload-failed';
-      current = fresh;
-      const address = current.url || current.pendingUrl;
-      const parsed = address ? parse(address) : null;
-      if (!parsed || (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')) return 'not-web';
-      if (!inScope(address)) return 'not-screened';
-      if (current.discarded === true || current.status === 'unloaded') return 'discarded';
     }
-    const address = current.url || current.pendingUrl;
 
-    if (await alive(tab.id)) { stuck.delete(tab.id); return 'alive'; }
-    if (stuck.get(tab.id) === address) return 'still-silent';
+    const known = await silentSet();
+    if (await alive(id)) {
+      const forgot = known.delete(id) | declined.delete(id);
+      if (forgot) await remember();
+      return 'alive';
+    }
+    if (known.has(id)) return 'known-silent';
 
+    const askedAt = declined.get(id);
+    if (askedAt !== undefined && now() - askedAt < declineCooldownMs) return 'reload-declined';
+
+    // Written down BEFORE the reload is asked for, so that a worker that sleeps
+    // right now still knows this tab was reloaded (it never gets a second one
+    // inside the cool-down).
+    declined.set(id, now());
+    await remember();
+    const since = now();
     try {
-      await reload(tab.id);
+      await reload(id);
     } catch {
       // A tab that closed while we looked at it is not a failure; one the
       // browser still lists but will not reload is.
-      return (await isGone(tab.id)) ? 'gone' : 'reload-failed';
+      declined.delete(id);
+      await remember();
+      return (await isGone(id)) ? 'gone' : 'reload-failed';
     }
-    const settled = await settle(tab.id);
+    if (!(await sawReload(id, since, watch))) {
+      if (await isGone(id)) { declined.delete(id); await remember(); return 'gone'; }
+      return 'reload-declined';
+    }
+    declined.delete(id);
+    await remember();
+
+    const settled = await settle(id);
     if (settled === 'gone') return 'gone';
     if (settled === 'unreachable') return 'reload-failed';
     if (settled === 'timeout') return 'still-loading';
-    if (await alive(tab.id)) { stuck.delete(tab.id); return 'reloaded'; }
+    if (await alive(id)) return 'reloaded';
     let after = null;
-    try { after = await getTab(tab.id); } catch { after = null; }
-    if (!after) return (await isGone(tab.id)) ? 'gone' : 'reload-failed';
-    stuck.set(tab.id, after.url || after.pendingUrl || address);
-    return 'still-silent';
+    try { after = await getTab(id); } catch { after = null; }
+    if (!after && await isGone(id)) return 'gone';
+    known.add(id);
+    await remember();
+    return 'silent-after-reload';
   }
 
-  async function run() {
-    const counts = {
-      alive: 0, reloaded: 0, discarded: 0, 'not-screened': 0, 'not-web': 0, 'no-address': 0, gone: 0,
-      'still-loading': 0, 'still-silent': 0, 'reload-failed': 0
-    };
+  async function run(plan) {
+    const counts = Object.fromEntries(OUTCOMES.map((o) => [o, 0]));
+    const all = !!(plan && plan.allTabs);
+    const privateOnly = !all && !!(plan && plan.privateTabs);
+    if (!all && !privateOnly) return { ok: true, reason: 'nothing-to-do', counts };
+
     let tabs;
     try {
       tabs = await listTabs();
@@ -233,54 +276,72 @@ export function createTabSweep({
     }
     if (!Array.isArray(tabs)) return { ok: false, reason: 'cannot-list-tabs', counts };
 
-    // A browser that withholds tab addresses (no permission to read them)
-    // returns tabs with none. That is not "nothing to do"; it is "cannot see".
-    const withAddress = tabs.filter((t) => t && (t.url || t.pendingUrl));
-    if (tabs.length > 0 && withAddress.length === 0) {
-      return { ok: false, reason: 'cannot-read-tab-addresses', counts };
-    }
+    const queue = tabs.filter((t) => t && t.id !== undefined && t.id !== null && (all || t.incognito === true));
 
-    let inScope;
+    // Forget remembered ids of tabs that are no longer open.
+    const known = await silentSet();
+    const open = new Set(tabs.filter((t) => t && t.id !== undefined).map((t) => t.id));
+    let pruned = false;
+    for (const id of [...known]) if (!open.has(id)) { known.delete(id); pruned = true; }
+    for (const id of [...declined.keys()]) if (!open.has(id)) { declined.delete(id); pruned = true; }
+    if (pruned) await remember();
+
+    let watch = null;
+    try { watch = watchLoads ? watchLoads() : null; } catch { watch = null; }
     try {
-      inScope = await readScope();
-    } catch {
-      // The scope could not be read: treat every web page as screened, which
-      // can cost a needless reload but never a missed one.
-      inScope = (url) => {
-        const parsed = parse(url);
-        return !!parsed && (parsed.protocol === 'http:' || parsed.protocol === 'https:');
+      let next = 0;
+      const worker = async () => {
+        while (next < queue.length) {
+          const tab = queue[next]; next += 1;
+          let outcome;
+          try { outcome = await check(tab, watch); } catch { outcome = 'reload-failed'; }
+          counts[outcome] += 1;
+        }
       };
+      const lanes = [];
+      for (let i = 0; i < Math.max(1, Math.min(concurrency, queue.length)); i += 1) lanes.push(worker());
+      await Promise.all(lanes);
+    } finally {
+      try { watch?.stop?.(); } catch { /* nothing to stop */ }
     }
 
-    const live = new Set(tabs.filter((t) => t && t.id !== undefined).map((t) => t.id));
-    for (const id of [...stuck.keys()]) if (!live.has(id)) stuck.delete(id);
-
-    const queue = tabs.filter((t) => t && t.id !== undefined && t.id !== null);
-    let next = 0;
-    const worker = async () => {
-      while (next < queue.length) {
-        const tab = queue[next]; next += 1;
-        let outcome;
-        try { outcome = await check(tab, inScope); } catch { outcome = 'reload-failed'; }
-        counts[outcome] += 1;
-      }
-    };
-    const lanes = [];
-    for (let i = 0; i < Math.max(1, Math.min(concurrency, queue.length)); i += 1) lanes.push(worker());
-    await Promise.all(lanes);
-
-    const bad = counts['still-loading'] + counts['still-silent'] + counts['reload-failed'];
+    const bad = DIRTY.reduce((n, o) => n + counts[o], 0);
+    const quiet = counts['silent-after-reload'] + counts['known-silent'];
+    let proof = counts.alive + counts.reloaded > 0;
+    if (bad === 0 && quiet > 0 && !proof) {
+      const taken = new Set(queue.map((t) => t.id));
+      proof = await someTabAnswers(tabs.filter((t) => t && t.id !== undefined && t.id !== null && !taken.has(t.id) && t.discarded !== true && t.status !== 'unloaded'));
+    }
+    const noProof = bad === 0 && quiet > 0 && !proof;
     return {
-      ok: bad === 0,
-      reason: bad === 0 ? 'done' : (counts['reload-failed'] > 0 ? 'reload-failed' : (counts['still-silent'] > 0 ? 'still-silent' : 'still-loading')),
-      counts
+      ok: bad === 0 && !noProof,
+      reason: noProof ? 'no-script-seen' : (bad === 0 ? 'done' : DIRTY.find((o) => counts[o] > 0)),
+      counts: { ...counts, candidates: queue.length }
     };
   }
 
+  // Does ANY of these tabs answer a ping? One try each, a few at a time, and it
+  // stops at the first yes. Pings only: nothing is reloaded for this.
+  async function someTabAnswers(others) {
+    const list = others.slice(0, EVIDENCE_MAX_TABS);
+    let found = false;
+    let next = 0;
+    const lane = async () => {
+      while (!found && next < list.length) {
+        const tab = list[next]; next += 1;
+        if (await alive(tab.id, 1)) found = true;
+      }
+    };
+    const lanes = [];
+    for (let i = 0; i < Math.max(1, Math.min(concurrency, list.length)); i += 1) lanes.push(lane());
+    await Promise.all(lanes);
+    return found;
+  }
+
   // One sweep at a time; a caller that arrives meanwhile gets the same answer.
-  function sweep() {
+  function sweep(plan) {
     if (running) return running;
-    const work = run();
+    const work = run(plan);
     const timeout = new Promise((resolve) => {
       const timer = setTimer(() => resolve({ ok: false, reason: 'deadline', counts: {} }), deadlineMs);
       try { timer?.unref?.(); } catch { /* not a Node timer */ }
@@ -295,5 +356,25 @@ export function createTabSweep({
     return running;
   }
 
-  return { sweep };
+  // Ping the tabs remembered as silent after a reload, once each, and forget one
+  // that answers or has closed. It never changes what the extension says: a
+  // silent page cannot be told apart from a page the browser will not script
+  // (above), so this only keeps the list honest and cheap. It never reloads.
+  async function recheck() {
+    const known = await silentSet();
+    const checked = known.size;
+    if (checked === 0) return { checked: 0, answered: 0, closed: 0 };
+    let answered = 0;
+    let closed = 0;
+    for (const id of [...known]) {
+      if (await alive(id, 1)) { known.delete(id); answered += 1; continue; }
+      let tab = null;
+      try { tab = await getTab(id); } catch { tab = null; }
+      if (!tab && await isGone(id)) { known.delete(id); closed += 1; }
+    }
+    if (answered > 0 || closed > 0) await remember();
+    return { checked, answered, closed };
+  }
+
+  return { sweep, recheck };
 }

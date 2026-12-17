@@ -498,125 +498,175 @@ test('extension-live: a message sent for another reason re-arms the beat; closin
   assert.equal(clock.pending(), 0, 'stop() leaves nothing behind');
 });
 
-// ── the tab sweep gate (R14-1) ─────────────────────────────────────
+// ── the tab sweep gate (R14-1, R15-2) ──────────────────────────────
 //
-// `private_allowed: true` is only said after every open tab on a screened site
-// has been checked for a live page script (shared/tab-sweep.js). Nothing is
-// sent, and no port is opened, until the sweep has finished; a sweep that did
-// not come back clean makes the message say false.
+// On a TEAM-LOCKED PC, `private_allowed: true` is only said after the tabs that
+// can have no page script have been swept (shared/tab-plan.js,
+// shared/tab-sweep.js). The helper's ack says whether the PC is locked, so: the
+// port opens, the first message says false if a sweep could be owed, the ack
+// comes, only `team_locked: true` lets a sweep run, and then the true value is
+// sent. No ack, `false`, or no field: no sweep, and the answer is the browser's.
 
-function makeGated({ allowed = true, consent = true, gate } = {}) {
-  const host = makeHost();
+function makeGated({ allowed = true, consent = true, ack = { team_locked: true }, gate, nothingOwed = async () => false } = {}) {
+  const state = { allowed, consent, gateCalls: [], owedCalls: 0, events: [], ack };
+  const host = makeHost({
+    reply: () => (state.ack === null ? undefined : { type: 'extension-live-ack', v: 1, ...state.ack })
+  });
   const clock = makeClock();
-  const state = { allowed, consent, gateCalls: 0, events: [] };
   const live = createExtensionLive({
     connect: () => { state.events.push('connect'); return host.connect(); },
     readPrivateAllowed: async () => state.allowed,
     mayTalk: async () => state.consent,
-    gate: async () => { state.gateCalls += 1; state.events.push('gate-start'); const r = await gate(state); state.events.push('gate-end'); return r; },
+    nothingOwed: async () => { state.owedCalls += 1; return nothingOwed(state); },
+    gate: async (info) => { state.gateCalls.push(info); state.events.push('gate-start'); const r = await (gate ? gate(state, info) : true); state.events.push('gate-end'); return r; },
     now: clock.now,
     setTimer: (fn, ms) => clock.setTimer(fn, ms),
     clearTimer: (h) => clock.clearTimer(h)
   });
   return { live, host, clock, state };
 }
+const says = (port) => sentOn(port).map((m) => m.private_allowed);
 
-test('tab sweep gate: no port is opened and nothing is sent until the sweep has finished', async () => {
+test('tab sweep gate: the port opens and says FALSE first; the sweep waits for an ack that says "locked", then the true value follows', async () => {
   let release;
   const waiting = new Promise((resolve) => { release = resolve; });
   const { live, host, state } = makeGated({ gate: () => waiting });
-  const first = live.announce();
+  await live.announce();
   await tick(); await tick();
-  assert.equal(host.connects, 0, 'no port while the sweep runs');
-  assert.deepEqual(state.events, ['gate-start']);
+  assert.deepEqual(says(host.ports[0]), [false], 'the first message says false whatever the browser answered');
+  assert.deepEqual(state.gateCalls, [{ teamLocked: true, privateAllowed: true }], 'the gate runs only after the ack, told the lock answer and the browser\'s');
+  assert.deepEqual(state.events, ['connect', 'gate-start'], 'and never before the port was open');
+  assert.deepEqual(says(host.ports[0]), [false], 'nothing more is said while the sweep runs');
   release(true);
-  await first;
-  assert.deepEqual(state.events, ['gate-start', 'gate-end', 'connect'], 'the port opens only after the sweep ended');
-  assert.deepEqual(host.ports[0].posted, [{ type: 'extension-live', v: 1, private_allowed: true }]);
+  await tick(); await tick();
+  assert.deepEqual(says(host.ports[0]), [false, true], 'the true value is sent after the sweep ended');
 });
 
-test('tab sweep gate: a sweep that is not clean (or throws) makes the message say false, never true', async () => {
+test('tab sweep gate: not locked, or an older Locke (no field): the gate is told so, nothing is swept, and the answer is the browser\'s', async () => {
+  for (const ack of [{ team_locked: false }, {}, { team_locked: 'yes' }]) {
+    const { live, host, state } = makeGated({ ack, gate: async (_s, info) => info.teamLocked !== true });
+    await live.announce(); await tick(); await tick();
+    assert.deepEqual(says(host.ports[0]), [false, true], `ack ${JSON.stringify(ack)}`);
+    assert.equal(state.gateCalls[0].teamLocked, ack.team_locked === false ? false : null);
+  }
+});
+
+test('tab sweep gate: no ack at all: the gate is never asked, nothing is swept, the first message stays the only one', async () => {
+  const { live, host, state } = makeGated({ ack: null });
+  await live.announce(); await tick(); await tick();
+  assert.deepEqual(says(host.ports[0]), [false]);
+  assert.deepEqual(state.gateCalls, []);
+  assert.deepEqual(state.events, ['connect']);
+});
+
+test('tab sweep gate: when no sweep could be owed the first message says the browser\'s answer at once, with no second message', async () => {
+  const { live, host, state } = makeGated({ nothingOwed: async () => true });
+  await live.announce(); await tick(); await tick();
+  assert.deepEqual(says(host.ports[0]), [true], 'true at once: nothing owed whether or not the PC is locked');
+  assert.equal(state.owedCalls, 1);
+  assert.equal(state.gateCalls.length, 1, 'the gate runs once, after the ack (cheap: nothing is left to sweep), and an unchanged answer is not sent again');
+});
+
+test('tab sweep gate: a sweep that is not clean (or throws) keeps the message at false, never true', async () => {
   for (const result of [false, undefined, null, 'yes', 1]) {
     const { live, host } = makeGated({ gate: async () => result });
-    await live.announce();
-    assert.equal(host.ports[0].posted[0].private_allowed, false, `gate said ${String(result)}`);
+    await live.announce(); await tick(); await tick();
+    assert.ok(says(host.ports[0]).every((v) => v === false), `gate said ${String(result)}`);
   }
   const { live, host } = makeGated({ gate: async () => { throw new Error('tabs api gone'); } });
-  await live.announce();
-  assert.equal(host.ports[0].posted[0].private_allowed, false, 'a throwing sweep is "not clean"');
+  await live.announce(); await tick(); await tick();
+  assert.ok(says(host.ports[0]).every((v) => v === false), 'a throwing sweep is "not clean"');
   // The hint logic still sees the browser's own answer (the member can fix THAT).
   assert.equal(live.state().privateAllowed, true);
+  const owed = makeGated({ nothingOwed: async () => { throw new Error('storage gone'); } });
+  await owed.live.announce();
+  assert.deepEqual(says(owed.host.ports[0]).slice(0, 1), [false], 'an unreadable record is "something may be owed"');
 });
 
-test('tab sweep gate: a clean sweep runs once; a dirty one is retried no sooner than 30 s later', async () => {
+test('tab sweep gate: a dirty answer is retried no sooner than 30 s later; a clean one is asked again every run (the gate is cheap once nothing is left to sweep)', async () => {
   let clean = false;
   const { live, host, clock, state } = makeGated({ gate: async () => clean });
+  await live.announce(); await tick(); await tick();
+  assert.equal(state.gateCalls.length, 1);
+  assert.equal(says(host.ports[0]).at(-1), false);
   await live.announce();
-  assert.equal(state.gateCalls, 1);
-  assert.equal(host.ports[0].posted.at(-1).private_allowed, false);
-  await live.announce();
-  assert.equal(state.gateCalls, 1, 'not again within the retry window');
-  assert.equal(host.ports[0].posted.at(-1).private_allowed, false);
+  assert.equal(state.gateCalls.length, 1, 'not again within the retry window');
+  assert.equal(says(host.ports[0]).at(-1), false);
   await clock.advance(31_000);
   clean = true;
   await live.announce();
-  assert.equal(state.gateCalls, 2, 'tried again after the window');
-  assert.equal(host.ports[0].posted.at(-1).private_allowed, true);
+  assert.equal(state.gateCalls.length, 2, 'tried again after the window');
+  assert.equal(says(host.ports[0]).at(-1), true);
+  const before = state.gateCalls.length;
   await live.announce();
   await live.announce();
-  assert.equal(state.gateCalls, 2, 'a clean result is kept for the rest of this start');
-  assert.equal(host.ports[0].posted.at(-1).private_allowed, true);
+  assert.equal(state.gateCalls.length, before + 2, 'asked on every run: the planner answers at once when nothing is left');
+  assert.equal(says(host.ports[0]).at(-1), true);
+  // A gate that turns dirty later (a lock seen again, a sweep that did not finish) takes the answer back.
+  clean = false;
+  await live.announce();
+  assert.equal(says(host.ports[0]).at(-1), false);
 });
 
-test('tab sweep gate: a start that would say false anyway does not sweep (nothing is reloaded for nothing)', async () => {
-  const { live, host, state } = makeGated({ allowed: false, gate: async () => true });
-  await live.announce();
-  assert.equal(state.gateCalls, 0);
-  assert.equal(host.ports[0].posted[0].private_allowed, false);
-  const unreadable = makeGated({ allowed: null, gate: async () => true });
-  await unreadable.live.announce();
-  assert.equal(unreadable.state.gateCalls, 0, 'an unreadable answer is "no"');
+test('tab sweep gate: with private windows not allowed the message is false and nothing is asked before the ack; after it the gate may settle the lock (and still cannot make it true)', async () => {
+  for (const allowed of [false, null]) {
+    const { live, host, state } = makeGated({ allowed, gate: async () => true });
+    await live.announce(); await tick(); await tick();
+    assert.equal(state.owedCalls, 0, 'nothingOwed is only asked for a browser that says yes');
+    assert.deepEqual(says(host.ports[0]), [false], `allowed=${allowed}: one message, false, never true`);
+    assert.deepEqual(state.gateCalls, [{ teamLocked: true, privateAllowed: allowed }], 'the gate hears that private windows are not allowed');
+  }
 });
 
-test('tab sweep gate: no data consent means no sweep either', async () => {
-  const { live, host, state } = makeGated({ consent: false, gate: async () => true });
+test('tab sweep gate: no data consent means no port and no sweep', async () => {
+  const { live, host, state } = makeGated({ consent: false });
   await live.announce();
-  assert.equal(state.gateCalls, 0);
   assert.equal(host.connects, 0);
+  assert.deepEqual(state.gateCalls, []);
 });
 
-test('tab sweep gate: the sweep waits until the member allows private windows, then runs before the first true', async () => {
+test('tab sweep gate: the sweep waits until the member allows private windows, then runs after the ack and before the true', async () => {
   const { live, host, state } = makeGated({ allowed: false, gate: async () => true });
-  await live.announce();
-  assert.equal(host.ports[0].posted.at(-1).private_allowed, false);
-  assert.equal(state.gateCalls, 0);
+  await live.announce(); await tick();
+  assert.deepEqual(says(host.ports[0]), [false]);
+  assert.equal(state.gateCalls.at(-1).privateAllowed, false, 'the gate only hears that it is not allowed (it may settle the lock)');
   state.allowed = true;
-  state.events.length = 0;
-  await live.announce();
-  assert.deepEqual(state.events, ['gate-start', 'gate-end'], 'swept before saying true');
-  assert.equal(host.ports[0].posted.at(-1).private_allowed, true);
+  await live.announce(); await tick(); await tick();
+  assert.deepEqual(state.gateCalls, [{ teamLocked: true, privateAllowed: false }, { teamLocked: true, privateAllowed: true }],
+    'the lock newly seen is settled while private windows are off; the private tabs after they are allowed');
+  assert.deepEqual(says(host.ports[0]), [false, true]);
 });
 
-test('tab sweep gate: a new start is a new module instance, so it sweeps again', async () => {
+test('tab sweep gate: a lock answer that changes on a port is acted on (a PC locked while the browser was open)', async () => {
+  const { live, host, state } = makeGated({ ack: { team_locked: false }, gate: async () => true });
+  await live.announce(); await tick(); await tick();
+  assert.deepEqual(state.gateCalls.map((g) => g.teamLocked), [false]);
+  state.ack = { team_locked: true };
+  await live.announce(); await tick(); await tick();
+  assert.equal(state.gateCalls.at(-1).teamLocked, true, 'the gate hears the new answer');
+});
+
+test('tab sweep gate: a new start is a new module instance, so it asks the gate again', async () => {
   const a = makeGated({ gate: async () => true });
-  await a.live.announce();
+  await a.live.announce(); await tick(); await tick();
   const b = makeGated({ gate: async () => true });
-  await b.live.announce();
-  assert.equal(a.state.gateCalls, 1);
-  assert.equal(b.state.gateCalls, 1);
+  await b.live.announce(); await tick(); await tick();
+  assert.equal(a.state.gateCalls.length, 1);
+  assert.equal(b.state.gateCalls.length, 1);
 });
 
-test('tab sweep gate: while the host is being backed off nothing is swept (nothing is about to be sent)', async () => {
+test('tab sweep gate: while the host is being backed off nothing is swept and nothing is asked (nothing is about to be sent)', async () => {
   const host = makeHost({ connectThrows: true });
   const clock = makeClock();
   let calls = 0;
   const live = createExtensionLive({
     connect: () => host.connect(), readPrivateAllowed: async () => true, mayTalk: async () => true,
+    nothingOwed: async () => { calls += 1; return false; },
     gate: async () => { calls += 1; return true; },
     now: clock.now, setTimer: (fn, ms) => clock.setTimer(fn, ms), clearTimer: (h) => clock.clearTimer(h)
   });
   await live.announce();      // connect throws: back-off starts
   const before = calls;
-  await live.announce();      // inside the back-off: refused, no sweep
+  await live.announce();      // inside the back-off: refused
   assert.equal(calls, before);
 });

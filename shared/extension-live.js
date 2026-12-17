@@ -44,20 +44,34 @@
 // back, and in that one case the gap can be a little over 25 s but is still
 // about 30 s.
 //
-// THE TAB SWEEP GATE (review R14-1). `private_allowed: true` is a promise that
-// this extension is looking at the browser's pages. A tab that was open before
-// the extension arrived (or before "Allow in Incognito" was ticked) has no page
-// script, because browsers inject content scripts only at page load, and a
-// prompt typed there would leave unscreened. So before the FIRST message of a
-// start that would say `true`, `gate()` runs (shared/tab-sweep.js: ping every
-// open tab on a screened site, reload the ones that do not answer). Nothing is
-// sent until it has finished. If it reports "not clean" (tabs could not be
-// listed, a reload failed, a tab is still silent, it ran out of time), the
-// message says `private_allowed: false`, never `true`, and the gate is tried
-// again no sooner than TAB_SWEEP_RETRY_MS later. A start that would say `false`
-// anyway does not sweep: nothing would be reloaded for a message that hands
-// nothing over. A new worker start has a new gate, so every later start sweeps
-// again.
+// THE TAB SWEEP GATE (review R14-1, R15-2). `private_allowed: true` is a promise
+// that this extension is looking at the browser's pages. A tab that was open
+// before the extension arrived (or before "Allow in Incognito" was ticked) has
+// no page script, because browsers inject content scripts only at page load, and
+// a prompt typed there would leave unscreened. That matters only on a
+// TEAM-LOCKED PC, the one place the proxy hands a browser to the extension, so
+// nothing is swept or reloaded anywhere else. The order on a port:
+//
+//   1. The port opens. If a sweep could be owed (the stored record says the lock
+//      or the private-window answer has not been settled), the first message
+//      says `private_allowed: false`, whatever the browser answered. If nothing
+//      could be owed it says the browser's answer at once. (A browser that says
+//      private windows are not allowed says false anyway.)
+//   2. The host's ack says `team_locked`. Only `true` lets a sweep run
+//      (shared/tab-plan.js decides which tabs, shared/tab-sweep.js pings them
+//      and reloads the silent ones). `false`, a missing field (an older Locke)
+//      or no ack at all: no sweep, no reload, and the message says the browser's
+//      answer truthfully (the proxy only uses it when the PC is locked).
+//   3. When the sweep has finished clean, the message is sent again with the
+//      true value. If it did not finish clean (tabs could not be listed, a
+//      reload was refused or failed, nothing showed our scripts run, it ran out
+//      of time) the message keeps saying `false`, and the sweep is tried again
+//      no sooner than TAB_SWEEP_RETRY_MS later.
+//
+// `gate({ teamLocked, privateAllowed })` is asked on every run that follows an
+// ack, so it must be cheap once nothing is left to sweep. `nothingOwed()` is
+// asked before the first ack of a port, and only when the browser says private
+// windows are allowed.
 //
 // OLD HOSTS. A host from before this message either answers with an error,
 // answers something we do not know, or exits. None of that may hurt:
@@ -98,7 +112,8 @@ export function createExtensionLive({
   connect,              // () => native port (ext.runtime.connectNative(host))
   readPrivateAllowed,   // async () => true | false | null (null: could not read)
   mayTalk = async () => true, // async () => boolean — the data-consent gate (screening consent)
-  gate = async () => true,    // async () => boolean — the tab sweep: true only when every tab that needs our page script has it
+  gate = async () => true,    // async ({ teamLocked, privateAllowed }) => boolean — after an ack: the tab sweep. True only when nothing is owed or it ended clean. teamLocked: true | false | null (an ack without the field)
+  nothingOwed = async () => true, // async () => boolean — before any ack: true when no sweep could be owed, so the first message may say the browser's answer
   lastError = () => null,     // () => the browser's native-port error, if any
   onChange = () => {},  // () => void — private_allowed or team_locked changed
   now = Date.now,
@@ -114,9 +129,10 @@ export function createExtensionLive({
   let nextAttemptAt = 0;    // not before this (ms since epoch)
   let retryTimer = null;
   let privateAllowed = null;
-  let reportAllowed = false; // what the wire says: privateAllowed AND the sweep came back clean
-  let gateOk = null;         // null: not run on this start; true: clean; false: not clean
+  let reportAllowed = false; // what the wire says: privateAllowed AND, on a locked PC, the sweep came back clean
+  let gateOk = null;         // null: not run on this start; true: clean; false: last run not clean
   let gateAt = 0;            // when the gate last ran (ms since epoch)
+  let lastPosted = null;     // what the last message on THIS port said (null: nothing yet)
   let teamLocked = null;    // what the CURRENT port's latest ack said; else null
   let told = 'null|null';            // the (privateAllowed, teamLocked) pair onChange last heard
   let chain = Promise.resolve();
@@ -139,6 +155,7 @@ export function createExtensionLive({
     handlers = null;
     acked = false;
     ackedAt = 0;
+    lastPosted = null;
     clearBeat();
     // The lock answer belongs to the port that gave it. A port that is gone
     // says nothing, and "nothing" never shows the hint.
@@ -220,7 +237,9 @@ export function createExtensionLive({
 
   function post() {
     try {
-      port.postMessage(build());
+      const message = build();
+      port.postMessage(message);
+      lastPosted = message.private_allowed;
       armBeat();
       return true;
     } catch {
@@ -251,11 +270,18 @@ export function createExtensionLive({
           // (portEnded). It does NOT clear the strikes: a helper that acks and
           // then dies must not be restarted every couple of seconds.
           if (!acked) ackedAt = now();
+          const wasAcked = acked;
+          const wasLocked = teamLocked;
           acked = true;
           // The LATEST ack decides: a boolean is the answer, anything else
           // (a missing field from an older Locke, a non-boolean) is "not known".
           teamLocked = typeof message.team_locked === 'boolean' ? message.team_locked : null;
           changed();
+          // The first ack of a port tells us whether the PC is locked, which is what
+          // decides whether a sweep runs; a later ack whose answer differs (a PC
+          // that has just been locked) does the same. The message is sent again
+          // only if what it says changes.
+          if (!wasAcked || wasLocked !== teamLocked) void announceAfterAck();
           return;
         }
         // An error, or a reply we do not know: an old host. Leave quietly.
@@ -291,19 +317,35 @@ export function createExtensionLive({
     return post();
   }
 
-  // The sweep, at most once per clean result and not more often than
-  // TAB_SWEEP_RETRY_MS after a dirty one.
+  // The gate, asked on every run that follows an ack and would say `true`, and
+  // not more often than TAB_SWEEP_RETRY_MS after a dirty answer.
   async function passGate() {
-    if (gateOk === true) return true;
     if (gateOk === false && now() - gateAt < TAB_SWEEP_RETRY_MS) return false;
     let ok = false;
-    try { ok = (await gate()) === true; } catch { ok = false; }
+    try { ok = (await gate({ teamLocked, privateAllowed })) === true; } catch { ok = false; }
     gateOk = ok;
     gateAt = now();
     return ok;
   }
 
-  async function run() {
+  // What the next message says. A definite "no" from the browser is `false`.
+  // After an ack the gate decides: on a locked PC it sweeps first (and it also
+  // runs when the browser says private windows are NOT allowed, because the
+  // lock newly seen owes a sweep of the visible tabs; the message is false then
+  // anyway); on any other PC it says yes at once. Before the first ack of this
+  // port the message says yes only if no sweep could be owed.
+  async function decideReport() {
+    if (acked) {
+      const clean = await passGate();
+      return privateAllowed === true && clean;
+    }
+    if (privateAllowed !== true) return false;
+    let none = false;
+    try { none = (await nothingOwed()) === true; } catch { none = false; }
+    return none;
+  }
+
+  async function run(onlyIfChanged = false) {
     try {
       privateAllowed = await readPrivateAllowed();
     } catch {
@@ -322,11 +364,12 @@ export function createExtensionLive({
       nextAttemptAt = 0;
       return false;
     }
-    // Only a message that would say `true` needs the sweep first. It runs
-    // BEFORE anything is posted or the port is opened on this start.
     if (!port && now() < nextAttemptAt) return false; // open() would refuse: nothing is about to be sent
-    reportAllowed = privateAllowed === true ? await passGate() : false;
-    if (port) return post();
+    reportAllowed = await decideReport();
+    if (port) {
+      if (onlyIfChanged && reportAllowed === lastPosted) return true;
+      return post();
+    }
     return open();
   }
 
@@ -334,7 +377,15 @@ export function createExtensionLive({
   // worker wakes, the alarm fires, a permission changes) and two overlapping
   // runs would each open a port.
   function announce() {
-    const next = chain.then(run, run);
+    const next = chain.then(() => run(false), () => run(false));
+    chain = next.catch(() => {});
+    return next.catch(() => false);
+  }
+
+  // After the first ack of a port (or a changed lock answer): decide again, and
+  // send only if the answer is different from the last message.
+  function announceAfterAck() {
+    const next = chain.then(() => run(true), () => run(true));
     chain = next.catch(() => {});
     return next.catch(() => false);
   }

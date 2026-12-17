@@ -22,7 +22,10 @@ const realNow = Date.now.bind(Date);
 Date.now = () => realNow() + clockSkew;
 const proveHealthy = () => { clockSkew += 31_000; };
 
-const store = { local: {}, session: {} };
+// A record of a locked PC whose sweep is settled, so the first message says the
+// browser's answer at once (tests/tab-sweep-worker.test.js covers the tab sweep
+// and the ack-first order, with tabs).
+const store = { local: { tabSweepPlan: { v: 2, lockSeen: true, privateSeen: true } }, session: {} };
 let incognitoAllowed = false;
 let nativeHandler = (payload) => (payload.type === 'extension-live'
   ? { type: 'extension-live-ack', v: 1 }
@@ -83,11 +86,12 @@ globalThis.chrome = {
     }
   },
   extension: { isAllowedIncognitoAccess: async () => incognitoAllowed },
-  // No tabs are open in these tests, so the tab sweep that runs before the
-  // first `private_allowed: true` has nothing to do (tests/tab-sweep-worker.test.js
-  // covers it with tabs).
+  // No tabs are open in these tests, so the tab sweep that runs before a
+  // `private_allowed: true` that follows a newly allowed private window has
+  // nothing to do (tests/tab-sweep-worker.test.js covers it with tabs).
   tabs: {
     create: async () => ({}),
+    onUpdated: { addListener: () => {}, removeListener: () => {} },
     query: async () => [],
     get: async () => { throw new Error('No tab'); },
     sendMessage: async () => { throw new Error('Receiving end does not exist.'); },

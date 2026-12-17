@@ -5,8 +5,9 @@ import { consentIsCurrent, DATA_CONSENT_REQUIRED, isEdgeAddonsCopy, isFirefox, r
 import { detectBrowser, liveBrowserName } from '../shared/browser-info.js';
 import { createExtensionLive } from '../shared/extension-live.js';
 import { checkHealth, classifyLastError, isHostMissing } from '../shared/health-client.js';
-import { WEB_HOSTS, WEB_PROVIDERS } from '../shared/web-surfaces.generated.js';
-import { buildScope, createTabSweep } from '../shared/tab-sweep.js';
+import { WEB_HOSTS } from '../shared/web-surfaces.generated.js';
+import { createTabPlanner } from '../shared/tab-plan.js';
+import { createTabSweep } from '../shared/tab-sweep.js';
 import { installNavigationRules, screenNavigation } from './navigation-screen.js';
 import {
   AUDIT_KEY,
@@ -35,7 +36,9 @@ import {
   FAIL_OPEN_KEY,
   STATE_KEY,
   SETTINGS_KEY,
-  STATUS
+  STATUS,
+  TAB_PLAN_KEY,
+  TAB_SILENT_KEY
 } from '../shared/constants.js';
 import {
   captureFailureToName,
@@ -1040,21 +1043,25 @@ async function liveMayTalk() {
   return consent.granted === true && consentIsCurrent(consent);
 }
 
-// ── The tab sweep (R14-1) ───────────────────────────────────────────
+// ── The tab sweep (R14-1, R15-2) ────────────────────────────────────
 //
 // Browsers inject content scripts only into pages that LOAD after the extension
-// is there. A tab opened before the extension arrived, before an update (which
-// orphans the old scripts) or before "Allow in Incognito" was ticked has no
-// page script, so its prompts would leave unscreened while the proxy has
-// already handed the browser to us. Before the first `extension-live` of a
-// start that would say `private_allowed: true`, every open tab on a screened
-// site is pinged; the ones that do not answer are reloaded. See
-// shared/tab-sweep.js for the rules and what they do not cover.
-//
-// `tabs` is the one permission this needs: without it the browser hides every
-// tab's address from us (verified: with only the content-script match patterns,
-// `tab.url` is empty), and without addresses we cannot tell a screened site
-// from a page we must not reload. We read the address to decide and keep none.
+// is there. A tab that was open before the extension arrived, or before it was
+// allowed in private windows, has no page script, so its prompts would leave
+// unscreened while the proxy has already handed the browser to us. That only
+// matters on a TEAM-LOCKED PC, so nothing is swept or reloaded anywhere else:
+// the sweep runs only after the Locke helper's ack says `team_locked: true`
+// (shared/extension-live.js has the order). Then the tabs that can have no
+// script at all are pinged and the silent ones reloaded, once, before the
+// message that says `private_allowed: true`. WHICH tabs depends only on what
+// changed (shared/tab-plan.js): the lock newly seen (this covers a first install
+// on a locked PC) sweeps every tab, private windows newly allowed sweep the
+// private tabs, and anything else (a browser start, an update, a service-worker
+// wake) sweeps none: a tab orphaned by a reload or update already blocks every
+// screened request. No tab address is read and no permission was added: the
+// browser gives every extension a tab's id, `incognito`, `status` and
+// `discarded`, and `tabs.sendMessage` / `tabs.reload` / `tabs.onUpdated` need
+// nothing extra.
 const SWEEP_RUN_ID = (() => {
   const bytes = new Uint8Array(12);
   crypto.getRandomValues(bytes);
@@ -1062,21 +1069,27 @@ const SWEEP_RUN_ID = (() => {
 })();
 
 const tabView = (t) => ({
-  id: t.id, url: t.url, pendingUrl: t.pendingUrl, status: t.status, discarded: t.discarded
+  id: t.id, incognito: t.incognito === true, status: t.status, discarded: t.discarded
 });
 
-async function readSweepScope() {
-  let disabledHosts = [];
-  try {
-    const got = await ext.storage.local.get(DISABLED_WEB_HOSTS_KEY);
-    if (Array.isArray(got?.[DISABLED_WEB_HOSTS_KEY]?.hosts)) disabledHosts = got[DISABLED_WEB_HOSTS_KEY].hosts;
-  } catch { /* unreadable: nothing is switched off, so more is screened */ }
-  let allowedProviders = [];
-  try {
-    const settings = await getSettings();
-    if (Array.isArray(settings.allowedProviders)) allowedProviders = settings.allowedProviders;
-  } catch { /* unreadable: no restriction */ }
-  return buildScope({ disabledHosts, allowedProviders, providers: WEB_PROVIDERS });
+// Which tabs started loading, from `tabs.onUpdated`, which needs no permission
+// (the url is withheld, the status is not). Listened to only while a sweep is
+// running: a listener kept for good would wake this worker on every navigation.
+function watchTabLoads() {
+  const seen = new Map();
+  const onUpdated = (tabId, changeInfo) => {
+    if (changeInfo && changeInfo.status === 'loading') seen.set(tabId, Date.now());
+  };
+  ext.tabs.onUpdated.addListener(onUpdated);
+  return {
+    saw: (id, since) => (seen.get(id) ?? 0) >= since,
+    stop: () => { try { ext.tabs.onUpdated.removeListener(onUpdated); } catch { /* already gone */ } }
+  };
+}
+
+async function loadSweepMemory() {
+  const got = await ext.storage.session.get(TAB_SILENT_KEY);
+  return got?.[TAB_SILENT_KEY] || {};
 }
 
 const tabSweep = createTabSweep({
@@ -1085,9 +1098,11 @@ const tabSweep = createTabSweep({
   getTab: async (id) => {
     try { return tabView(await ext.tabs.get(id)); } catch { return null; }
   },
-  readScope: readSweepScope,
-  ping: (id) => ext.tabs.sendMessage(id, { type: MSG.LIVE_PING, run: SWEEP_RUN_ID }, { frameId: 0 }),
+  ping: (id, run) => ext.tabs.sendMessage(id, { type: MSG.LIVE_PING, run }, { frameId: 0 }),
   reload: (id) => ext.tabs.reload(id),
+  watchLoads: watchTabLoads,
+  loadMemory: loadSweepMemory,
+  saveMemory: (memory) => ext.storage.session.set({ [TAB_SILENT_KEY]: memory }),
   log: (result) => {
     // Counts and a reason word only. No address, no tab id.
     const fields = { ok: result.ok, reason: result.reason, ...(result.counts || {}) };
@@ -1095,11 +1110,26 @@ const tabSweep = createTabSweep({
   }
 });
 
+const tabPlanner = createTabPlanner({
+  readRecord: async () => (await ext.storage.local.get(TAB_PLAN_KEY))?.[TAB_PLAN_KEY],
+  writeRecord: (record) => ext.storage.local.set({ [TAB_PLAN_KEY]: record }),
+  sweep: (plan) => tabSweep.sweep(plan),
+  recheck: async () => {
+    const got = await tabSweep.recheck();
+    if (got.checked > 0) relayDebug('tab-sweep-recheck', got);
+  }
+});
+
 const extensionLive = createExtensionLive({
   connect: () => ext.runtime.connectNative(NATIVE_HOST),
-  readPrivateAllowed,
+  readPrivateAllowed: async () => {
+    const value = await readPrivateAllowed();
+    void tabPlanner.observePrivate(value);
+    return value;
+  },
   mayTalk: liveMayTalk,
-  gate: async () => (await tabSweep.sweep()).ok === true,
+  gate: (info) => tabPlanner.gate(info),
+  nothingOwed: () => tabPlanner.nothingOwed(),
   lastError: () => ext.runtime.lastError,
   onChange: () => { void showPrivateWindowsHint(); }
 });

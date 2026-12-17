@@ -535,10 +535,12 @@ export const MSG = Object.freeze({
   // offered (see content-script.js). Records that it happened; blocks nothing
   // by itself. No content.
   CHANNEL_UNBOUND: 'channelUnbound',
-  // Service worker → the top frame of a tab: "is the page script of THIS
-  // extension, from THIS run, alive here?" Carries `run`, the worker's id for
-  // this start; the content script answers `{ ok: true, run }` with the same
-  // id. Nothing else rides it (shared/tab-sweep.js).
+  // Service worker → the top frame of a tab: "is a page script of THIS
+  // extension load alive here?" Carries `run`, an id the worker makes up for
+  // the ping; the content script echoes it back as `{ ok: true, run }`. The id
+  // is made up per start and is not stored anywhere in the page, so a script
+  // that is alive answers every worker that ever asks, however many times the
+  // worker has slept. Nothing else rides it (shared/tab-sweep.js).
   LIVE_PING: 'liveTabPing'
 });
 
@@ -606,24 +608,39 @@ export const EXTENSION_LIVE_RECONNECT_MAX_MS = 60_000;
 export const EXTENSION_LIVE_NO_ACK_STRIKES = 3;
 export const EXTENSION_LIVE_UNSUPPORTED_RETRY_MS = 300_000;
 
-// The tab sweep (shared/tab-sweep.js): before the extension says it is live
-// with private windows allowed, every open tab on a screened site is checked
-// for a live page script, and a tab without one is reloaded.
+// The tab sweep (shared/tab-sweep.js, shared/tab-plan.js): before the extension
+// says it is live with private windows allowed, the tabs that can have no page
+// script at all are checked for one, and a tab without one is reloaded once.
+// Only on a PC the Locke helper says is team-locked, and with no tab address
+// read: which tabs depends only on what changed (the lock newly seen: every tab;
+// private windows newly allowed: the private tabs; anything else: none).
 //
-//   TAB_SWEEP_DEADLINE_MS   the whole sweep gives up after this, and the answer
-//                           is "not done" (so `private_allowed` stays false)
-//   TAB_SWEEP_LOAD_WAIT_MS  how long to wait for a tab that is still loading
-//   TAB_SWEEP_PING_TRIES    pings per tab before it is called silent
-//   TAB_SWEEP_PING_GAP_MS   gap between pings
-//   TAB_SWEEP_CONCURRENCY   tabs handled at once
-//   TAB_SWEEP_RETRY_MS      after a sweep that did not finish clean, the next
-//                           one is tried no sooner than this
+//   TAB_SWEEP_DEADLINE_MS     the whole sweep gives up after this, and the
+//                             answer is "not done" (`private_allowed` stays false)
+//   TAB_SWEEP_LOAD_WAIT_MS    how long to wait for a tab that is still loading
+//   TAB_SWEEP_RELOAD_SEEN_MS  after asking for a reload, how long to wait to SEE
+//                             the tab start loading before calling it declined
+//                             (a page's "leave this page?" prompt, answered No)
+//   TAB_SWEEP_DECLINE_COOLDOWN_MS  a declined reload is not asked again sooner
+//   TAB_SWEEP_PING_TRIES      pings per tab before it is called silent
+//   TAB_SWEEP_PING_GAP_MS     gap between pings
+//   TAB_SWEEP_CONCURRENCY     tabs handled at once
+//   TAB_SWEEP_RETRY_MS        after a sweep that did not finish clean, the next
+//                             one is tried no sooner than this
 export const TAB_SWEEP_DEADLINE_MS = 25_000;
 export const TAB_SWEEP_LOAD_WAIT_MS = 10_000;
+export const TAB_SWEEP_RELOAD_SEEN_MS = 3_000;
+export const TAB_SWEEP_DECLINE_COOLDOWN_MS = 300_000;
 export const TAB_SWEEP_PING_TRIES = 3;
 export const TAB_SWEEP_PING_GAP_MS = 300;
 export const TAB_SWEEP_CONCURRENCY = 6;
 export const TAB_SWEEP_RETRY_MS = 30_000;
+// storage.local: what the sweep has already settled (shared/tab-plan.js).
+export const TAB_PLAN_KEY = 'tabSweepPlan';
+// storage.session: what the sweep already did to which tab id (tabs reloaded
+// once that stayed silent; reloads that were asked for and never seen). Gone
+// when the browser closes, like the tab ids.
+export const TAB_SILENT_KEY = 'tabSweepSilent';
 
 // Page-world (shim) ↔ content-script protocol. Tagged with a unique prefix so
 // we never confuse Sonomos messages with anything else a page might post.
