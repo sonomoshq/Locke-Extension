@@ -54,7 +54,10 @@ export const NAVIGATION_SCREEN_HOSTS = Object.freeze(['https://www.google.com/*'
 // shared/vocab.generated.js. Nothing loads either at runtime — the GENERATED
 // files are the payload — so both are build inputs, and shipping them only
 // hands a store reviewer extra surface to ask about.
-const EXCLUDE = new Set(['shared/ai-surfaces.json', 'shared/vocab.json']);
+// Dev-only diagnostics: never in a store build. Each is also cut from the
+// manifest's content-script list in stage() below.
+export const DEV_ONLY = Object.freeze(['content/highlight-debug.js']);
+const EXCLUDE = new Set(['shared/ai-surfaces.json', 'shared/vocab.json', ...DEV_ONLY]);
 
 // Strictest limit across the three stores wins, so one tree passes all of
 // them: name 45 (Edge), short_name 12 (Chrome), description 132 (Chrome).
@@ -159,6 +162,11 @@ export function stage(target, dist) {
   // published artifact to the source sees the removals and nothing else.
   let staged = manifestText;
   for (const path of spec.remove) staged = deletePath(staged, path);
+  for (const file of DEV_ONLY) {
+    const entry = new RegExp(`\\n[ \\t]*"${file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}",`);
+    if (!entry.test(staged)) throw new Error(`dev-only ${file} is not a non-last manifest entry; cannot drop it`);
+    staged = staged.replace(entry, '');
+  }
   writeFileSync(join(out, 'manifest.json'), staged);
   return out;
 }
