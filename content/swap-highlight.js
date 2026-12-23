@@ -87,7 +87,7 @@
     let params = null;
     if (/^https?:\/\//.test(t)) {
       try { params = new URL(t).searchParams; } catch { /* not a URL */ }
-    } else if (/^[^\s=&]+=[^\s]*(&[^\s=&]+=[^\s]*)*$/.test(t)) {
+    } else if (/^[^\s=&]+=[^\s]*$/.test(t)) {
       try { params = new URLSearchParams(t); } catch { /* not a form */ }
     }
     if (params) {
