@@ -8,6 +8,32 @@ strict SemVer.
 
 ## [Unreleased]
 
+## [2.2.0] — 2026-12-23
+
+**Summary.** 2.2.0 shows people what was masked, makes screening harder for a
+page to get around, and supports PCs managed by an organisation.
+
+- **See what was masked.** When a message contains personal data, the text is
+  marked red in the prompt box, then turns green as it is replaced with a
+  harmless placeholder. The message is held for up to 3.5 seconds while this
+  shows.
+- **A page can no longer switch off or mislead screening** by posting its own
+  messages, replacing browser built-ins, or showing the extension one request
+  and sending another. If the extension's own connection to the page is
+  missing, requests are blocked, not sent.
+- **Organisation consent, Firefox only.** An enterprise policy can grant the
+  data-sharing consent for managed PCs. Everyone else still gets the consent
+  page. Edge and Chrome are unchanged.
+- **Managed, locked PCs.** The extension tells the Locke app on the same PC
+  that it is running and whether it is allowed in private windows. On a locked
+  PC, tabs opened before the extension arrived may reload once. The popup says
+  when private windows are not covered.
+- **Clearer first-install page and popup**, with less to read.
+- **No new permissions.** Request content still goes only to the Locke app on
+  the same computer.
+
+<!-- store-notes-end -->
+
 - **On a team-locked PC, tabs that were open before the extension arrived are
   checked, and reloaded once if they have no page script, before the extension
   reports private windows allowed** (reviews R14-1, R15-2, R15-3). A browser puts
