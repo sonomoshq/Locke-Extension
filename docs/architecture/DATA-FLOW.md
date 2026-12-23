@@ -33,7 +33,7 @@ extension — the extension only applies the result. The failure posture is
 │  │  │ (MAIN)     │  │  on every page, HOLDS the request,         │
 │  │  └─────┬──────┘  │  synthesizes the raw HTTP request (base64),│
 │  │        │         │  and enforces the verdict. FAIL CLOSED.    │
-│  │  postMessage     │  (SONOMOS_CAPTURE ⇄ SONOMOS_VERDICT,       │
+│  │  private port    │  (SONOMOS_CAPTURE ⇄ SONOMOS_VERDICT,       │
 │  │        ▼         │   matched by callId)                       │
 │  │  ┌────────────┐  │                                            │
 │  │  │content-    │  │  isolated world; round-trip relay. A dead  │

@@ -1,10 +1,13 @@
 // Copyright © 2026 Sonomos, Inc. All rights reserved.
 import { ext } from '../shared/browser.js';
 import { nativeRequest } from '../shared/native-client.js';
-import { consentIsCurrent, DATA_CONSENT_REQUIRED, isFirefox, requiresDataConsent, onDataConsentChanged, readDataConsent, showDataConsentIfNeeded } from '../shared/data-consent.js';
-import { detectBrowser } from '../shared/browser-info.js';
+import { consentIsCurrent, DATA_CONSENT_REQUIRED, isEdgeAddonsCopy, isFirefox, requiresDataConsent, onDataConsentChanged, readDataConsent, showDataConsentIfNeeded } from '../shared/data-consent.js';
+import { detectBrowser, liveBrowserName } from '../shared/browser-info.js';
+import { createExtensionLive } from '../shared/extension-live.js';
 import { checkHealth, classifyLastError, isHostMissing } from '../shared/health-client.js';
 import { WEB_HOSTS } from '../shared/web-surfaces.generated.js';
+import { createTabPlanner } from '../shared/tab-plan.js';
+import { createTabSweep } from '../shared/tab-sweep.js';
 import { installNavigationRules, screenNavigation } from './navigation-screen.js';
 import {
   AUDIT_KEY,
@@ -15,12 +18,15 @@ import {
   DEFAULTS,
   DISABLED_WEB_HOSTS_KEY,
   EVER_CONNECTED_KEY,
+  EXTENSION_LIVE_ALARM,
+  EXTENSION_LIVE_PERIOD_MINUTES,
   hostMatches,
   LOCKE_NOT_SET_UP,
   LOCKE_NOT_SET_UP_KEY,
   MANAGED_KEYS,
   MSG,
   NATIVE_CALL_TIMEOUT_MS,
+  NATIVE_HOST,
   PRESENCE_INTERVAL_SECONDS,
   PRESENCE_URL,
   REGISTRATION_MIN_INTERVAL_MS,
@@ -30,7 +36,9 @@ import {
   FAIL_OPEN_KEY,
   STATE_KEY,
   SETTINGS_KEY,
-  STATUS
+  STATUS,
+  TAB_PLAN_KEY,
+  TAB_SILENT_KEY
 } from '../shared/constants.js';
 import {
   captureFailureToName,
@@ -216,7 +224,9 @@ async function setActionTitle(notSetUp) {
   try {
     const title = notSetUp === true
       ? 'Locke Extension — not connected. Install the Locke desktop app to start screening (click for the link).'
-      : (ext.runtime.getManifest?.()?.action?.default_title ?? 'Locke Extension');
+      : privateWindowsHint() !== null
+        ? 'Locke Extension — private windows are not covered yet. Click for the steps.'
+        : (ext.runtime.getManifest?.()?.action?.default_title ?? 'Locke Extension');
     await ext.action.setTitle({ title });
   } catch { /* the badge and popup still say it */ }
 }
@@ -590,8 +600,12 @@ function blockBadgeText(evidence, now) {
 
 async function applyBadge(status, screening = null, captureCode = null, evidence = null) {
   const base = BADGE[status] ?? BADGE[STATUS.UNKNOWN];
+  // The private-windows hint (a team-locked PC where the extension is not
+  // allowed in private windows) is the same "up, but something needs you"
+  // mark; the popup carries the sentence and the steps.
   const needsAttention = status === STATUS.CONNECTED &&
-    (screening === SCREENING.UNAVAILABLE || captureCode === 'sent-unscreened');
+    (screening === SCREENING.UNAVAILABLE || captureCode === 'sent-unscreened' ||
+      privateWindowsHint() !== null);
   const { text, color } = needsAttention ? BADGE[STATUS.NO_BRIDGE] : base;
 
   // The blocked count fills the EMPTY badge and nothing else. Every existing
@@ -730,6 +744,9 @@ async function performCheck(_reason) {
     // collapsing the two is how a popup ends up claiming protection that
     // isn't there.
     const screening = await getScreening();
+    // The private-window answer as of NOW (the member may have just changed
+    // it), for the hint the popup shows.
+    await extensionLive.refresh();
 
     // The surfaces the user switched off in the desktop app. Stored, not held
     // in memory: this worker is evicted constantly, and content scripts read
@@ -778,7 +795,10 @@ async function performCheck(_reason) {
       // Requests the desktop app decided to block this session. Carried into
       // the popup's state beside the other three counts; `lastBlockAt` stays in
       // the session evidence, since only the badge window reads it.
-      blockedSends: screening.blockedSends ?? 0
+      blockedSends: screening.blockedSends ?? 0,
+      // `{ browser }` while Locke is team-locked here and this extension is not
+      // allowed in private windows, else null. Words and a badge glyph only.
+      privateWindows: privateWindowsHint()
     };
 
     if (!consentIsCurrent(consent)) return consentRequiredState();
@@ -988,6 +1008,207 @@ async function ensurePresenceAlarm() {
   }
 }
 
+// ── "This extension is running here, now" (team-locked PCs) ─────────
+//
+// One long-lived native-messaging port to the host, over which we say
+// `{ type: 'extension-live', v: 1, private_allowed }`. The logic, the
+// back-off and the old-host handling live in shared/extension-live.js; this is
+// the wiring: what the browser answers, when to speak, and who may be told.
+//
+// `private_allowed` is `extension.isAllowedIncognitoAccess()`. Chrome and Edge
+// call it "Allow in Incognito" / "Allow in InPrivate", Firefox "Run in Private
+// Windows". A read that fails is "not allowed": the safe direction for the
+// proxy, which (when the administrator has turned on Locke's live-extension
+// check) only hands traffic to an extension that is allowed there.
+async function readPrivateAllowed() {
+  try {
+    if (typeof ext.extension?.isAllowedIncognitoAccess !== 'function') return null;
+    return (await ext.extension.isAllowedIncognitoAccess()) === true;
+  } catch {
+    return null;
+  }
+}
+
+// The same consent that lets the extension send a request to the Locke app for
+// screening: data consent (including `orgDataConsent` from an organisation's
+// policy), on every build and store copy. It does NOT wait for the optional
+// technical consent that gates the presence beacon: this message is part of
+// screening, not an indicator, and it carries nothing about the browser. It
+// matters only on a team-locked PC whose administrator has turned on Locke's
+// live-extension check; with the check off (the default) the proxy does not
+// look at it. No data consent: no message, no port, and, where the check is on,
+// the proxy does not hand that browser's traffic to us. A build that needs no
+// store consent (the Chrome Web Store copy) has nothing to wait for.
+async function liveMayTalk() {
+  if (!requiresDataConsent()) return true;
+  const consent = await readDataConsent();
+  return consent.granted === true && consentIsCurrent(consent);
+}
+
+// ── The tab sweep (R14-1, R15-2) ────────────────────────────────────
+//
+// Browsers inject content scripts only into pages that LOAD after the extension
+// is there. A tab that was open before the extension arrived, or before it was
+// allowed in private windows, has no page script, so its prompts would leave
+// unscreened while the proxy has already handed the browser to us. That only
+// matters on a TEAM-LOCKED PC, so nothing is swept or reloaded anywhere else:
+// the sweep runs only after the Locke helper's ack says `team_locked: true`
+// (shared/extension-live.js has the order). Then the tabs that can have no
+// script at all are pinged and the silent ones reloaded, once, before the
+// message that says `private_allowed: true`. WHICH tabs depends only on what
+// changed (shared/tab-plan.js): the lock newly seen (this covers a first install
+// on a locked PC) sweeps every tab, private windows newly allowed sweep the
+// private tabs, and anything else (a browser start, an update, a service-worker
+// wake) sweeps none: a tab orphaned by a reload or update already blocks every
+// screened request. No tab address is read and no permission was added: the
+// browser gives every extension a tab's id, `incognito`, `status` and
+// `discarded`, and `tabs.sendMessage` / `tabs.reload` / `tabs.onUpdated` need
+// nothing extra.
+const SWEEP_RUN_ID = (() => {
+  const bytes = new Uint8Array(12);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+})();
+
+const tabView = (t) => ({
+  id: t.id, incognito: t.incognito === true, status: t.status, discarded: t.discarded
+});
+
+// Which tabs started loading, from `tabs.onUpdated`, which needs no permission
+// (the url is withheld, the status is not). Listened to only while a sweep is
+// running: a listener kept for good would wake this worker on every navigation.
+function watchTabLoads() {
+  const seen = new Map();
+  const onUpdated = (tabId, changeInfo) => {
+    if (changeInfo && changeInfo.status === 'loading') seen.set(tabId, Date.now());
+  };
+  ext.tabs.onUpdated.addListener(onUpdated);
+  return {
+    saw: (id, since) => (seen.get(id) ?? 0) >= since,
+    stop: () => { try { ext.tabs.onUpdated.removeListener(onUpdated); } catch { /* already gone */ } }
+  };
+}
+
+async function loadSweepMemory() {
+  const got = await ext.storage.session.get(TAB_SILENT_KEY);
+  return got?.[TAB_SILENT_KEY] || {};
+}
+
+const tabSweep = createTabSweep({
+  runId: SWEEP_RUN_ID,
+  listTabs: async () => (await ext.tabs.query({})).map(tabView),
+  getTab: async (id) => {
+    try { return tabView(await ext.tabs.get(id)); } catch { return null; }
+  },
+  ping: (id, run) => ext.tabs.sendMessage(id, { type: MSG.LIVE_PING, run }, { frameId: 0 }),
+  reload: (id) => ext.tabs.reload(id),
+  watchLoads: watchTabLoads,
+  loadMemory: loadSweepMemory,
+  saveMemory: (memory) => ext.storage.session.set({ [TAB_SILENT_KEY]: memory }),
+  log: (result) => {
+    // Counts and a reason word only. No address, no tab id.
+    const fields = { ok: result.ok, reason: result.reason, ...(result.counts || {}) };
+    if (result.ok) relayDebug('tab-sweep', fields); else relayWarn('tab-sweep', fields);
+  }
+});
+
+const tabPlanner = createTabPlanner({
+  readRecord: async () => (await ext.storage.local.get(TAB_PLAN_KEY))?.[TAB_PLAN_KEY],
+  writeRecord: (record) => ext.storage.local.set({ [TAB_PLAN_KEY]: record }),
+  sweep: (plan) => tabSweep.sweep(plan),
+  recheck: async () => {
+    const got = await tabSweep.recheck();
+    if (got.checked > 0) relayDebug('tab-sweep-recheck', got);
+  }
+});
+
+const extensionLive = createExtensionLive({
+  connect: () => ext.runtime.connectNative(NATIVE_HOST),
+  readPrivateAllowed: async () => {
+    const value = await readPrivateAllowed();
+    void tabPlanner.observePrivate(value);
+    return value;
+  },
+  mayTalk: liveMayTalk,
+  gate: (info) => tabPlanner.gate(info),
+  nothingOwed: () => tabPlanner.nothingOwed(),
+  lastError: () => ext.runtime.lastError,
+  onChange: () => { void showPrivateWindowsHint(); }
+});
+
+// Idempotent for the same reason ensurePresenceAlarm is: `alarms.create`
+// restarts the countdown, and a worker that wakes often would otherwise keep
+// pushing the tick into the future.
+async function ensureExtensionLiveAlarm() {
+  try {
+    if (await ext.alarms.get(EXTENSION_LIVE_ALARM)) return;
+  } catch { /* cannot ask what is armed: create anyway */ }
+  try {
+    await ext.alarms.create(EXTENSION_LIVE_ALARM, { periodInMinutes: EXTENSION_LIVE_PERIOD_MINUTES });
+  } catch { /* the port and the other triggers still run */ }
+}
+
+function sayExtensionLive() {
+  void ensureExtensionLiveAlarm();
+  return extensionLive.announce();
+}
+
+// Anything that could change `private_allowed`, or whether we may say it.
+try {
+  ext.permissions?.onAdded?.addListener(() => { void extensionLive.announce(); });
+  ext.permissions?.onRemoved?.addListener(() => { void extensionLive.announce(); });
+} catch { /* no permissions events: the alarm still re-reads it every 30 s */ }
+onDataConsentChanged(() => { void extensionLive.announce(); });
+
+// ── The member-facing hint: private windows are not covered ─────────
+//
+// On a team-locked PC where this extension is NOT allowed in private windows,
+// a private window cannot be handed to us, so Locke does not let it through
+// unscreened and AI sites may not load properly there. The member is told in
+// the popup (popup/copy.js, with the steps for their browser) and the toolbar
+// badge turns to the same amber `!` the popup explains. Nothing is drawn in a
+// page. It shows for as long as the condition holds and clears itself the
+// moment `private_allowed` becomes true, `team_locked` is false, or the host
+// stops answering.
+//
+// ONLY the latest ack from the host says the PC is team-locked
+// (`team_locked: true`). No ack, or an ack without the field (an older Locke),
+// is "not known" and shows nothing: there is no guessing from how the
+// extension was installed. And nothing about screening reads this; it decides
+// words and one badge glyph, never whether a request is held, sent or blocked.
+function liveBrowser() {
+  return liveBrowserName({
+    firefox: isFirefox(),
+    edgeAddonsCopy: isEdgeAddonsCopy(),
+    userAgent: navigator.userAgent,
+    nav: navigator
+  });
+}
+
+// `{ browser }` while the hint applies, else null. Read from the live port's
+// own state, so a stale answer cannot outlive the port that gave it.
+function privateWindowsHint() {
+  const live = extensionLive.state();
+  return live.teamLocked === true && live.privateAllowed === false
+    ? { browser: liveBrowser() }
+    : null;
+}
+
+// The condition moved. Put it into the stored state the popup renders, the
+// toolbar badge and the tooltip, without waiting for the next health check.
+async function showPrivateWindowsHint() {
+  try {
+    const hint = privateWindowsHint();
+    const state = await getState();
+    if ((state.privateWindows?.browser ?? null) === (hint?.browser ?? null)) return;
+    const next = { ...state, privateWindows: hint };
+    await setState(next);
+    await refreshBadgeFromEvidence(null);
+    await setActionTitle(next.notSetUp === true);
+    broadcast(next);
+  } catch { /* a hint: never let it break anything else */ }
+}
+
 function broadcast(state) {
   try {
     ext.runtime.sendMessage({ type: MSG.STATE_UPDATE, state }).catch(() => {});
@@ -1180,6 +1401,9 @@ onDataConsentChanged(() => {
 // lost to an extension update and a desktop app that says "not installed"
 // until the browser restarts.
 ensurePresenceAlarm();
+// Say "extension live" on every worker evaluation too: a worker that slept
+// (and so lost its port) starts the port again the moment anything wakes it.
+void sayExtensionLive();
 // The redirect rules for prompt-carrying navigations. Idempotent and cheap;
 // re-run on every worker evaluation so an update or a cleared rule set heals.
 void installNavigationRules((reason, detail) => relayWarn(reason, { detail: clip(detail) }));
@@ -1233,6 +1457,7 @@ ext.runtime.onInstalled.addListener(async (details) => {
   await ext.alarms.create(ALARM_NAME, { periodInMinutes: 0.5 });
   await ensurePresenceAlarm();
   sendPresenceBeacon();
+  void sayExtensionLive();
   runCheck('install');
 });
 
@@ -1240,6 +1465,7 @@ ext.runtime.onStartup.addListener(async () => {
   await ext.alarms.create(ALARM_NAME, { periodInMinutes: 0.5 });
   await ensurePresenceAlarm();
   sendPresenceBeacon();
+  void sayExtensionLive();
   runCheck('startup');
 });
 
@@ -1249,6 +1475,11 @@ ext.alarms.onAlarm.addListener((alarm) => {
   // answer down with it.
   if (alarm.name === PRESENCE_ALARM) {
     sendPresenceBeacon();
+    return;
+  }
+  // The "extension live" beat: re-say it (and reopen the port if it dropped).
+  if (alarm.name === EXTENSION_LIVE_ALARM) {
+    void extensionLive.announce();
     return;
   }
   // The health beat, and only the health check. The beacon used to fire here
@@ -1298,7 +1529,19 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
     noteScreening(null, { uncheckedSends: 1, withheldItems: 0, redactedItems: 0, blockedSends: 0 });
     return false;
   }
+  if (message?.type === MSG.CHANNEL_UNBOUND) {
+    // The page script in this frame never answered the port the content script
+    // offered, so the content script told the page script to block everything
+    // in that frame. This only records it. No page content, no URL.
+    try {
+      relayWarn('page-channel-unanswered', { tab: sender?.tab?.id ?? null, frame: sender?.frameId ?? null });
+    } catch { /* a log line, never an error */ }
+    return false;
+  }
   if (message?.type === MSG.REQUEST_CHECK) {
+    // The popup is open: the member may have just flipped the private-window
+    // switch, so say the current answer now rather than at the next beat.
+    void extensionLive.announce();
     // The popup is open, so the worker is awake and the user is looking at
     // the connection right now — the cheapest possible moment to be seen by
     // a desktop app that may have started since the last tick. Fired ahead of

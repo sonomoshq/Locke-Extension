@@ -37,6 +37,9 @@ so an outage or a fail-open send marks it without waiting for the
 next beat) and the loopback presence beacon to the Locke desktop app. The default
 cadence is 30 s with exponential backoff on failure, exposed via
 `chrome.storage.managed` for admins who want it tighter or looser.
+A second alarm, every 30 s and never backed off, carries the "extension
+live" message below (it can be re-created if a sleeping worker lost it).
+No new permission was added for it.
 
 **Could we do without it?** Not without using a more aggressive
 mechanism (a persistent worker, polled via `setInterval`) which MV3
@@ -54,6 +57,40 @@ it is still data handling and must be disclosed. The
 `ai.sonomos.desktop` host name is pinned across the manifest
 templates, the host, `shared/constants.js`, and
 `tests/constants.test.js`.
+
+It also keeps **one long-lived port** to the same host, over which the
+extension says `{ "type": "extension-live", "v": 1, "private_allowed":
+true | false }`: as soon as the port opens, whenever the private-window
+setting could have changed, and then every 25 s while the port is open (a
+timer inside the extension; the 30 s alarm is the backstop). It carries no
+request, no page data, no settings and nothing about the browser, and it goes
+only to the Locke app on the same PC. On a team-locked Windows PC the host
+turns it into a small file. The Locke proxy reads that file, to decide whether
+to leave a browser's AI traffic to this extension, only where the administrator
+has turned on Locke's live-extension check; with the check off (the default) the
+proxy does not look at it. It is part of screening, so it is sent
+under the same data consent that lets the extension send a request for
+screening (on Firefox, `orgDataConsent` from policy counts), on every build and
+store copy. It does not wait for the optional "technical" consent that gates
+the presence beacon. With no data consent it is not sent. An older host that does not know the message is
+tolerated: it is asked again no more than every five minutes. That file is
+one the member's own account can write, so this closes the easy paths (a
+private window the extension is not allowed in), not a determined member.
+
+**The tab check needs no permission.** A browser puts an extension's page
+script only into pages that load after it, so a tab that was open before the
+extension arrived has none. On a PC the Locke helper says is team-locked (the
+`team_locked: true` in its answer; on any other PC nothing is looked at), the
+worker pings the top frame of the tabs that can have no script and reloads one
+that does not answer, once. Private-window tabs reload once when Locke is first
+allowed in private windows. All tabs reload once when the lock is first seen
+(a first install on a locked PC counts). Every other start (browser start,
+update, service-worker wake, manual reload) reloads nothing. It chooses the
+tabs from what changed, never from an address, so it asks for no `tabs` or host
+permission. `tabs.query`, `tabs.sendMessage`, `tabs.reload` and
+`tabs.onUpdated` need none, and neither does `storage.session`. The check does
+not use `management.getSelf()`. `tests/manifest.test.js` pins every build's
+permissions to the set they had before this check.
 
 **Could we do without it?** No — this is the entire point of the
 extension. Removing it would mean the extension has nothing to do.
@@ -231,10 +268,13 @@ catalog list; every other cross-origin request is ordinary capture, held and
 classified like any other.
 
 ### Isolated-world `content-script.js` — the same patterns
-**Why:** receives the held request from `shim.js` via
-`window.postMessage` (page world → content script bridge),
-round-trips it through the service worker, and answers the shim with
-the verdict. Must match the shim's host list exactly.
+**Why:** receives the held request from `shim.js` over a private
+`MessagePort` (page world → content script bridge; the port is handed
+over once, in a single `window.postMessage` at `document_start`; the
+page script accepts that offer only as a real browser event, and nothing
+else on `window` is read), round-trips it through the service
+worker, and answers the shim with the verdict. Must match the shim's
+host list exactly.
 
 ## What we deliberately don't have
 
@@ -242,7 +282,7 @@ the verdict. Must match the shim's host list exactly.
 |---|---|
 | `cookies` | Never needed — the extension doesn't manipulate user sessions. |
 | `webRequest` / `declarativeNetRequest` | The shim intercepts at the page-world `fetch`/`XHR` layer, not the network layer. Less invasive. |
-| `tabs` / `activeTab` | No tab access at all — the popup only renders stored connection state. |
+| `tabs` / `activeTab` | Not requested. The tab check (above) uses only what the browser gives every extension for every tab: its id, whether it is a private tab, whether it is loading and whether it was discarded. It never reads an address, title or icon, and nothing is granted on a click. |
 | `scripting` | All content scripts are static manifest entries; nothing is injected at runtime. |
 | `history` / `bookmarks` / `downloads` | No use case. |
 | `debugger` | Massive privilege; never needed. |

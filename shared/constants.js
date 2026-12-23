@@ -40,7 +40,11 @@ export const DEFAULTS = Object.freeze({
   // long conversation can finish). Rationale in content/shim.js, where the
   // value is also inlined as the default the shim holds until a config push
   // arrives.
-  enforceTimeoutMs: 200_000
+  enforceTimeoutMs: 200_000,
+  // Never read from here for consent — see MANAGED_KEYS.
+  orgDataConsent: false,
+  orgTechnicalConsent: false,
+  orgDataConsentVersion: 0
 });
 
 // Property names that storage.managed is allowed to override. Anything
@@ -58,7 +62,16 @@ export const MANAGED_KEYS = Object.freeze([
   'heartbeatSeconds',
   'lockedSettings',
   'debugLogging',
-  'enforceTimeoutMs'
+  'enforceTimeoutMs',
+  // Org-granted data-sharing consent. Listed so a policy that sets it is not
+  // rejected and so the schema and this list agree, but it is NOT consumed via
+  // getSettings(): the consent gate (shared/data-consent.js) reads
+  // storage.managed directly and never a merged settings object, because the
+  // merge lets storage.local supply a value and a local value must never
+  // count as consent. The DEFAULTS entries below are false for that reason.
+  'orgDataConsent',
+  'orgTechnicalConsent',
+  'orgDataConsentVersion'
 ]);
 
 // The subset of settings the page-world shim needs. content-script.js reads
@@ -517,7 +530,18 @@ export const MSG = Object.freeze({
   UNCHECKED: 'uncheckedSend',
   // screen/navigation.html → service worker: a top-level navigation whose URL
   // carries a prompt (background/navigation-screen.js). Carries `url`.
-  SCREEN_NAVIGATION: 'screenNavigation'
+  SCREEN_NAVIGATION: 'screenNavigation',
+  // Content script → service worker: the page script never answered the port we
+  // offered (see content-script.js). Records that it happened; blocks nothing
+  // by itself. No content.
+  CHANNEL_UNBOUND: 'channelUnbound',
+  // Service worker → the top frame of a tab: "is a page script of THIS
+  // extension load alive here?" Carries `run`, an id the worker makes up for
+  // the ping; the content script echoes it back as `{ ok: true, run }`. The id
+  // is made up per start and is not stored anywhere in the page, so a script
+  // that is alive answers every worker that ever asks, however many times the
+  // worker has slept. Nothing else rides it (shared/tab-sweep.js).
+  LIVE_PING: 'liveTabPing'
 });
 
 // The catalog's say in a capture decision, carried on every capture as
@@ -536,21 +560,106 @@ export const COVERAGE = Object.freeze({
 });
 export const COVERAGE_WORDS = new Set(Object.values(COVERAGE));
 
-// Native-messaging host message `type`s. The host knows exactly these three.
+// Native-messaging host message `type`s. A current host knows exactly these
+// four. `extension-live` is the newest; an older host does not know it, and the
+// extension must keep working against one (shared/extension-live.js).
 export const BRIDGE_MSG = Object.freeze({
   HELLO: 'hello',
   STATUS: 'status',
-  CAPTURE: 'capture'
+  CAPTURE: 'capture',
+  EXTENSION_LIVE: 'extension-live'
 });
 
+// ── "this extension is running, here, now" ──────────────────────────
+//
+// On a team-locked PC whose administrator has turned on Locke's live-extension
+// check, the proxy hands a browser's AI traffic to this extension only while
+// the extension in THAT browser is running and is allowed in private windows.
+// With the check off (the default) the proxy does not read the record. The
+// extension says so to the native host, which writes a small record the proxy
+// reads (shared/extension-live.js has the whole story).
+//
+// The message: { type, v, private_allowed } — nothing about the browser. The
+// host answers { type: ACK, v: 1, team_locked: <bool> }; `team_locked` only
+// decides whether the member sees the private-windows hint in the popup, never
+// anything about screening.
+export const EXTENSION_LIVE_VERSION = 1;
+export const EXTENSION_LIVE_ACK = 'extension-live-ack';
+// Its own alarm: the health alarm backs off when Locke is down, and this one
+// must not (same reason PRESENCE_ALARM is separate). 0.5 min is the MV3 floor
+// and it was measured at 29 to 31 s, so the alarm alone cannot keep "at least
+// every 30 s". It is the backstop that wakes a sleeping worker. While the port
+// is open a timer inside the worker beats every EXTENSION_LIVE_BEAT_MS.
+export const EXTENSION_LIVE_ALARM = 'sonomos-extension-live';
+export const EXTENSION_LIVE_PERIOD_MINUTES = 0.5;
+export const EXTENSION_LIVE_BEAT_MS = 25_000;
+// A port counts as healthy (and the strike count is wiped) only after it has
+// been acked AND then lived this long. An ack alone is not enough: a helper
+// that acks and dies at once must not be restarted every two seconds.
+export const EXTENSION_LIVE_HEALTHY_MS = 30_000;
+// Reconnect back-off for the one long-lived port: 2 s, 4 s, 8 s ... capped at
+// 60 s. It restarts from 2 s the moment a port gets an ack.
+export const EXTENSION_LIVE_RECONNECT_BASE_MS = 2_000;
+export const EXTENSION_LIVE_RECONNECT_MAX_MS = 60_000;
+// A host that answers with anything but an ack (an old host: an error or an
+// unknown reply), or whose port dies three times in a row before it has been
+// acked and lived EXTENSION_LIVE_HEALTHY_MS, is
+// treated as "does not understand this". We stop trying quickly and try again
+// every five minutes, so an old host costs one short-lived process per five
+// minutes and no reconnect storm.
+export const EXTENSION_LIVE_NO_ACK_STRIKES = 3;
+export const EXTENSION_LIVE_UNSUPPORTED_RETRY_MS = 300_000;
+
+// The tab sweep (shared/tab-sweep.js, shared/tab-plan.js): before the extension
+// says it is live with private windows allowed, the tabs that can have no page
+// script at all are checked for one, and a tab without one is reloaded once.
+// Only on a PC the Locke helper says is team-locked, and with no tab address
+// read: which tabs depends only on what changed (the lock newly seen: every tab;
+// private windows newly allowed: the private tabs; anything else: none).
+//
+//   TAB_SWEEP_DEADLINE_MS     the whole sweep gives up after this, and the
+//                             answer is "not done" (`private_allowed` stays false)
+//   TAB_SWEEP_LOAD_WAIT_MS    how long to wait for a tab that is still loading
+//   TAB_SWEEP_RELOAD_SEEN_MS  after asking for a reload, how long to wait to SEE
+//                             the tab start loading before calling it declined
+//                             (a page's "leave this page?" prompt, answered No)
+//   TAB_SWEEP_DECLINE_COOLDOWN_MS  a declined reload is not asked again sooner
+//   TAB_SWEEP_PING_TRIES      pings per tab before it is called silent
+//   TAB_SWEEP_PING_GAP_MS     gap between pings
+//   TAB_SWEEP_CONCURRENCY     tabs handled at once
+//   TAB_SWEEP_RETRY_MS        after a sweep that did not finish clean, the next
+//                             one is tried no sooner than this
+export const TAB_SWEEP_DEADLINE_MS = 25_000;
+export const TAB_SWEEP_LOAD_WAIT_MS = 10_000;
+export const TAB_SWEEP_RELOAD_SEEN_MS = 3_000;
+export const TAB_SWEEP_DECLINE_COOLDOWN_MS = 300_000;
+export const TAB_SWEEP_PING_TRIES = 3;
+export const TAB_SWEEP_PING_GAP_MS = 300;
+export const TAB_SWEEP_CONCURRENCY = 6;
+export const TAB_SWEEP_RETRY_MS = 30_000;
+// storage.local: what the sweep has already settled (shared/tab-plan.js).
+export const TAB_PLAN_KEY = 'tabSweepPlan';
+// storage.session: what the sweep already did to which tab id (tabs reloaded
+// once that stayed silent; reloads that were asked for and never seen). Gone
+// when the browser closes, like the tab ids.
+export const TAB_SILENT_KEY = 'tabSweepSilent';
+
 // Page-world (shim) ↔ content-script protocol. Tagged with a unique prefix so
-// we never confuse Sonomos messages with anything else on window.postMessage.
-// Request/response, matched by callId: the shim posts CAPTURE (holding the
+// we never confuse Sonomos messages with anything else a page might post.
+// Request/response, matched by callId: the shim sends CAPTURE (holding the
 // page's request; `requestB64` is the synthesized raw HTTP request) and the
 // content script answers with VERDICT once the desktop app returns one. The
 // shim enforces on that verdict — send as held, send the rebuilt request, or
 // block. Redaction itself happens in the desktop app; the shim only applies
 // the result.
+//
+// All of it, except the one-time handshake, travels over a MessagePort that
+// only those two scripts hold — NOT over `window.postMessage`, which any page
+// script can call. The handshake is PORT_OFFER: one window message at
+// document_start that carries the port to the shim, which acknowledges with
+// PORT_BOUND on the port itself. After that the shim's one `window` listener
+// only swallows repeats of the offer and answers PORT_GIVE_UP; it accepts no
+// settings or verdicts. See content/shim.js ("the private channel").
 export const PAGE_MSG = Object.freeze({
   CAPTURE: 'SONOMOS_CAPTURE',
   VERDICT: 'SONOMOS_VERDICT',
@@ -558,5 +667,13 @@ export const PAGE_MSG = Object.freeze({
   // document_start and re-pushed whenever they change. The shim holds working
   // defaults until (and if) this ever arrives — it must never wait on config
   // to enforce.
-  CONFIG: 'SONOMOS_CONFIG'
+  CONFIG: 'SONOMOS_CONFIG',
+  // The handshake (see above): the offer travels on `window`, the
+  // acknowledgement on the port.
+  PORT_OFFER: 'SONOMOS_PORT_OFFER',
+  PORT_BOUND: 'SONOMOS_BOUND',
+  // Content script → shim, on `window`: "I offered a port and nobody answered".
+  // A shim that holds a port then blocks every in-scope request (the port it
+  // holds is not ours). It can only tighten, so it carries no proof.
+  PORT_GIVE_UP: 'SONOMOS_GIVE_UP'
 });

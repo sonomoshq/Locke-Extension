@@ -1,12 +1,19 @@
 // Copyright © 2026 Sonomos, Inc. All rights reserved.
 // Runs in the content-script isolated world at document_start.
 //
-// shim.js (MAIN world) intercepts an outbound AI request, holds it, and posts
+// shim.js (MAIN world) intercepts an outbound AI request, holds it, and sends
 // the synthesized raw HTTP request (base64) to this world tagged with a callId.
 // Our job is the round-trip: relay it to the service worker (which forwards it
-// to the Locke desktop app through the native messaging host), then post the
+// to the Locke desktop app through the native messaging host), then send the
 // verdict back to the shim under the same callId so it can act — send as held,
 // send the rebuilt request, or block.
+//
+// THE CHANNEL IS PRIVATE. The two halves talk over one MessagePort that this
+// script creates at document_start and hands to the shim in a single window
+// message (see "the private channel" at the bottom). Page code runs in the
+// same world as the shim and can post anything to `window`, so nothing that
+// decides screening — captures, verdicts, settings — is read from `window`
+// messages. A window message from the page is ignored here, whatever it says.
 //
 // The base64 payload is the full request (sensitive): relayed, never logged.
 //
@@ -21,7 +28,7 @@
 // with a reason attached, never a send.
 //
 // We are also the shim's only route to its own settings: a MAIN-world script
-// has no chrome.* APIs, so we read them here and post them across (see
+// has no chrome.* APIs, so we read them here and send them over the port (see
 // pushConfig at the bottom).
 
 (() => {
@@ -33,6 +40,9 @@
   const CAPTURE = 'SONOMOS_CAPTURE';
   const VERDICT = 'SONOMOS_VERDICT';
   const CONFIG = 'SONOMOS_CONFIG';
+  const PORT_OFFER = 'SONOMOS_PORT_OFFER';
+  const PORT_BOUND = 'SONOMOS_BOUND';
+  const PORT_GIVE_UP = 'SONOMOS_GIVE_UP';
   const SETTINGS_KEY = 'settings';
   const SHIM_SETTING_KEYS = ['debugLogging', 'enforceTimeoutMs', 'allowedProviders'];
   // `allowedProviders: []` means "no restriction", matching DEFAULTS. It is a
@@ -52,6 +62,9 @@
   // screens nothing. Absent or unreadable reads false — screen as usual.
   const LOCKE_NOT_SET_UP_KEY = 'lockeNotSetUp';
   const UNCHECKED = 'SONOMOS_UNCHECKED';
+  // Worker -> this frame: "are you alive, from this run?" (shared/constants.js
+  // MSG.LIVE_PING). The reply echoes the run id; nothing else is said.
+  const LIVE_PING = 'liveTabPing';
   const COVERAGE_WORDS = new Set(['capture_path', 'catalog_host', 'open_web']);
 
   // Loaded by the manifest in THIS isolated world, independently of the
@@ -60,15 +73,15 @@
   // Missing catalog data costs attribution, never screening.
   const providerIds = new Set(Object.values(globalThis.SONOMOS_WEB_PROVIDERS || {}));
 
-  // The `targetOrigin` both posts below use — '*', and deliberately. The full
-  // reasoning lives next to the same constant in content/shim.js: the target
-  // is this very window, `location.origin` names the frame URL's origin rather
-  // than the document's, and in a frame with an opaque origin (`about:blank`,
-  // `about:srcdoc`, `data:`, anything sandboxed — all of which the manifest's
-  // `match_about_blank` / `match_origin_as_fallback` keys opt us into) passing
-  // it either throws or is silently dropped, which left the shim holding a
-  // request nobody could answer. Nothing is given away: the page's own
-  // document is the only receiver either way.
+  // The `targetOrigin` the one window post below (the port offer) uses — '*',
+  // and deliberately: the target is this very window, `location.origin` names
+  // the frame URL's origin rather than the document's, and in a frame with an
+  // opaque origin (`about:blank`, `about:srcdoc`, `data:`, anything sandboxed —
+  // all of which the manifest's `match_about_blank` / `match_origin_as_fallback`
+  // keys opt us into) passing it either throws or is silently dropped, which
+  // would leave the shim with no channel at all. The offer carries no secret;
+  // what makes the channel private is that only the shim's listener, which is
+  // registered first and swallows the event, ever receives the port.
   const SAME_WINDOW = '*';
 
   // Warnings only, and shape-only: which relay hop failed and why. The base64
@@ -93,6 +106,33 @@
   // Keep these version/key literals pinned to shared/data-consent.js by test.
   const DATA_CONSENT_KEY = 'dataSharingConsent';
   const DATA_CONSENT_VERSION = 1;
+  // The Edge Add-ons copy of the extension (see shared/data-consent.js).
+  // If the Edge Add-ons listing is ever re-created under a NEW id, this constant
+  // (and shared/data-consent.js) must be updated, or Edge Add-ons users silently
+  // lose the required consent tab.
+  const EDGE_ADDONS_ID = 'lfmmhkkghindbnphkkfbhiinnanmmgjo';
+  // ORG-RULE-BEGIN
+  // The ONE definition of "the org granted consent". This block is a byte-identical
+  // copy in content/content-script.js (a classic script cannot import);
+  // tests/org-consent.test.js fails if the two differ.
+  //
+  // `true`, or the integer 1 (Firefox's registry reader delivers a DWORD as a
+  // number and does not coerce it; Chromium coerces against the schema).
+  // `orgDataConsentVersion` ties the grant to the disclosure version: absent
+  // means version 1, so after DATA_CONSENT_VERSION is bumped the org must
+  // re-affirm with orgDataConsentVersion >= the new version, otherwise its users
+  // fall back to the click flow.
+  const isOrgGrant = value => value === true || value === 1;
+  function orgGrantFrom(got) {
+    const none = { granted: false, technical: false };
+    if (!got || typeof got !== 'object') return none;
+    const own = key => Object.hasOwn(got, key) ? got[key] : undefined;
+    if (!isOrgGrant(own('orgDataConsent'))) return none;
+    const version = own('orgDataConsentVersion');
+    if (version === undefined ? DATA_CONSENT_VERSION > 1 : !(Number.isInteger(version) && version >= DATA_CONSENT_VERSION)) return none;
+    return { granted: true, technical: isOrgGrant(own('orgTechnicalConsent')) };
+  }
+  // ORG-RULE-END
   // Which browser decides the consent requirement — the same answer
   // shared/data-consent.js's requiresDataConsent() gives. That one asks
   // `runtime.getBrowserInfo`, which content scripts don't get, so this asks
@@ -106,7 +146,9 @@
   })();
   const userAgent = globalThis.navigator?.userAgent || '';
   const isFirefox = ownUrl ? ownUrl.startsWith('moz-extension:') : /Firefox\//.test(userAgent);
-  const requiresConsent = isFirefox || /Edg\//.test(userAgent);
+  // Edge needs the extra consent only for the Edge Add-ons copy (store policy),
+  // not for the Chrome Web Store copy running in Edge.
+  const requiresConsent = isFirefox || api?.runtime?.id === EDGE_ADDONS_ID;
   let dataSharingAllowed = !requiresConsent;
   let configGeneration = 0;
 
@@ -183,11 +225,9 @@
     });
   }
 
-  window.addEventListener('message', (event) => {
-    // Only trust messages from this window (the MAIN-world shim), not from
-    // embedded frames or other origins.
-    if (event.source !== window) return;
-    const data = event.data;
+  // One message from the shim, received on the private port `port` (never on
+  // `window`: a page can post there, so nothing on it is trusted or read).
+  function handleShimMessage(port, data) {
     // The shim sent a request unscreened under the desktop app's fail-open
     // window: forward the tally. Content-free; best effort (a dead channel
     // cannot be told, and the send already happened).
@@ -217,15 +257,7 @@
 
     const reply = (verdict) => {
       try {
-        // the receiving DOCUMENT's origin, not by listener, so every script in this
-        // document could read this post whatever we passed; and location.origin throws
-        // or is silently dropped in the opaque-origin frames the manifest opts into.
-        // Deliberate: targetOrigin filters by the receiving DOCUMENT origin, not
-        // by listener, so narrowing it hides nothing; and location.origin throws
-        // or is dropped in the opaque-origin frames the manifest opts into. Full
-        // reasoning at the SAME_WINDOW declaration above.
-        // nosemgrep: javascript.browser.security.wildcard-postmessage-configuration.wildcard-postmessage-configuration
-        window.postMessage({ type: VERDICT, callId: data.callId, verdict }, SAME_WINDOW);
+        port.postMessage({ type: VERDICT, callId: data.callId, verdict });
       } catch { /* page gone — nothing to answer */ }
     };
 
@@ -277,7 +309,7 @@
       warn(dead ? 'extension-reloaded' : 'relay-threw', e && e.message);
       reply(dead ? DEAD_CHANNEL_VERDICT : null);
     }
-  });
+  }
 
   // ── settings → the MAIN-world shim ──────────────────────────────────────
   //
@@ -302,7 +334,8 @@
   async function readShimConfig() {
     const config = {
       ...SHIM_DEFAULTS,
-      ...(requiresConsent ? { dataSharingAllowed: false } : {}),
+      // Always explicit: the shim never derives consent from the user agent.
+      dataSharingAllowed: !requiresConsent,
       failOpenActive: false,
       failOpenUntilMs: 0,
       lockeNotSetUp: false
@@ -330,6 +363,15 @@
       const disabled = local?.[DISABLED_WEB_HOSTS_KEY];
       if (disabled && Array.isArray(disabled.hosts)) config.disabledWebHosts = disabled.hosts;
     } catch { /* nothing stored yet — defaults stand */ }
+    if (requiresConsent && isFirefox && config.dataSharingAllowed !== true) {
+      // Org-granted consent (Firefox only, same rule and same block as
+      // shared/data-consent.js). Only storage.managed counts; any failure
+      // leaves dataSharingAllowed as the local click record decided it.
+      try {
+        const got = await api.storage.managed.get(['orgDataConsent', 'orgTechnicalConsent', 'orgDataConsentVersion']);
+        if (orgGrantFrom(got).granted) config.dataSharingAllowed = true;
+      } catch { /* no policy: click flow */ }
+    }
     try {
       // storage.managed throws when no managed schema is configured for this
       // profile (the common case on a personal install). A policy lookup must
@@ -348,14 +390,21 @@
     return config;
   }
 
+  // The newest settings the shim should have, merged the way the shim merges
+  // them (a later push replaces keys, and a key it omits is left alone). Kept
+  // so a shim that binds late — or a second offer — still gets the full set.
+  let latestConfig = null;
+
   function postConfig(config) {
+    latestConfig = { ...(latestConfig || {}), ...config };
+    // Nothing to send to until the shim has accepted the port; it is sent the
+    // moment it does (adoptPort). Consent revocation is therefore never lost:
+    // it is merged above and goes out first.
+    if (boundPort === null) return;
     try {
-      // This targets the same DOCUMENT, including opaque-origin frames.
-      // Narrowing targetOrigin exposes no less to that page and would drop
-      // the safety-critical revocation update on about:blank/srcdoc frames.
-      // Only shipped settings and the consent boolean cross this boundary.
-      // nosemgrep: javascript.browser.security.wildcard-postmessage-configuration.wildcard-postmessage-configuration
-      window.postMessage({ type: CONFIG, config }, SAME_WINDOW);
+      // Only shipped settings and the consent boolean cross this boundary, and
+      // only over the private port.
+      boundPort.postMessage({ type: CONFIG, config });
     } catch { /* page gone */ }
   }
 
@@ -367,6 +416,141 @@
       postConfig(config);
     }).catch(() => { /* the shim's own defaults hold */ });
   }
+
+  // ── the private channel to the shim ─────────────────────────────────────
+  //
+  // We create a MessageChannel, keep one end, and offer the other to the
+  // MAIN-world shim in ONE window message — SONOMOS_PORT_OFFER with the port
+  // transferred. The shim registered its listener before any page code ran,
+  // swallows the event (stopImmediatePropagation) and then stops listening, so
+  // the page never sees the port. The shim answers on the port with
+  // SONOMOS_BOUND; only a port that has said so is trusted, and the first one
+  // wins. Everything after that — captures in, verdicts and settings out — is
+  // on that port.
+  //
+  // If the shim's listener is not there yet when we offer (the two scripts are
+  // injected back to back and the order is not promised), the offer is
+  // repeated a few times, with the port from the earlier attempts still
+  // waiting. A repeat that arrives after the shim has already bound is
+  // swallowed by the shim's own listener (it stays registered for exactly that),
+  // so it never reaches a page listener.
+  //
+  // WHEN NOBODY ANSWERS. After the last repeat we wait a little longer. If
+  // still no SONOMOS_BOUND has come back on any port we offered, one of two
+  // things is true: the shim is not running in this frame (then it holds no
+  // port and holds every in-scope request, then blocks it), or the shim bound a
+  // port that is not ours (a page got there first). We cannot tell which, and
+  // the second must not carry on, so we do two things. We tell the shim, over
+  // the window (SONOMOS_GIVE_UP: a shim that holds a port now blocks every
+  // in-scope request in this frame until it is reloaded; one that holds none
+  // ignores it), and we tell the service worker (`channelUnbound`, which only
+  // records that it happened; a browser extension without host permission
+  // cannot block network traffic itself). A busy page can delay every timer; if
+  // ours fired late we wait again instead of crying wolf.
+  //
+  // The offers are the one place a page could in principle see a port: only if
+  // its own listener were registered before the shim's. It is not, at
+  // document_start. A frame the PAGE creates and scripts before this extension
+  // is injected into it is the exception, and there the page already holds
+  // that frame's pristine `fetch` (HONEST.md).
+  const OFFER_RETRY_MS = [50, 250, 1000, 3000];
+  const MAX_PENDING_PORTS = 6;
+  const GIVE_UP_AFTER_MS = 1500;      // after the last repeat
+  const GIVE_UP_MAX_LATE_MS = 500;    // a timer later than this says the page was busy
+  const GIVE_UP_MAX_DEFERS = 4;
+  let boundPort = null;
+  let pendingPorts = [];
+  let offerTimers = [];
+  let gaveUp = false;
+
+  function adoptPort(port) {
+    boundPort = port;
+    for (const timer of offerTimers) clearTimeout(timer);
+    offerTimers = [];
+    for (const other of pendingPorts) {
+      if (other === port) continue;
+      try { other.onmessage = null; other.close(); } catch { /* already gone */ }
+    }
+    pendingPorts = [];
+    if (latestConfig !== null) {
+      try { port.postMessage({ type: CONFIG, config: latestConfig }); } catch { /* page gone */ }
+    }
+  }
+
+  function onPortMessage(port, event) {
+    const data = event && event.data;
+    if (!data || typeof data !== 'object') return;
+    if (boundPort === null) {
+      // Before anyone has claimed the port the only thing we take is the
+      // shim's acknowledgement.
+      if (data.type === PORT_BOUND) adoptPort(port);
+      return;
+    }
+    // Anything from a port that is not the adopted one is ignored.
+    if (port !== boundPort) return;
+    handleShimMessage(port, data);
+  }
+
+  function offerPort() {
+    if (boundPort !== null || pendingPorts.length >= MAX_PENDING_PORTS) return;
+    let channel;
+    try { channel = new MessageChannel(); } catch { return; }
+    const mine = channel.port1;
+    mine.onmessage = (event) => onPortMessage(mine, event);
+    pendingPorts.push(mine);
+    try {
+      // nosemgrep: javascript.browser.security.wildcard-postmessage-configuration.wildcard-postmessage-configuration
+      window.postMessage({ type: PORT_OFFER }, SAME_WINDOW, [channel.port2]);
+    } catch {
+      pendingPorts = pendingPorts.filter((p) => p !== mine);
+      try { mine.close(); } catch { /* already gone */ }
+    }
+  }
+
+  function giveUp() {
+    if (gaveUp || boundPort !== null) return;
+    gaveUp = true;
+    warn('page-channel-unanswered');
+    try {
+      // nosemgrep: javascript.browser.security.wildcard-postmessage-configuration.wildcard-postmessage-configuration
+      window.postMessage({ type: PORT_GIVE_UP }, SAME_WINDOW);
+    } catch { /* nothing more we can say to the page script */ }
+    try {
+      const p = askWorker({ type: 'channelUnbound' });
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    } catch { /* the worker is not reachable: the shim was told */ }
+  }
+
+  function checkAnswered(waitedMs, defers) {
+    const startedAt = Date.now();
+    offerTimers.push(setTimeout(() => {
+      if (boundPort !== null || gaveUp) return;
+      const late = Date.now() - startedAt - waitedMs;
+      if (late > GIVE_UP_MAX_LATE_MS && defers < GIVE_UP_MAX_DEFERS) { checkAnswered(GIVE_UP_AFTER_MS, defers + 1); return; }
+      giveUp();
+    }, waitedMs));
+  }
+
+  offerPort();
+  // (An offer may already have been answered by now; then there is nothing to retry.)
+  if (boundPort === null) {
+    for (const delay of OFFER_RETRY_MS) offerTimers.push(setTimeout(offerPort, delay));
+    checkAnswered(OFFER_RETRY_MS[OFFER_RETRY_MS.length - 1] + GIVE_UP_AFTER_MS, 0);
+  }
+
+  // The service worker's tab sweep (shared/tab-sweep.js) asks the top frame of
+  // every open tab whether this script is here. Only our own extension can send
+  // it, and the reply is the run id it came with and nothing else: no address,
+  // no page data, no state. A tab that does not answer gets reloaded.
+  try {
+    api.runtime.onMessage.addListener((message, sender, sendResponse) => {
+      if (!message || message.type !== LIVE_PING) return false;
+      if (!sender || sender.id !== api.runtime.id) return false;
+      if (typeof message.run !== 'string' || message.run.length === 0 || message.run.length > 64) return false;
+      try { sendResponse({ ok: true, run: message.run }); } catch { /* the sender went away */ }
+      return false;
+    });
+  } catch { /* no runtime messaging: the sweep sees a silent tab and reloads it */ }
 
   try {
     api.storage.onChanged.addListener((changes, area) => {

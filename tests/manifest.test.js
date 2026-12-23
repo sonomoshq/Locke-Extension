@@ -2,6 +2,10 @@
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { readFile } from 'node:fs/promises';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { TARGETS, stage } from '../scripts/store-build.mjs';
 import { PRESENCE_URL } from '../shared/constants.js';
 
 // The manifest IS the capture boundary. Everything in content/shim.js only
@@ -155,4 +159,56 @@ test('manifest: the generated host lists have not drifted from the catalog', asy
   assert.ok(declared, 'content/web-surfaces.generated.js no longer declares the global it is read for');
   assert.deepEqual(JSON.parse(declared).sort(), catalogHosts,
     'content/web-surfaces.generated.js is stale — run `npm run generate`');
+});
+
+// ── no permission was added for the tab sweep (R14-1, decided 2026-12-16) ──
+//
+// The tab sweep reloads tabs that cannot have a page script. It chooses them by
+// the kind of start, never from a tab address, precisely so that the extension
+// asks for nothing it did not already have. These tests pin that: the
+// permissions and host permissions of the source manifest and of every store
+// build are exactly those of the baseline commit f2f70ac (the build before the
+// sweep). Adding one is a decision for people, made in this file, in
+// docs/security/PERMISSIONS.md and in the store forms together.
+
+const BASELINE_PERMISSIONS = ['storage', 'alarms', 'nativeMessaging', 'declarativeNetRequestWithHostAccess'];
+const BASELINE_HOST_PERMISSIONS = ['http://127.0.0.1/*', 'https://www.google.com/*'];
+
+test('manifest: permissions and host permissions are exactly the baseline set, in the source manifest and in both store builds', () => {
+  const dist = mkdtempSync(join(tmpdir(), 'locke-perm-'));
+  try {
+    const manifests = { source: manifest };
+    for (const target of Object.keys(TARGETS)) {
+      manifests[target] = JSON.parse(readFileSync(join(stage(target, dist), 'manifest.json'), 'utf8'));
+    }
+    assert.ok(Object.keys(manifests).length >= 3, 'the source manifest and every store target');
+    for (const [name, m] of Object.entries(manifests)) {
+      assert.deepEqual(m.permissions, BASELINE_PERMISSIONS, `${name}: permissions`);
+      assert.deepEqual(m.host_permissions, BASELINE_HOST_PERMISSIONS, `${name}: host_permissions`);
+      assert.equal(m.optional_permissions, undefined, `${name}: no optional permissions`);
+      assert.equal(m.optional_host_permissions, undefined, `${name}: no optional host permissions`);
+    }
+  } finally {
+    rmSync(dist, { recursive: true, force: true });
+  }
+});
+
+test('manifest: the worker uses only the tab and management calls that need no extra permission', async () => {
+  const worker = await readFile(new URL('../background/service-worker.js', import.meta.url), 'utf8');
+  const tabsApi = [...new Set([...worker.matchAll(/ext\.tabs\.(\w+)/g)].map((m) => m[1]))].sort();
+  // `get`, `query`, `reload`, `sendMessage` and the `onUpdated` event are all there for a worker
+  // WITHOUT the `tabs` permission; `create` opens the consent/welcome pages. Nothing here reads a url.
+  assert.deepEqual(tabsApi, ['create', 'get', 'onUpdated', 'query', 'reload', 'sendMessage']);
+  const managementApi = [...new Set([...worker.matchAll(/ext\.management\??\.(\w+)/g)].map((m) => m[1]))].sort();
+  assert.deepEqual(managementApi, ['getSelf'], '`management.getSelf` is the one call that needs no `management` permission (it was there before the sweep)');
+  for (const forbidden of ['scripting', 'webNavigation', 'windows', 'history', 'cookies']) {
+    assert.ok(!new RegExp(`ext\\.${forbidden}\\.`).test(worker), `the worker never calls ext.${forbidden}`);
+  }
+  // No tab address, title or icon is read anywhere the sweep lives.
+  for (const file of ['../shared/tab-sweep.js', '../shared/tab-plan.js']) {
+    const src = (await readFile(new URL(file, import.meta.url), 'utf8')).split('\n').filter((l) => !l.trim().startsWith('//')).join('\n');
+    assert.ok(!/\.url\b|pendingUrl|\.title\b|favIconUrl/.test(src), `${file} reads no tab address`);
+  }
+  const wiring = worker.slice(worker.indexOf('The tab sweep (R14-1'), worker.indexOf('const extensionLive = createExtensionLive'));
+  assert.ok(wiring.length > 500 && !/\.url\b|pendingUrl|favIconUrl/.test(wiring), 'and neither does the worker wiring');
 });

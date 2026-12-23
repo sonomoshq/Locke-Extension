@@ -62,6 +62,8 @@ globalThis.browser = {
 const flush = () => new Promise(resolve => setImmediate(resolve));
 let instance = 0;
 async function load() {
+  const { resetOrgConsentCache } = await import('../shared/data-consent.js');
+  resetOrgConsentCache();
   elements.clear(); handlers.clear();
   await import(`../popup/consent.js?case=${++instance}`);
   await flush();
@@ -154,4 +156,54 @@ test('a genuine consent-read failure remains an explicit error instead of retryi
     assert.match(element('consentStatus').textContent, /could not read/);
     assert.doesNotMatch(element('consentStatus').textContent, /^Local screening is enabled/);
   } finally { getFails = false; }
+});
+
+test('org-granted consent: the page says so, hides pause/decline, and writes nothing', async () => {
+  globalThis.browser.storage.managed = { get: async () => ({ orgDataConsent: true }) };
+  const before = stored;
+  try {
+    await load();
+    assert.equal(element('consentStatus').textContent.startsWith('Data sharing consent was granted by your organization.'), true);
+    for (const id of ['impactSection', 'pauseConsent', 'declineConsent']) assert.equal(element(id).hidden, true, id);
+    assert.equal(element('allowConsent').hidden, true, 'nothing to save when the org offers no indicators');
+    assert.equal(stored, before, 'no local record is written for an org grant');
+  } finally { delete globalThis.browser.storage.managed; }
+});
+
+test('older Firefox + org technical: the opt-out stays visible and works, in a separate record', async () => {
+  globalThis.browser.storage.managed = { get: async () => ({ orgDataConsent: true, orgTechnicalConsent: true }) };
+  builtin = false;
+  const priorConsent = stored.dataSharingConsent;
+  try {
+    await load();
+    assert.equal(element('technicalConsent').checked, true, 'default on');
+    assert.equal(element('technicalConsent').disabled, false);
+    assert.equal(element('allowConsent').hidden, false);
+    element('technicalConsent').checked = false;
+    await handlers.get('allowConsent:click')();
+    assert.deepEqual(stored.orgTechnicalOptOut, { version: 1, optOut: true });
+    assert.equal(stored.dataSharingConsent, priorConsent, 'never writes a click-consent record');
+    assert.equal(element('technicalConsent').checked, false);
+    assert.match(element('consentStatus').textContent, /indicators are off/);
+  } finally { delete globalThis.browser.storage.managed; builtin = true; }
+});
+
+test('Firefox 140+ + org technical: the browser permission is the control, the checkbox is read-only', async () => {
+  globalThis.browser.storage.managed = { get: async () => ({ orgDataConsent: true, orgTechnicalConsent: true }) };
+  builtin = true; technicalGranted = true;
+  try {
+    await load();
+    assert.equal(element('technicalConsent').checked, true);
+    assert.equal(element('technicalConsent').disabled, true);
+    assert.match(element('consentStatus').textContent, /add-on permissions/);
+  } finally { delete globalThis.browser.storage.managed; technicalGranted = false; }
+});
+
+test('without an org grant the choices are shown as before', async () => {
+  globalThis.browser.storage.managed = { get: async () => ({ orgDataConsent: false }) };
+  try {
+    await load();
+    for (const id of ['impactSection', 'pauseConsent', 'declineConsent', 'allowConsent']) assert.equal(element(id).hidden, false, id);
+    assert.doesNotMatch(element('consentStatus').textContent, /organization/);
+  } finally { delete globalThis.browser.storage.managed; }
 });
