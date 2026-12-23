@@ -616,6 +616,21 @@
       ReadableStream: g.ReadableStream,
       Navigator: g.Navigator
     });
+    // ── the red→green highlight (content/swap-highlight.js) ───────────────
+    // Loaded just before this file. Its two entry points are taken here and
+    // removed from the page's global, so page code can neither swap them nor
+    // call them. The clock, focus check and frame check are taken too.
+    const perf = g.performance;
+    const perfNow = perf && perf.now;
+    const doc = g.document;
+    const hasFocus = doc && doc.hasFocus;
+    out.perfNow = () => (typeof perfNow === 'function' ? rApply(perfNow, perf, []) : undefined);
+    out.hasFocus = () => typeof hasFocus === 'function' && rApply(hasFocus, doc, []) === true;
+    out.topFrame = w.top === w.self;
+    out.swapCapMs = (g.SONOMOS_HIGHLIGHT_MS && g.SONOMOS_HIGHLIGHT_MS.cap) || 3500;
+    out.showSwapFn = g.__lockeShowSwap;
+    out.markAiFn = g.__lockeMarkAiPage;
+    try { delete g.__lockeShowSwap; delete g.__lockeMarkAiPage; } catch { /* absent */ }
     const refuse = () => { throw new Error('private channel unavailable'); };
     for (const name of ['listen', 'unlisten', 'stopEvent', 'eventData', 'eventPorts', 'eventSource', 'eventTrusted',
       'portSend', 'portListen', 'portClose']) {
@@ -651,9 +666,44 @@
     ObjToString, UrlGet, ReqGet, ReqCall, RespCall, BlobGet, BlobCall, HdrCall, FormCall, ParamsCall,
     parseUrl, HeadersEach, MapEach, RespGet, NodeGet, DvGet, reqBodyImplemented, ViewBuffer, ViewOffset, ViewLength,
     TaEvery, BytesFrom, At,
-    pin, NewPromise, resolved, rec
+    pin, NewPromise, resolved, rec,
+    perfNow, hasFocus, topFrame, swapCapMs, showSwapFn, markAiFn
   } = PRIM;
   // @@PRIMORDIALS-END@@
+
+  // Red→green redaction swap (content/swap-highlight.js). Cosmetic only: capped
+  // so a slow page can never hold a screened request longer than the cap, and
+  // any failure in it is swallowed — the release happens regardless.
+  // The highlight runs built-ins the page can replace, so it is handed COPIES
+  // of the bytes, never the arrays that are about to be sent, and it reports
+  // back through `done` (no promise of its own is awaited or looked into).
+  //
+  // This page sends AI traffic we screen: start keeping its placeholders
+  // green. The trigger is "Locke screened a request here", not a site list, so
+  // any AI page we screen is covered.
+  function markAiPage() {
+    try { if (typeof markAiFn === 'function') markAiFn(); } catch { /* cosmetic only */ }
+  }
+
+  // The guard's positions of what it replaced (never values), read once and
+  // only as the receipt's own member.
+  function swapsOf(receipt) {
+    return (ownProp(receipt, 'swaps') && receipt.swaps) || null;
+  }
+
+  // `heldAt`: perfNow() when the request was held (≈ Enter), so the red can be
+  // padded to the same total time after Enter on every send.
+  function showRedactionSwap(origBytes, newBytes, heldAt, guardSwaps) {
+    try {
+      if (typeof showSwapFn !== 'function' || (!topFrame && !hasFocus())) return resolved();
+      const before = Slice(origBytes);
+      const after = Slice(newBytes);
+      return NewPromise((done) => {
+        setTimeout(done, swapCapMs);
+        try { showSwapFn(before, after, heldAt, guardSwaps, () => done()); } catch { done(); }
+      });
+    } catch { return resolved(); }
+  }
 
   // Web surfaces to capture, from shared/ai-surfaces.json (→ web_hosts) — our
   // vendored copy of the shared surface catalog — injected as globals by
@@ -5350,9 +5400,12 @@
         return reflectApply(origFetch, this, call.args);
       }
       const consentGeneration = dataConsentGeneration;
+      const heldAt = perfNow();
       const frozen = freezeFetchCall(input, init);
       let action = 'send';   // out-of-scope / no-body → release the frozen call
       let rebuilt = null;    // redact: { body: Uint8Array, contentType }
+      let screenedBytes = null; // redact: the bytes the guard screened (for the red→green swap)
+      let screenedSwaps = null; // redact: the guard's positions of what it replaced (never values)
       let requeryUrl = null; // a bodyless request's guard-rewritten URL (screenBodylessQuery)
       let committed = false; // did we enter enforcement scope for this request?
       // Which branch blocked, so the rejection can say so rather than shrug.
@@ -5465,6 +5518,7 @@
             // before it can leave. From here we NEVER send the original
             // unscreened body.
             committed = true;
+            markAiPage();
             if (cap.bytes == null) {
               action = 'block'; // uncapturable body → fail closed, no round-trip
               blockReason = uncapturableReason(cap); // fail-open holds it too (zh#370)
@@ -5505,6 +5559,8 @@
                 const built = rebuildFrom(res.verdict.receipt.requestB64);
                 if (built.rebuilt) {
                   rebuilt = built.rebuilt;
+                  screenedBytes = screen.bytes;
+                  screenedSwaps = swapsOf(res.verdict.receipt);
                   extra = { ...extra, rebuiltCt: mediaType(built.rebuilt.contentType), rebuiltBytes: TaByteLength(built.rebuilt.body) };
                 } else {
                   action = 'block'; // malformed rebuild → fail closed
@@ -5542,8 +5598,19 @@
         // the thrown sentence and the logged one must be the same sentence.
         throw new TypeError(blockMessage(blockReason, { bytes: shape.bytes, ...blockFields }));
       }
-      if (requeryUrl) return releaseFetchAt(frozen, requeryUrl);
-      if (action === 'redact') return releaseFetch(frozen, rebuilt.body, rebuilt.contentType);
+      if (requeryUrl) {
+        // A prompt carried in the URL (Google AI Mode): the same red→green,
+        // diffing the URL as sent against the guard's rewrite.
+        const sent = frozen.url ? frozen.url.href : '';
+        if (sent) {
+          await showRedactionSwap(TextEnc(textEncoder, sent), TextEnc(textEncoder, requeryUrl.href), heldAt);
+        }
+        return releaseFetchAt(frozen, requeryUrl);
+      }
+      if (action === 'redact') {
+        await showRedactionSwap(screenedBytes, rebuilt.body, heldAt, screenedSwaps);
+        return releaseFetch(frozen, rebuilt.body, rebuilt.contentType);
+      }
       // A screened allow is re-issued from the snapshot, not from `arguments`.
       // Calls that waited only for configuration also use the snapshot: an
       // initially bodyless call must not gain an unscreened body in that wait.
@@ -5925,6 +5992,7 @@
         return false;
       };
 
+      const heldAt = perfNow();
       (async () => {
       try {
         // The same page-start race the fetch hook handles: the disable set
@@ -5993,6 +6061,7 @@
         // allow still sends the page's own (frozen) form.
         const unsigned = scope === SCOPE.UPLOAD ? unsignedFormCopy(frozen) : null;
         const screen = unsigned ? await pin(captureBodyBytes(unsigned)) : cap;
+        markAiPage();
         if (abandoned()) return;
         if (screen.bytes == null) throw new Error('signed form copy was not capturable');
         const raw = synthesizeRequest(s.method, s.url, s.headers, screen.effectiveCt, screen.bytes,
@@ -6017,6 +6086,8 @@
             blockXhr(xhr, built.reason, { bytes: shape.bytes, ...d.fields });
             return;
           }
+          await showRedactionSwap(screen.bytes, built.rebuilt.body, heldAt, swapsOf(res.verdict.receipt));
+          if (abandoned()) return;
           resendXhr(xhr, s.headers['content-type'] || null, built.rebuilt, say, d.reason, {
             ...d.fields,
             rebuiltBytes: TaByteLength(built.rebuilt.body)
@@ -6401,6 +6472,7 @@
         sayUncapturable(say, cap, why);
         return rec({ action: 'block', reason: why, fields: { bytes: cap.byteLength ?? null } });
       }
+      const wsHeldAt = perfNow();
       const raw = synthesizeRequest('WS-SEND', url, {}, null, cap.bytes, false);
       const coverage = coverageFor(url, SCOPE.AI);
       const res = await enforce(b64FromBytes(raw), providerFor(url, SCOPE.AI), consentGeneration, coverage);
@@ -6413,6 +6485,7 @@
       if (action === 'redact') {
         const built = rebuildFrom(res.verdict.receipt.requestB64);
         if (built.rebuilt) {
+          await showRedactionSwap(cap.bytes, built.rebuilt.body, wsHeldAt, swapsOf(res.verdict.receipt));
           const body = Slice(built.rebuilt.body);
           // A text frame stays a text frame: the page's protocol expects one.
           payload = snap.text !== null ? TextDec(textDecoder, body) : TaBuffer(body);

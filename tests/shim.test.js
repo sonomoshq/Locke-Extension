@@ -9003,3 +9003,50 @@ test('R15-1: a guard-rewritten URL re-issues a Request with its own fields, not 
   assert.equal(sent.method, 'GET');
   assert.equal(sent.url, `https://chat.openai.com${target}`);
 });
+
+// ── the red→green highlight (content/swap-highlight.js) ──────────────────
+// It runs built-ins the page can replace, so what it is handed must not be
+// what gets sent, and its two entry points must not stay on the page's global.
+test('highlight: taken off the page global at load; it gets copies, so scribbling on them changes nothing that is sent', async () => {
+  const shown = [];
+  let marks = 0;
+  const rebuilt = '{"messages":[{"content":{"content_type":"text","parts":["[REDACTED]"]}}]}';
+  const swaps = [{ to: '[Name#a1b2]' }];
+  const world = makeWorld(() => ({
+    ok: true,
+    receipt: {
+      decision: 'redact',
+      swaps,
+      requestB64: Buffer.from(`POST /backend-api/conversation HTTP/1.1\r\nHost: chat.openai.com\r\ncontent-type: application/json\r\n\r\n${rebuilt}`).toString('base64')
+    }
+  }), {
+    document: { hasFocus: () => true },
+    __lockeMarkAiPage: () => { marks += 1; },
+    __lockeShowSwap: (before, after, heldAt, guardSwaps, done) => {
+      shown.push({ before: Buffer.from(before).toString(), after: Buffer.from(after).toString(), guardSwaps });
+      before.fill(0);
+      after.fill(0);
+      done();
+    }
+  }, { tripwires: true });
+  assert.equal(world.sandbox.__lockeShowSwap, undefined);
+  assert.equal(world.sandbox.__lockeMarkAiPage, undefined);
+  await world.sandbox.fetch(AI_URL, CHAT_INIT);
+  assert.equal(marks, 1);
+  assert.equal(shown.length, 1);
+  assert.equal(shown[0].before, CHAT_JSON);
+  assert.equal(shown[0].after, rebuilt);
+  assert.equal(shown[0].guardSwaps.length, 1);
+  assert.equal(Buffer.from(world.netCalls[0][1].body).toString(), rebuilt);
+  assert.deepEqual(world.violations, []);
+});
+
+test('highlight: one that throws never holds the screened request', async () => {
+  const rebuilt = 'x';
+  const world = makeWorld(() => ({
+    ok: true,
+    receipt: { decision: 'redact', requestB64: Buffer.from(`POST /backend-api/conversation HTTP/1.1\r\nHost: chat.openai.com\r\n\r\n${rebuilt}`).toString('base64') }
+  }), { document: { hasFocus: () => true }, __lockeShowSwap: () => { throw new Error('boom'); } });
+  await world.sandbox.fetch(AI_URL, CHAT_INIT);
+  assert.equal(Buffer.from(world.netCalls[0][1].body).toString(), rebuilt);
+});
