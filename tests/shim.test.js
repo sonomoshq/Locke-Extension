@@ -23,6 +23,8 @@ import {
 // verdict { ok, receipt } (or null), which we deliver back as SONOMOS_VERDICT.
 
 const SHIM_SRC = await readFile(new URL('../content/shim.js', import.meta.url), 'utf8');
+const VOCAB_SRC = await readFile(new URL('../content/vocab.generated.js', import.meta.url), 'utf8');
+const HIGHLIGHT_SRC = await readFile(new URL('../content/swap-highlight.js', import.meta.url), 'utf8');
 
 // Tripwires (tests/helpers/tripwire.js): after the shim has loaded, every
 // built-in it could call is wrapped so a call that goes through something a
@@ -62,7 +64,7 @@ const CHAT_INIT = { method: 'POST', headers: { 'content-type': 'application/json
 // leaves the shim with no port at all, for tests of the handshake itself.
 // `extraGlobals.postMessage` is the old way to say "the channel refuses to
 // send"; it is kept, and now makes the shim's PORT refuse.
-function makeWorld(onCapture, extraGlobals = {}, { settleConfig = true, documentOrigin = null, bind = true, tripwires = false } = {}) {
+function makeWorld(onCapture, extraGlobals = {}, { settleConfig = true, documentOrigin = null, bind = true, tripwires = false, highlight = false } = {}) {
   const netCalls = [];   // arguments the original (held) fetch was released with
   const logs = [];       // every diagnostic line the shim emitted
   const unchecked = [];  // SONOMOS_UNCHECKED tallies the shim posted
@@ -112,6 +114,11 @@ function makeWorld(onCapture, extraGlobals = {}, { settleConfig = true, document
   // tripwire world left on them are taken off before ANY shim loads (a shim
   // that captured a wrapper as its "original" would report its own calls).
   removeClassTripwires();
+  if (highlight) { // the real content/swap-highlight.js, loaded first as in the manifest
+    sandbox.self = innerWindow;
+    vm.runInContext(VOCAB_SRC, sandbox, { filename: 'content/vocab.generated.js' });
+    vm.runInContext(HIGHLIGHT_SRC, sandbox, { filename: 'content/swap-highlight.js' });
+  }
   vm.runInContext(SHIM_SRC, sandbox, { filename: 'content/shim.js' });
   const worldViolations = []; // what THIS world's shim called through a replaceable built-in
   if (TRIPWIRES || tripwires) {
@@ -9032,6 +9039,8 @@ test('highlight: taken off the page global at load; it gets copies, so scribblin
   assert.equal(world.sandbox.__lockeShowSwap, undefined);
   assert.equal(world.sandbox.__lockeMarkAiPage, undefined);
   await world.sandbox.fetch(AI_URL, CHAT_INIT);
+  assert.equal(marks, 0, 'the page is marked only after the release');
+  await new Promise((r) => setTimeout(r, 0));
   assert.equal(marks, 1);
   assert.equal(shown.length, 1);
   assert.equal(shown[0].before, CHAT_JSON);
@@ -9049,4 +9058,35 @@ test('highlight: one that throws never holds the screened request', async () => 
   }), { document: { hasFocus: () => true }, __lockeShowSwap: () => { throw new Error('boom'); } });
   await world.sandbox.fetch(AI_URL, CHAT_INIT);
   assert.equal(Buffer.from(world.netCalls[0][1].body).toString(), rebuilt);
+});
+
+// The REAL swap-highlight.js, not a stub. The tripwire reports the shim's own
+// lookups; `touched` records each time anything reads a page-owned object the
+// highlight needs, which before the release is page code on the enforcement
+// path.
+test('highlight (real script): without a redaction, nothing of the page runs for it between the call and the release', async () => {
+  for (const decision of ['allow', 'block']) {
+    const touched = [];
+    let watching = false;
+    const watched = (name, value) => ({ enumerable: true, get() { if (watching) touched.push(name); return value; } });
+    const document = Object.defineProperties({}, {
+      body: watched('document.body', null),
+      hasFocus: watched('document.hasFocus', () => true)
+    });
+    const CSS = Object.defineProperty({}, 'highlights', watched('CSS.highlights', new Map()));
+    let atRelease = null;
+    const world = makeWorld(() => {
+      return { ok: true, receipt: { decision, redactedCount: 0 } };
+    }, {
+      document, CSS, Highlight: function Highlight() {},
+      fetch: async () => { atRelease = touched.slice(); watching = false; return {}; }
+    }, { tripwires: true, highlight: true });
+    watching = true; // watching from the call itself
+    await world.sandbox.fetch(AI_URL, CHAT_INIT).catch(() => { atRelease = touched.slice(); });
+    assert.deepEqual(atRelease, [], decision);
+    watching = true; // from here on, count what the deferred mark reads
+    await new Promise((r) => setTimeout(r, 0));
+    assert.ok(touched.includes('CSS.highlights'), `${decision}: the page is still marked, afterwards`);
+    assert.deepEqual(world.violations, [], decision);
+  }
 });

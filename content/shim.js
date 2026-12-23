@@ -630,7 +630,11 @@
     out.swapCapMs = (g.SONOMOS_HIGHLIGHT_MS && g.SONOMOS_HIGHLIGHT_MS.cap) || 3500;
     out.showSwapFn = g.__lockeShowSwap;
     out.markAiFn = g.__lockeMarkAiPage;
-    try { delete g.__lockeShowSwap; delete g.__lockeMarkAiPage; } catch { /* absent */ }
+    try {
+      delete g.__lockeShowSwap; delete g.__lockeMarkAiPage;
+      // Test seams of the highlight; nothing here calls them.
+      delete g.__lockeDiffBodies; delete g.__lockeResolveSwaps; delete g.__lockeTypeOf;
+    } catch { /* absent */ }
     const refuse = () => { throw new Error('private channel unavailable'); };
     for (const name of ['listen', 'unlisten', 'stopEvent', 'eventData', 'eventPorts', 'eventSource', 'eventTrusted',
       'portSend', 'portListen', 'portClose']) {
@@ -681,8 +685,15 @@
   // This page sends AI traffic we screen: start keeping its placeholders
   // green. The trigger is "Locke screened a request here", not a site list, so
   // any AI page we screen is covered.
+  //
+  // It runs code the page can replace (getters on CSS, document, self), so it
+  // is only ever scheduled, once the request has been released or refused:
+  // nothing of the page's runs between screening and release on its account.
   function markAiPage() {
     try { if (typeof markAiFn === 'function') markAiFn(); } catch { /* cosmetic only */ }
+  }
+  function markAiPageSoon() {
+    try { setTimeout(markAiPage, 0); } catch { /* cosmetic only */ }
   }
 
   // The guard's positions of what it replaced (never values), read once and
@@ -5408,6 +5419,7 @@
       let screenedSwaps = null; // redact: the guard's positions of what it replaced (never values)
       let requeryUrl = null; // a bodyless request's guard-rewritten URL (screenBodylessQuery)
       let committed = false; // did we enter enforcement scope for this request?
+      let screening = false; // a body went to screening: mark the page afterwards
       // Which branch blocked, so the rejection can say so rather than shrug.
       let blockReason = 'internal-error';
       let blockFields = null;
@@ -5518,7 +5530,7 @@
             // before it can leave. From here we NEVER send the original
             // unscreened body.
             committed = true;
-            markAiPage();
+            screening = true;
             if (cap.bytes == null) {
               action = 'block'; // uncapturable body → fail closed, no round-trip
               blockReason = uncapturableReason(cap); // fail-open holds it too (zh#370)
@@ -5593,29 +5605,33 @@
           say('debug', 'internal-error-out-of-scope', { action: 'send', detail: clip(e && e.message) });
         }
       }
-      if (action === 'block') {
-        // `shape.bytes` merged in for the same reason `reporter` merges it:
-        // the thrown sentence and the logged one must be the same sentence.
-        throw new TypeError(blockMessage(blockReason, { bytes: shape.bytes, ...blockFields }));
-      }
-      if (requeryUrl) {
-        // A prompt carried in the URL (Google AI Mode): the same red→green,
-        // diffing the URL as sent against the guard's rewrite.
-        const sent = frozen.url ? frozen.url.href : '';
-        if (sent) {
-          await showRedactionSwap(TextEnc(textEncoder, sent), TextEnc(textEncoder, requeryUrl.href), heldAt);
+      try {
+        if (action === 'block') {
+          // `shape.bytes` merged in for the same reason `reporter` merges it:
+          // the thrown sentence and the logged one must be the same sentence.
+          throw new TypeError(blockMessage(blockReason, { bytes: shape.bytes, ...blockFields }));
         }
-        return releaseFetchAt(frozen, requeryUrl);
+        if (requeryUrl) {
+          // A prompt carried in the URL (Google AI Mode): the same red→green,
+          // diffing the URL as sent against the guard's rewrite.
+          const sent = frozen.url ? frozen.url.href : '';
+          if (sent) {
+            await showRedactionSwap(TextEnc(textEncoder, sent), TextEnc(textEncoder, requeryUrl.href), heldAt);
+          }
+          return releaseFetchAt(frozen, requeryUrl);
+        }
+        if (action === 'redact') {
+          await showRedactionSwap(screenedBytes, rebuilt.body, heldAt, screenedSwaps);
+          return releaseFetch(frozen, rebuilt.body, rebuilt.contentType);
+        }
+        // A screened allow is re-issued from the snapshot, not from `arguments`.
+        // Calls that waited only for configuration also use the snapshot: an
+        // initially bodyless call must not gain an unscreened body in that wait.
+        if (approved) return releaseFetch(frozen, approved.body, approved.contentType);
+        return releaseFrozenFetch(frozen);
+      } finally {
+        if (screening) markAiPageSoon();
       }
-      if (action === 'redact') {
-        await showRedactionSwap(screenedBytes, rebuilt.body, heldAt, screenedSwaps);
-        return releaseFetch(frozen, rebuilt.body, rebuilt.contentType);
-      }
-      // A screened allow is re-issued from the snapshot, not from `arguments`.
-      // Calls that waited only for configuration also use the snapshot: an
-      // initially bodyless call must not gain an unscreened body in that wait.
-      if (approved) return releaseFetch(frozen, approved.body, approved.contentType);
-      return releaseFrozenFetch(frozen);
     };
   }
 
@@ -5994,6 +6010,7 @@
 
       const heldAt = perfNow();
       (async () => {
+      let screening = false; // a body went to screening: mark the page afterwards
       try {
         // The same page-start race the fetch hook handles: the disable set
         // had not arrived when send() ran. It can
@@ -6061,7 +6078,7 @@
         // allow still sends the page's own (frozen) form.
         const unsigned = scope === SCOPE.UPLOAD ? unsignedFormCopy(frozen) : null;
         const screen = unsigned ? await pin(captureBodyBytes(unsigned)) : cap;
-        markAiPage();
+        screening = true;
         if (abandoned()) return;
         if (screen.bytes == null) throw new Error('signed form copy was not capturable');
         const raw = synthesizeRequest(s.method, s.url, s.headers, screen.effectiveCt, screen.bytes,
@@ -6103,6 +6120,8 @@
         if (abandoned()) return;
         say('warn', 'internal-error', { action: 'block', detail: clip(e && e.message) });
         blockXhr(xhr, 'internal-error');
+      } finally {
+        if (screening) markAiPageSoon();
       }
       })();
     };

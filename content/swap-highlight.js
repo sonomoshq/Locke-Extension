@@ -31,6 +31,27 @@
   const MAX_BODY = 2_000_000;  // bigger bodies (uploads) are not worth diffing
   const MAX_TOKENS = 6000;     // per string leaf; LCS is O(n*m)
 
+  // Built-ins that see the original values or write the swap, as they are at
+  // load (document_start), so a page that replaces one later is neither handed
+  // an original nor able to change what is written. Lists of originals are
+  // walked by index and appended with `put`: `for…of`, spread, `push`, `map`,
+  // `filter` and `splice` all go through things a page can replace.
+  const uncurry = Function.prototype.bind.bind(Function.prototype.call);
+  const indexOf = uncurry(String.prototype.indexOf);
+  const slice = uncurry(String.prototype.slice);
+  const exec = uncurry(RegExp.prototype.exec);
+  const sort = uncurry(Array.prototype.sort);
+  const isArray = Array.isArray;
+  const defineProperty = Object.defineProperty;
+  const objCreate = Object.create;
+  const apply = Reflect.apply;
+  const replaceData = globalThis.CharacterData?.prototype.replaceData;
+  const put = (a, v) => defineProperty(a, a.length, { __proto__: null, value: v, writable: true, enumerable: true, configurable: true });
+  const write = (node, start, len, text) => {
+    if (replaceData) apply(replaceData, node, [start, len, text]);
+    else node.replaceData(start, len, text); // no CharacterData: not a browser
+  };
+
   // ---- diff: original body vs rebuilt body → [{from, to}] ------------------
 
   const tokenize = (s) => s.match(/\s+|[\p{L}\p{N}_.@+\-]+|[^\s\p{L}\p{N}_.@+\-]/gu) || [];
@@ -99,7 +120,7 @@
   }
   function deepPeel(v, depth) {
     if (typeof v === 'string') return peel(v, depth);
-    if (Array.isArray(v)) return v.map((x) => deepPeel(x, depth));
+    if (isArray(v)) return v.map((x) => deepPeel(x, depth));
     if (v && typeof v === 'object') {
       const o = {};
       for (const k of Object.keys(v)) o[k] = deepPeel(v[k], depth);
@@ -117,8 +138,13 @@
     const pa = peel(a), pb = peel(b);
     if (typeof pa === 'object' && typeof pb === 'object') diffJson(pa, pb, out);
     else out.push(...diffStrings(a, b));
-    const seen = new Set();
-    return out.filter((p) => p.from.length >= 2 && !seen.has(p.from) && seen.add(p.from));
+    const seen = objCreate(null);
+    const unique = [];
+    for (let i = 0; i < out.length; i++) {
+      const p = out[i];
+      if (p.from.length >= 2 && !seen[p.from]) { seen[p.from] = true; put(unique, p); }
+    }
+    return unique;
   }
 
   // ---- page: find, paint, swap ---------------------------------------------
@@ -179,11 +205,12 @@
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const text = node.data;
       if (!text || text.length < 2) continue;
-      for (const pair of pairs) {
-        let at = text.indexOf(pair.from);
+      for (let i = 0; i < pairs.length; i++) {
+        const pair = pairs[i];
+        let at = indexOf(text, pair.from);
         while (at !== -1) {
-          if (visible(node) && onScreen(node, at, pair.from.length)) hits.push({ node, start: at, pair });
-          at = text.indexOf(pair.from, at + pair.from.length);
+          if (visible(node) && onScreen(node, at, pair.from.length)) put(hits, { node, start: at, pair });
+          at = indexOf(text, pair.from, at + pair.from.length);
         }
       }
     }
@@ -243,10 +270,11 @@
       if (!v || v.length < 2) continue;
       const r = el.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0) continue;
-      for (const pair of pairs) {
-        for (let at = v.indexOf(pair.from); at !== -1; at = v.indexOf(pair.from, at + pair.from.length)) {
+      for (let i = 0; i < pairs.length; i++) {
+        const pair = pairs[i];
+        for (let at = indexOf(v, pair.from); at !== -1; at = indexOf(v, pair.from, at + pair.from.length)) {
           const rects = fieldRects(el, at, pair.from.length);
-          if (rects.length) hits.push({ rects, pair, font: getComputedStyle(el).font, at, el });
+          if (rects.length) put(hits, { rects, pair, font: getComputedStyle(el).font, at, el });
         }
       }
     }
@@ -259,7 +287,8 @@
     const layer = document.createElement('div');
     layer.setAttribute('data-locke-fields', '');
     Object.assign(layer.style, { position: 'fixed', inset: '0', pointerEvents: 'none', zIndex: '2147483646' });
-    for (const h of fieldHits) {
+    for (let n = 0; n < fieldHits.length; n++) {
+      const h = fieldHits[n];
       h.rects.forEach((q, i) => {
         const b = document.createElement('div');
         Object.assign(b.style, {
@@ -300,7 +329,8 @@
     const layer = document.createElement('div');
     layer.setAttribute('data-locke-badges', '');
     Object.assign(layer.style, { position: 'fixed', inset: '0', pointerEvents: 'none', zIndex: '2147483646' });
-    for (const h of hits) {
+    for (let n = 0; n < hits.length; n++) {
+      const h = hits[n];
       const label = typeOf(h.pair.to);
       const r = h.rects ? h.rects[0] : rangeOf(h.node, h.start, h.pair.from.length).getClientRects()[0];
       if (!label || !r) continue;
@@ -337,45 +367,46 @@
   // released if nothing was drawn. In-memory only, values never stored
   // beyond this page.
   const GREEN_TTL_MS = 60_000;
-  const greenAt = new Map();
+  const greenAt = objCreate(null); // value → when claimed
   function claimGreen(pairs) {
     const now = performance.now();
-    for (const [k, at] of greenAt) if (now - at > GREEN_TTL_MS) greenAt.delete(k);
-    return pairs.filter((p) => {
-      if (greenAt.has(p.from)) return false;
-      greenAt.set(p.from, now);
-      return true;
-    });
-  }
-  const releaseGreen = (pairs) => pairs.forEach((p) => greenAt.delete(p.from));
-
-  async function waitForHits(pairs) {
-    const until = performance.now() + FIND_WAIT_MS;
-    for (;;) {
-      const hits = findHits(pairs);
-      if (hits.length || performance.now() >= until) return hits;
-      await sleep(50);
+    for (const k in greenAt) if (now - greenAt[k] > GREEN_TTL_MS) delete greenAt[k];
+    const out = [];
+    for (let i = 0; i < pairs.length; i++) {
+      if (greenAt[pairs[i].from] !== undefined) continue;
+      greenAt[pairs[i].from] = now;
+      put(out, pairs[i]);
     }
+    return out;
   }
+  const releaseGreen = (pairs) => {
+    for (let i = 0; i < pairs.length; i++) delete greenAt[pairs[i].from];
+  };
 
   // Swap right-to-left within each node so earlier offsets stay valid.
+  // Both callers collect hits one text node at a time, so a node's hits are
+  // adjacent.
   function swap(hits) {
     const green = [];
-    const byNode = new Map();
-    for (const h of hits) (byNode.get(h.node) || byNode.set(h.node, []).get(h.node)).push(h);
-    for (const [node, list] of byNode) {
-      list.sort((p, q) => q.start - p.start);
-      let shift = 0;
+    for (let from = 0, to = 0; from < hits.length; from = to) {
+      const node = hits[from].node;
+      const list = [];
+      for (to = from; to < hits.length && hits[to].node === node; to++) put(list, hits[to]);
+      sort(list, (p, q) => q.start - p.start);
       const placed = [];
-      for (const h of list) {
-        if (node.data.substr(h.start, h.pair.from.length) !== h.pair.from) continue;
-        node.replaceData(h.start, h.pair.from.length, h.pair.to);
-        placed.push({ start: h.start, len: h.pair.to.length, delta: h.pair.to.length - h.pair.from.length });
+      for (let i = 0; i < list.length; i++) {
+        const h = list[i];
+        if (slice(node.data, h.start, h.start + h.pair.from.length) !== h.pair.from) continue;
+        write(node, h.start, h.pair.from.length, h.pair.to);
+        put(placed, { start: h.start, len: h.pair.to.length, delta: h.pair.to.length - h.pair.from.length });
       }
       // Offsets of earlier (left) spans are unaffected; later ones moved by
       // the deltas of spans to their left, which we replaced after them.
-      placed.reverse();
-      for (const p of placed) { green.push(rangeOf(node, p.start + shift, p.len)); shift += p.delta; }
+      let shift = 0;
+      for (let i = placed.length - 1; i >= 0; i--) {
+        put(green, rangeOf(node, placed[i].start + shift, placed[i].len));
+        shift += placed[i].delta;
+      }
     }
     return green;
   }
@@ -411,11 +442,20 @@
   const MAX_PINNED = 64;
   const pinned = [];
   function pin(pairs) {
-    for (const p of pairs) {
-      if (p.from.length >= 2 && !pinned.some((q) => q.from === p.from && q.to === p.to)) pinned.push({ from: p.from, to: p.to });
+    for (let i = 0; i < pairs.length; i++) {
+      const p = pairs[i];
+      let known = p.from.length < 2;
+      for (let j = 0; !known && j < pinned.length; j++) known = pinned[j].from === p.from && pinned[j].to === p.to;
+      if (!known) put(pinned, { from: p.from, to: p.to });
     }
-    pinned.splice(0, Math.max(0, pinned.length - MAX_PINNED));
+    while (pinned.length > MAX_PINNED) {
+      for (let j = 1; j < pinned.length; j++) pinned[j - 1] = pinned[j];
+      pinned.length -= 1;
+    }
   }
+  // Whole words only: a swap of "paul" must not rewrite "pauline".
+  const WORD = /[\p{L}\p{N}_]/u;
+  const isWord = (c) => exec(WORD, c || '') !== null;
   function reswap(root) {
     if (!pinned.length || !root) return;
     const hits = [];
@@ -423,13 +463,12 @@
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       const text = node.data;
       if (!text || !visible(node) || node.parentElement.closest('[contenteditable=""],[contenteditable="true"],textarea,input')) continue;
-      for (const pair of pinned) {
-        for (let at = text.indexOf(pair.from); at !== -1; at = text.indexOf(pair.from, at + pair.from.length)) {
-          // Whole words only: a swap of "paul" must not rewrite "pauline".
-          const word = /[\p{L}\p{N}_]/u;
-          if (word.test(text[at - 1] || '') && word.test(pair.from[0])) continue;
-          if (word.test(text[at + pair.from.length] || '') && word.test(pair.from[pair.from.length - 1])) continue;
-          hits.push({ node, start: at, pair });
+      for (let i = 0; i < pinned.length; i++) {
+        const pair = pinned[i];
+        for (let at = indexOf(text, pair.from); at !== -1; at = indexOf(text, pair.from, at + pair.from.length)) {
+          if (isWord(text[at - 1]) && isWord(pair.from[0])) continue;
+          if (isWord(text[at + pair.from.length]) && isWord(pair.from[pair.from.length - 1])) continue;
+          put(hits, { node, start: at, pair });
         }
       }
     }
@@ -498,14 +537,15 @@
   }
   function resolveSwaps(origBytes, swaps) {
     const out = [];
-    const seen = new Set();
+    const seen = objCreate(null);
     const dec = new TextDecoder('utf-8', { fatal: true });
-    for (const s of swaps || []) {
+    for (let i = 0; i < (swaps ? swaps.length : 0); i++) {
       try {
+        const s = swaps[i];
         let cur = origBytes.subarray(s.leaf[0], s.leaf[1]);
         for (const layer of s.codec || []) cur = undoLayer(layer, cur);
         const from = dec.decode(cur.subarray(s.at[0], s.at[1]));
-        if (from.length >= 2 && !seen.has(from)) { seen.add(from); out.push({ from, to: s.to }); }
+        if (from.length >= 2 && !seen[from]) { seen[from] = true; put(out, { from, to: s.to }); }
       } catch { /* that value just isn't highlighted */ }
     }
     return out;
@@ -517,7 +557,11 @@
   // updated the field on its own) they go. A field the app never clears
   // would otherwise show the PII again.
   function keepUntilRedrawn(layer, pairs) {
-    const key = (hits) => JSON.stringify(hits.map((h) => [h.at, h.rects.map((q) => [q.left, q.top, q.width])]));
+    const key = (hits) => {
+      const out = [];
+      for (let i = 0; i < hits.length; i++) put(out, [hits[i].at, hits[i].rects.map((q) => [q.left, q.top, q.width])]);
+      return JSON.stringify(out);
+    };
     let last = key(findFieldHits(pairs));
     const t = setInterval(() => {
       try {
@@ -541,20 +585,34 @@
     try {
       if (!supported()) return;
       // The guard's positions when it sent them; our own diff otherwise.
-      let pairs = Array.isArray(guardSwaps) && guardSwaps.length ? resolveSwaps(origBytes, guardSwaps) : [];
+      let pairs = isArray(guardSwaps) && guardSwaps.length ? resolveSwaps(origBytes, guardSwaps) : [];
       if (!pairs.length) pairs = diffBodies(origBytes, newBytes);
       pairs = claimGreen(pairs);
       if (!pairs.length) return;
       ensureStyle();
-      const hits = await waitForHits(pairs);
+      // Waited for here, not in an async helper: resolving a promise with the
+      // hits would look up `then` on them.
+      const until = performance.now() + FIND_WAIT_MS;
+      let hits = findHits(pairs);
+      while (!hits.length && performance.now() < until) {
+        await sleep(50);
+        hits = findHits(pairs);
+      }
       let fields = [];
       try { fields = findFieldHits(pairs); } catch { /* cosmetic only */ }
       if (!hits.length && !fields.length) { releaseGreen(pairs); return; }
       debugHits(hits, fields);
-      if (hits.length) CSS.highlights.set(RED, new Highlight(...hits.map((h) => rangeOf(h.node, h.start, h.pair.from.length))));
+      if (hits.length) {
+        const red = [];
+        for (let i = 0; i < hits.length; i++) put(red, rangeOf(hits[i].node, hits[i].start, hits[i].pair.from.length));
+        CSS.highlights.set(RED, new Highlight(...red));
+      }
       let badges = null, boxes = null;
       try {
-        badges = showBadges([...hits, ...fields]);
+        const all = [];
+        for (let i = 0; i < hits.length; i++) put(all, hits[i]);
+        for (let i = 0; i < fields.length; i++) put(all, fields[i]);
+        badges = showBadges(all);
         if (fields.length) boxes = paintBoxes(fields, false);
       } catch { /* cosmetic only */ }
       const sinceEnter = typeof heldAt === 'number' ? performance.now() - heldAt : 0;
@@ -577,11 +635,11 @@
     }
   }
 
-  // configurable: content/shim.js takes these two and deletes them at load.
+  // configurable: content/shim.js takes or drops all of these at load.
   Object.defineProperty(globalThis, '__lockeShowSwap', { value: showSwap, configurable: true });
-  Object.defineProperty(globalThis, '__lockeDiffBodies', { value: diffBodies, configurable: false });
-  Object.defineProperty(globalThis, '__lockeResolveSwaps', { value: resolveSwaps, configurable: false });
-  Object.defineProperty(globalThis, '__lockeTypeOf', { value: typeOf, configurable: false });
+  Object.defineProperty(globalThis, '__lockeDiffBodies', { value: diffBodies, configurable: true });
+  Object.defineProperty(globalThis, '__lockeResolveSwaps', { value: resolveSwaps, configurable: true });
+  Object.defineProperty(globalThis, '__lockeTypeOf', { value: typeOf, configurable: true });
   Object.defineProperty(globalThis, '__lockeMarkAiPage', {
     value: () => { try { if (supported() && window.top === window.self && document.body) { ensureStyle(); watchPlaceholders(); } } catch { /* cosmetic only */ } },
     configurable: true,

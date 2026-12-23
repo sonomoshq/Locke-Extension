@@ -384,6 +384,19 @@ verdict means no send. The residuals we accept and document:
   busy) the page's port would still be in charge. A busy page that delays the
   answer for longer than that is blocked too, and a reload fixes it.
 
+  **The red-to-green highlight** (`content/swap-highlight.js`) runs in the
+  same page world and is cosmetic. The shim hands it copies of the bytes,
+  never the ones it releases. Marking the page for it is scheduled after the
+  request has been released or refused, so on an allow or a block it runs
+  none of the page's code on the enforcement path. **A redaction is
+  different:** the request is deliberately held while the highlight is shown,
+  and the highlight reads and writes the page during that hold. What the page
+  can do there: by replacing `Promise` or `setTimeout` it can make its own
+  redacted requests wait the full 3.5 s cap; it can spoil the highlight; and,
+  because the highlight parses its copy of the body with built-ins looked up
+  at the time, it can watch that parsing of text the page itself wrote. None
+  of that changes what is released.
+
   What this does **not** do:
   - *DevTools can still reach the extension's own context.* In Chrome, Edge
     and Firefox the DevTools console can switch to the extension's content
