@@ -8,6 +8,12 @@ strict SemVer.
 
 ## [Unreleased]
 
+- **claude.ai's new send route and its title request are on the list of paths
+  always screened** (catalog v15, LOCKE-379). The extension already held both:
+  it screens a claude.ai request it does not recognise when the classifier says
+  it is an AI prompt. They are now screened by name, so that no longer rests on
+  the classifier's answer.
+
 - **On a team-locked PC, tabs that were open before the extension arrived are
   checked, and reloaded once if they have no page script, before the extension
   reports private windows allowed** (reviews R14-1, R15-2, R15-3). A browser puts
