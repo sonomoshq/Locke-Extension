@@ -195,7 +195,7 @@ verdict means no send. The residuals we accept and document:
   | Host | Paths screened — and nothing else on that host |
   | --- | --- |
   | `chatgpt.com` | `/backend-api/conversation`, `/backend-api/f/conversation`, `/backend-anon/conversation`, `/backend-anon/f/conversation`, `/unauth-mweb/conversation/updates`, `/backend-api/codex/responses`, `/backend-api/files` |
-  | `claude.ai` | `/api/organizations/*/chat_conversations/*/completion`, `/api/organizations/*/chat_conversations/*/retry_completion`, `/api/*/upload`, `/api/organizations/*/convert_document`, `/api/organizations/*/conversations/*/wiggle/upload-file` |
+  | `claude.ai` | `/api/organizations/*/chat_conversations/*/completion`, `/api/organizations/*/chat_conversations/*/retry_completion`, `/api/*/upload`, `/api/organizations/*/convert_document`, `/api/organizations/*/conversations/*/wiggle/upload-file`, `/api/organizations/*/chat_conversations/*/title`, `/claudeai-rpc/*/performaction` |
   | `copilot.microsoft.com` | `/c/api/chat` |
   | `www.google.com` | `/async/folif`, `/async/folwr`, `/search?udm=50` (Google AI Mode; the last is the search-bar navigation, screened before it leaves) |
 | `www.perplexity.ai` | `/rest/sse/perplexity_ask` |
@@ -267,7 +267,10 @@ verdict means no send. The residuals we accept and document:
   on 2026-09-08; the fifth, `/api/organizations/*/conversations/*/wiggle/upload-file`,
   landed 2026-10-16 after SP14 found that claude.ai had MOVED its attach
   button there and every `.txt` attachment was leaving unredacted. The
-  five paths in the table are the whole of what `claude.ai` screens by
+  last two landed 2026-12-26 (LOCKE-379): `PerformAction` is how
+  `claude.ai` sends a turn since 2026-11-11, and `title` repeats the
+  first prompt. The
+  seven paths in the table are the whole of what `claude.ai` screens by
   path — and since 2026-10-16 a file-bearing POST to a catalog host on a
   path the list does not name is upload scope too (`isUploadScope`), so a
   future rename is screened by the body rule rather than missed. This table is

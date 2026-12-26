@@ -6984,14 +6984,16 @@ test('decide() holds by default: a caller that forgets the releasable argument g
 });
 
 test('fail-open: an upload-scope request is held even when its bytes look like a chat turn (fetch and XHR)', async () => {
-  const TITLE = 'https://claude.ai/api/organizations/o/chat_conversations/c/title';
-  const body = JSON.stringify({ message_content: 'hi' });
+  // A chat route the reader knows that is not on the catalog's capture list: a
+  // listed one is AI scope whatever its headers say.
+  const PREPARE = 'https://chatgpt.com/backend-api/f/conversation/prepare';
+  const body = JSON.stringify({ action: 'next', model: 'auto', attachment_mime_types: [] });
   const marked = { 'content-type': 'application/json', 'x-goog-upload-protocol': 'resumable' };
   // Sanity: unmarked, the same bytes are a known turn and fail open.
   for (const [oname, outage] of Object.entries(FO_OUTAGES)) {
-    const plain = await foRun(outage, TITLE, { method: 'POST', headers: JSON_CT, body });
+    const plain = await foRun(outage, PREPARE, { method: 'POST', headers: JSON_CT, body });
     assert.equal(plain.outcome, 'SENT', `${oname} unmarked`);
-    const up = await foRun(outage, TITLE, { method: 'POST', headers: marked, body });
+    const up = await foRun(outage, PREPARE, { method: 'POST', headers: marked, body });
     assert.equal(up.outcome, 'BLOCKED', `${oname} upload-marked`);
     assert.equal(up.w.netCalls.length, 0);
     assert.equal(up.w.unchecked.length, 0);
@@ -7018,7 +7020,7 @@ test('fail-open: an upload-scope request is held even when its bytes look like a
   const put = await xhrRun('PUT', STORAGE_PUT, { 'content-type': 'application/pdf' }, 'file bytes');
   assert.deepEqual(put.x.sent, []);
   assert.equal(put.x.sonomosBlockReason, 'fail-open-file-held');
-  const upMarked = await xhrRun('POST', TITLE, marked, body);
+  const upMarked = await xhrRun('POST', PREPARE, marked, body);
   assert.deepEqual(upMarked.x.sent, [], 'upload scope, though the bytes read as a chat turn');
   assert.equal(upMarked.x.sonomosBlockReason, 'fail-open-file-held');
   assert.equal(upMarked.w.unchecked.length, 0);
