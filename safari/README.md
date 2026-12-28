@@ -23,12 +23,13 @@ On a Mac with Xcode:
 
 ```sh
 npm run package                 # writes dist/safari
-safari/build-appex.sh           # ad-hoc signed, for development
-safari/build-appex.sh --team ABCDE12345 --identity "Developer ID Application: …"
+safari/build-appex.sh           # ad-hoc signed
 ```
 
-The app that carries it must be signed **after** the extension is put in, and
-must not re-sign the extension with its own entitlements.
+The desktop app's build does this and signs the extension the way it signs the
+app (Desktop-Frontend `scripts/stage-safari.cjs` and `scripts/mac-sign.cjs`).
+The app group starts with the Apple team id, because macOS then asks for no
+provisioning profile.
 
 ## How a request reaches Locke
 
