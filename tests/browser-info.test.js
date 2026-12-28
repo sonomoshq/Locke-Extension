@@ -43,8 +43,11 @@ test('browser-info: Brave has a stock Chrome UA — navigator.brave decides', ()
   assert.equal(detectBrowser(UA.chrome, { brave: undefined }), 'chrome');
 });
 
+test('browser-info: Safari is the one that says Version/ and Safari/ without Chrome/', () => {
+  assert.equal(detectBrowser(UA.safari, {}), 'safari');
+});
+
 test('browser-info: unrecognised UA → other', () => {
-  assert.equal(detectBrowser(UA.safari, {}), 'other');
   assert.equal(detectBrowser('', {}), 'other');
   assert.equal(detectBrowser(undefined, undefined), 'other');
 });

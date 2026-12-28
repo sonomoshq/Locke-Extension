@@ -191,6 +191,13 @@ fire-and-forget, so the only consequence is that the desktop app stops
 showing "extension connected" for that browser. Screening is
 unaffected — held requests never use this channel.
 
+**Safari note.** Safari asks the person before the extension may touch any
+website, one site at a time or all at once, whatever the manifest says. Where
+that was not granted neither the content scripts nor the Google AI Mode redirect
+runs. In Safari `nativeMessaging` reaches only the app extension that carries
+this one, and that has no network permission: its one way out is a socket in a
+folder it shares with the Locke app (`safari/README.md`).
+
 ## Data collection declaration (Firefox / AMO)
 
 **Unresolved before a future release:** the source still declares

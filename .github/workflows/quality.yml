@@ -183,6 +183,9 @@ jobs:
       - name: No off-machine endpoints, no dynamic code (firefox)
         run: node scripts/audit-payload.mjs --dir=dist/firefox
 
+      - name: No off-machine endpoints, no dynamic code (safari)
+        run: node scripts/audit-payload.mjs --dir=dist/safari
+
   # ── The build is reproducible, demonstrably ──────────────────────────
   #
   # RELEASE-POLICY.md claims byte-identical rebuilds from the same source.

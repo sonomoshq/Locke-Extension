@@ -1,0 +1,45 @@
+name: Safari
+
+# Builds the Safari app extension and tries it on hosted Macs: the Swift side
+# against a stand-in for the Locke app, and the extension in Safari itself.
+# Nothing is signed with a real identity, published or uploaded.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: safari-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  safari:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+      - name: Build the Safari app extension
+        run: |
+          npm run package
+          safari/build-appex.sh
+      - name: Relay to the Locke app
+        run: node safari/test/relay.mjs
+      - name: Masking and blocking in Safari
+        run: |
+          sudo safaridriver --enable
+          node safari/test/browser.mjs
