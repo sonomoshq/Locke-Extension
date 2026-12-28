@@ -71,10 +71,11 @@ the request, as it does in the other browsers.
 node safari/test/relay.mjs       # the socket client, against a stand-in app
 sudo safaridriver --enable       # once
 node safari/test/browser.mjs     # masking and blocking in Safari itself
+node safari/test/app.mjs /path/to/Locke.app   # the socket, with a built Locke app
 ```
 
-Both run on hosted Macs for every pull request (`.github/workflows/safari.yml`).
-The second one clicks through Safari's website-access question, so run it on a
-Mac nobody is using. No test yet covers both halves at once, from a page in
+The first two run on hosted Macs for every pull request (`.github/workflows/safari.yml`).
+The last runs in Locke's own release build. `browser.mjs` clicks through Safari's website-access question, and `app.mjs` opens Locke, so run them on a
+Mac nobody is using. No test covers it all at once, from a page in
 Safari through this app extension to the desktop app: Safari asks for the
 account password before it runs an unsigned one.
