@@ -1,7 +1,7 @@
 // Copyright © 2026 Sonomos, Inc. All rights reserved.
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { BLOCK_BADGE_MS, DEFAULTS, NATIVE_CALL_TIMEOUT_MS, PRESENCE_INTERVAL_SECONDS, PRESENCE_STALE_MS, PRESENCE_URL, REGISTRATION_MIN_INTERVAL_MS, REGISTRATION_URL } from '../shared/constants.js';
+import { DEFAULTS, NATIVE_CALL_TIMEOUT_MS, PRESENCE_INTERVAL_SECONDS, PRESENCE_STALE_MS, PRESENCE_URL, REGISTRATION_MIN_INTERVAL_MS, REGISTRATION_URL } from '../shared/constants.js';
 
 // background/service-worker.js had no test at all, and three of the things in it
 // are boundaries rather than plumbing:
@@ -110,10 +110,7 @@ globalThis.chrome = {
   action: { setBadgeText: async () => {}, setBadgeBackgroundColor: async () => {} }
 };
 
-// The cancel hook is the only export: a badge-clear timer armed by one test
-// must not fire into a later one. `unref` stops it holding the process open,
-// not from firing while the process is still busy.
-const { __cancelBlockBadgeClear } = await import('../background/service-worker.js');
+await import('../background/service-worker.js');
 // Imported dynamically for the same reason the worker is: it pulls in
 // shared/browser.js, which throws unless the stub above is already installed.
 const { classifyLastError } = await import('../shared/health-client.js');
@@ -714,10 +711,6 @@ test('service-worker: with nothing stored the probe claims nothing, so no ack is
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
 async function resetScreening() {
-  // Cancel any badge-clear armed by the previous test before wiping the state
-  // it would read. A pending clear firing into an unrelated test is a failure
-  // nobody can place from the message.
-  __cancelBlockBadgeClear();
   delete store.session.screeningState;
   delete store.session.connectionState;
   delete store.session.inFlight;
@@ -998,17 +991,16 @@ test('service-worker: a send that shipped unexamined bytes marks the badge too',
 // A block was the one outcome with no surface at all: the fetch rejects / the
 // XHR aborts, the site renders that as its own network error, and the only
 // account of what happened was a console line nobody has open. The popup now
-// carries a session count and the badge carries it for BLOCK_BADGE_MS.
-//
-// The existing badge contract is preserved exactly. The count fills the EMPTY
-// badge only; every value that already means something still wins.
+// carries a session count. The toolbar badge does not (it did for ten seconds
+// until 2026-12-28): a block is Locke working, and a number there reads as a
+// notification to clear.
 
 const blockReceipt = () => ({
   type: 'receipt',
   receipt: { decision: 'block', reason: 'US SSN detected', blockCause: 'policy' }
 });
 
-test('service-worker: a blocked request is counted and shown on the badge', async () => {
+test('service-worker: a blocked request is counted for the popup and never put on the badge', async () => {
   await resetScreening();
   nativeHandler = guardIsUp;
   await deliver({ type: 'requestCheck' }, TRUSTED);
@@ -1019,11 +1011,11 @@ test('service-worker: a blocked request is counted and shown on the badge', asyn
     await flush();
     await flush();
   });
-  assert.equal(badges.at(-1), '1', 'the user just saw their send fail; the toolbar must account for it');
+  assert.ok(badges.length > 0, 'the badge was written');
+  assert.deepEqual([...new Set(badges)], [''], 'and it stayed empty');
 
   const screening = store.session.screeningState;
   assert.equal(screening.blockedSends, 1);
-  assert.ok(screening.lastBlockAt > 0, 'and the window the badge reads is stamped');
 
   // The popup's state carries it too, or the count exists and nobody can read it.
   nativeHandler = guardIsUp;
@@ -1044,7 +1036,7 @@ test('service-worker: the blocked count accumulates across a session', async () 
       await flush();
     }
   });
-  assert.deepEqual(badges.slice(-1), ['3']);
+  assert.equal(badges.at(-1), '');
   assert.equal(store.session.screeningState.blockedSends, 3);
 });
 
@@ -1072,10 +1064,7 @@ test('service-worker: a policy block does not mark the badge as a problem', asyn
   assert.equal(state.lastCaptureFailure, null, 'and it is not a capture failure');
 });
 
-test('service-worker: the block count never overwrites a badge that already means something', async () => {
-  // '!' (screening down) and 'off' (no connection) are claims about the browser
-  // being unable to protect the user. A count of past blocks must not displace
-  // either -- the count is scoped to the otherwise-clean badge.
+test('service-worker: the badge still says when masking is down or disconnected, blocks or not', async () => {
   await resetScreening();
   nativeHandler = blockReceipt;
   await deliver(captureMsg, TRUSTED);
@@ -1083,150 +1072,15 @@ test('service-worker: the block count never overwrites a badge that already mean
   await flush();
   assert.equal(store.session.screeningState.blockedSends, 1);
 
-  const down = await badgesDuring(async () => {
-    nativeHandler = () => ({ type: 'status', connected: true, screening: 'unavailable' });
+  const badgeFor = async (handler) => (await badgesDuring(async () => {
+    nativeHandler = handler;
     await deliver({ type: 'requestCheck' }, TRUSTED);
-  });
-  assert.equal(down.at(-1), '!', 'screening being down outranks a count of blocks');
+  })).at(-1);
 
-  const noBridge = await badgesDuring(async () => {
-    nativeHandler = () => { throw new Error('Native host has exited.'); };
-    await deliver({ type: 'requestCheck' }, TRUSTED);
-  });
-  assert.equal(noBridge.at(-1), '!', 'and so does having no bridge at all');
-
-  // DISCONNECTED, which wears 'off' rather than '!'. The earlier version of
-  // this test claimed to cover it and did not: "Native host has exited" is
-  // classified as NO_BRIDGE, so both branches above were the same '!' and the
-  // one badge value that is neither empty nor the attention mark was never
-  // reached. A host that ANSWERS and reports the desktop app unreachable is
-  // what produces it.
-  const offline = await badgesDuring(async () => {
-    nativeHandler = () => ({ type: 'status', connected: false });
-    await deliver({ type: 'requestCheck' }, TRUSTED);
-  });
-  assert.equal(offline.at(-1), 'off',
-    'no connection to the desktop app outranks a count of blocks too');
-});
-
-test('service-worker: the block badge is a window, not a sticky number', async () => {
-  // Derived from `lastBlockAt`, never from a timer: the MV3 worker is evicted
-  // constantly and a pending setTimeout dies with it. Age the stamp past
-  // BLOCK_BADGE_MS and the very next badge write of any kind must find the
-  // window closed -- which is what makes an evicted worker unable to leave a
-  // stale count on the toolbar.
-  await resetScreening();
-  nativeHandler = blockReceipt;
-  await deliver(captureMsg, TRUSTED);
-  await flush();
-  await flush();
-
-  const fresh = await badgesDuring(async () => {
-    nativeHandler = guardIsUp;
-    await deliver({ type: 'requestCheck' }, TRUSTED);
-  });
-  assert.equal(fresh.at(-1), '1', 'inside the window');
-
-  store.session.screeningState = {
-    ...store.session.screeningState,
-    lastBlockAt: Date.now() - BLOCK_BADGE_MS - 1
-  };
-  const stale = await badgesDuring(async () => {
-    nativeHandler = guardIsUp;
-    await deliver({ type: 'requestCheck' }, TRUSTED);
-  });
-  assert.equal(stale.at(-1), '', 'and empty again once it closes -- the healthy-badge contract');
-
-  // The count itself survives; only its time on the toolbar expires. The popup
-  // still reports it for the whole session.
-  assert.equal(store.session.screeningState.blockedSends, 1);
-});
-
-test('service-worker: a wake inside the window does not extend it', async () => {
-  // The clear used to be scheduled BLOCK_BADGE_MS from whenever it was armed,
-  // not from the block. Any later badge write inside the window — the next
-  // heartbeat, a popup opening, a second capture — re-armed a full window from
-  // THEN, so a wake at +9 s held the count for 19 s, and a busy page (which
-  // writes the badge on every capture) could hold it indefinitely. That is the
-  // "empty when healthy" contract broken by the feature that promised to keep
-  // it.
-  await resetScreening();
-  nativeHandler = blockReceipt;
-  await deliver(captureMsg, TRUSTED);
-  await flush();
-  await flush();
-
-  const blockedAt = store.session.screeningState.lastBlockAt;
-  assert.ok(blockedAt > 0);
-
-  // A wake most of the way through the window. Age the stamp rather than
-  // waiting: the delay is computed from `lastBlockAt`, so this is the same
-  // arithmetic the real clock would do.
-  const nearlyExpired = Date.now() - (BLOCK_BADGE_MS - 500);
-  store.session.screeningState = { ...store.session.screeningState, lastBlockAt: nearlyExpired };
-
-  const delays = [];
-  const realSetTimeout = globalThis.setTimeout;
-  globalThis.setTimeout = (fn, ms, ...rest) => { delays.push(ms); return realSetTimeout(fn, ms, ...rest); };
-  try {
-    await badgesDuring(async () => {
-      nativeHandler = guardIsUp;
-      await deliver({ type: 'requestCheck' }, TRUSTED);
-    });
-  } finally {
-    globalThis.setTimeout = realSetTimeout;
-  }
-
-  // The worker arms other timers too, so identify this one by its value rather
-  // than by an upper bound. 500 ms of window were left, so the clear is due in
-  // 500 + 250; allow a little slack for the clock advancing between arranging
-  // the stamp and the badge write reading it.
-  assert.ok(
-    delays.some((ms) => ms >= 700 && ms <= 800),
-    `the clear must be scheduled for what is LEFT of the window (~750 ms): got ${delays.join(', ')}`
-  );
-  assert.ok(
-    !delays.includes(BLOCK_BADGE_MS + 250),
-    `a full fresh window was armed inside an existing one: got ${delays.join(', ')}`
-  );
-  __cancelBlockBadgeClear();
-});
-
-test('service-worker: a clock that moved backwards closes the window rather than pinning it open', async () => {
-  await resetScreening();
-  nativeHandler = blockReceipt;
-  await deliver(captureMsg, TRUSTED);
-  await flush();
-  await flush();
-
-  store.session.screeningState = {
-    ...store.session.screeningState,
-    lastBlockAt: Date.now() + 60_000
-  };
-  const badges = await badgesDuring(async () => {
-    nativeHandler = guardIsUp;
-    await deliver({ type: 'requestCheck' }, TRUSTED);
-  });
-  assert.equal(badges.at(-1), '');
-});
-
-test('service-worker: a blocked-request count past 99 is clamped, not truncated', async () => {
-  await resetScreening();
-  nativeHandler = blockReceipt;
-  await deliver(captureMsg, TRUSTED);
-  await flush();
-  await flush();
-
-  store.session.screeningState = {
-    ...store.session.screeningState,
-    blockedSends: 250,
-    lastBlockAt: Date.now()
-  };
-  const badges = await badgesDuring(async () => {
-    nativeHandler = guardIsUp;
-    await deliver({ type: 'requestCheck' }, TRUSTED);
-  });
-  assert.equal(badges.at(-1), '99+', 'three characters is about all a badge renders legibly');
+  assert.equal(await badgeFor(() => ({ type: 'status', connected: true, screening: 'unavailable' })), '!');
+  assert.equal(await badgeFor(() => { throw new Error('Native host has exited.'); }), '!');
+  assert.equal(await badgeFor(() => ({ type: 'status', connected: false })), 'off');
+  assert.equal(await badgeFor(guardIsUp), '');
 });
 
 test('service-worker: a failed capture with no receipt is not counted as a block', async () => {
@@ -1243,7 +1097,6 @@ test('service-worker: a failed capture with no receipt is not counted as a block
   await flush();
 
   assert.equal(store.session.screeningState.blockedSends ?? 0, 0);
-  assert.equal(store.session.screeningState.lastBlockAt ?? null, null);
 });
 
 // The state UNCONFIRMED was named for keeps its blank badge. "We cannot tell

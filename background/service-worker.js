@@ -12,7 +12,6 @@ import { installNavigationRules, screenNavigation } from './navigation-screen.js
 import {
   AUDIT_KEY,
   AUDIT_MAX_ENTRIES,
-  BLOCK_BADGE_MS,
   BRIDGE_MSG,
   COVERAGE_WORDS,
   DEFAULTS,
@@ -303,7 +302,6 @@ function initialScreening() {
     // `lastCaptureFailure`, not counted here. See shared/screening.js
     // `tallyFromReceipt` for why the two must not be pooled.
     blockedSends: 0,
-    lastBlockAt: null,  // drives the badge's BLOCK_BADGE_MS window
     lastUncheckedAt: null
   };
 }
@@ -456,10 +454,6 @@ async function applyScreening(evidence, tally) {
       next.redactedItems = (prev.redactedItems ?? 0) + (tally.redactedItems ?? 0);
       next.blockedSends = (prev.blockedSends ?? 0) + (tally.blockedSends ?? 0);
       if (tally.uncheckedSends > 0) next.lastUncheckedAt = evidence?.at ?? Date.now();
-      // Stamped from the receipt's own observation time when we have one, so
-      // the badge window is measured from when the block HAPPENED rather than
-      // from when this serialized write got its turn.
-      if (tally.blockedSends > 0) next.lastBlockAt = evidence?.at ?? Date.now();
       changed = true;
     }
 
@@ -487,9 +481,9 @@ async function applyScreening(evidence, tally) {
 // last one a real probe established, which is the only status anyone here is
 // entitled to assert. `screeningFor` with no live signal falls through to
 // exactly the evidence just written — see shared/screening.js.
-// `null` means "re-derive from whatever is stored" — the shape the badge-clear
-// timer uses, and the one a caller with no evidence in hand wants: reading the
-// stored copy is how it avoids blanking a badge the current status still earns.
+// `null` means "re-derive from whatever is stored" — the shape a caller with no
+// evidence in hand wants: reading the stored copy is how it avoids blanking a
+// badge the current status still earns.
 async function refreshBadgeFromEvidence(evidence) {
   try {
     const stored = evidence ?? await getScreening();
@@ -498,8 +492,7 @@ async function refreshBadgeFromEvidence(evidence) {
     await applyBadge(
       state.status,
       screeningFor(state.status, stored, now),
-      captureFailureToName(stored, now)?.code ?? null,
-      stored
+      captureFailureToName(stored, now)?.code ?? null
     );
   } catch {
     /* the badge is a hint; never let it break the capture path */
@@ -579,26 +572,11 @@ async function appendAudit(kind, details = {}) {
 // SCREENING_CONTRADICTION_WINDOW_MS and one clean receipt restores AVAILABLE,
 // so this marks a recent event, never a standing penalty for a setting the
 // user is entitled to have on.
-// The blocked-count badge text, or null when the window is closed or there is
-// nothing to report. A pure function of the stored evidence and the clock, so a
-// badge write from ANY wake — capture, heartbeat, popup — computes it afresh and
-// an evicted worker cannot leave a stale number behind.
 //
-// Clamped at 99+: three characters is roughly all a badge renders legibly, and
-// the exact figure past that point is the popup's job anyway.
-function blockBadgeText(evidence, now) {
-  const count = Number(evidence?.blockedSends) || 0;
-  const at = Number(evidence?.lastBlockAt) || 0;
-  if (count <= 0 || at <= 0) return null;
-  // A future timestamp means a clock that moved backwards, not a block that has
-  // not happened yet; treat it as expired rather than as a window that never
-  // closes.
-  const age = now - at;
-  if (age < 0 || age > BLOCK_BADGE_MS) return null;
-  return count > 99 ? '99+' : String(count);
-}
-
-async function applyBadge(status, screening = null, captureCode = null, evidence = null) {
+// The badge never carries a count. It showed the session's blocked requests for
+// ten seconds after a block until 2026-12-28; that read as a notification to
+// clear, so the count is in the popup only.
+async function applyBadge(status, screening = null, captureCode = null) {
   const base = BADGE[status] ?? BADGE[STATUS.UNKNOWN];
   // The private-windows hint (a team-locked PC where the extension is not
   // allowed in private windows) is the same "up, but something needs you"
@@ -608,78 +586,12 @@ async function applyBadge(status, screening = null, captureCode = null, evidence
       privateWindowsHint() !== null);
   const { text, color } = needsAttention ? BADGE[STATUS.NO_BRIDGE] : base;
 
-  // The blocked count fills the EMPTY badge and nothing else. Every existing
-  // badge value still wins — '…' warming, 'off' disconnected, '!' attention,
-  // '?' unknown — so no state that already means something is overwritten by a
-  // count, and the '' healthy badge is the only one relaxed. That keeps the
-  // whole existing contract intact: a non-empty badge still means exactly what
-  // it meant before, and the one new value is scoped to the ten seconds after a
-  // block on an otherwise-healthy browser.
-  //
-  // Colour is left as the base status colour — green, when this can appear at
-  // all. A block is enforcement working, and repainting the badge amber or red
-  // for it would say the opposite.
-  // One clock reading for the whole decision, so the text and the clear that
-  // follows it cannot disagree about what time it is.
-  const now = Date.now();
-  const blocked = text === '' ? blockBadgeText(evidence, now) : null;
-
   try {
     await ext.action.setBadgeBackgroundColor({ color });
-    await ext.action.setBadgeText({ text: blocked ?? text });
+    await ext.action.setBadgeText({ text });
   } catch {
     /* action API occasionally unavailable during transitions */
   }
-
-  // Best-effort prompt clear. The window is authoritative — this only decides
-  // whether the badge empties on time or waits for the next wake. A worker
-  // evicted before it fires loses nothing but the promptness.
-  if (blocked) scheduleBlockBadgeClear(blockBadgeRemainingMs(evidence, now));
-}
-
-// What is LEFT of the window, not how long the window is.
-//
-// The clear used to be scheduled at BLOCK_BADGE_MS from the moment it was
-// armed, which is only the same thing on the wake that recorded the block. Any
-// later badge write inside the window — the next heartbeat, a popup opening, a
-// second capture — re-armed a full ten seconds from THEN, so a wake at +9 s left
-// the count on the toolbar for 19 s. Repeated often enough (a busy chat page
-// writes the badge on every capture) the badge could be held past the window
-// indefinitely, which is precisely the "empty when healthy" contract this
-// feature promised not to break.
-function blockBadgeRemainingMs(evidence, now) {
-  const at = Number(evidence?.lastBlockAt) || 0;
-  return Math.max(0, BLOCK_BADGE_MS - (now - at));
-}
-
-// One pending clear at a time: a burst of blocks should extend the window, not
-// queue a clear per block, each of which would fire while the window is still
-// open and be immediately undone by the next capture's badge write.
-let blockBadgeClear = null;
-function scheduleBlockBadgeClear(remainingMs) {
-  if (blockBadgeClear) clearTimeout(blockBadgeClear);
-  blockBadgeClear = setTimeout(() => {
-    blockBadgeClear = null;
-    // Re-derive rather than blanking: the status may have moved to something
-    // with its own badge value in the meantime, and this must not clobber it.
-    void refreshBadgeFromEvidence(null);
-  }, remainingMs + 250);
-  // Node's timers keep the process alive and fire into whatever runs next; a
-  // browser's do not. Under `node --test` that difference is a pending badge
-  // write landing in an unrelated later test, which is how a suite gets a
-  // failure nobody can place. `unref` is Node-only and absent in the worker.
-  blockBadgeClear?.unref?.();
-}
-
-// Test hook, and the reason it exists rather than the tests reaching in: the
-// timer above is deliberately fire-and-forget in production, so there is no
-// natural seam to await. A suite that has just driven a block needs to cancel
-// the pending clear before moving on, or the next test inherits it.
-// `unref` alone is not enough — it stops the timer holding the process open, not
-// from firing while the process is still busy.
-export function __cancelBlockBadgeClear() {
-  if (blockBadgeClear) clearTimeout(blockBadgeClear);
-  blockBadgeClear = null;
 }
 
 // A Promise belongs to this worker instance. Session storage outlives worker
@@ -793,8 +705,7 @@ async function performCheck(_reason) {
       withheldItems: screening.withheldItems ?? 0,
       redactedItems: screening.redactedItems ?? 0,
       // Requests the desktop app decided to block this session. Carried into
-      // the popup's state beside the other three counts; `lastBlockAt` stays in
-      // the session evidence, since only the badge window reads it.
+      // the popup's state beside the other three counts.
       blockedSends: screening.blockedSends ?? 0,
       // `{ browser }` while Locke is team-locked here and this extension is not
       // allowed in private windows, else null. Words and a badge glyph only.
@@ -805,7 +716,7 @@ async function performCheck(_reason) {
     await setState(next);
     if (!consentIsCurrent(consent)) return consentRequiredState();
     await applyBadge(
-      next.status, next.screening, next.lastCaptureFailure?.code ?? null, screening
+      next.status, next.screening, next.lastCaptureFailure?.code ?? null
     );
     if (!consentIsCurrent(consent)) return consentRequiredState();
     await scheduleNextAlarm(next);
@@ -1394,7 +1305,6 @@ refreshDebugFlag();
 onDataConsentChanged(() => {
   if (requiresDataConsent()) void readDataConsent().then(consent => {
     if (!consent.granted) {
-      __cancelBlockBadgeClear();
       void consentRequiredState();
     }
   });
