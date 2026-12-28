@@ -16,6 +16,9 @@ strict SemVer.
   been blocked for ten seconds after each block, which read as a notification.
   The count is in the popup only. The icon still shows `!`, `off` and `?` when
   masking is down, disconnected or unknown, and `…` while it starts.
+- **Project chats and Code sessions on claude.ai are screened.** Messages,
+  edits and unsent drafts in a project chat, and the messages of a Code
+  session, went out unread before.
 
 ## [2.2.0] — 2026-12-23
 
