@@ -8,6 +8,11 @@ strict SemVer.
 
 ## [Unreleased]
 
+- **No more number on the toolbar icon.** The icon showed how many requests had
+  been blocked for ten seconds after each block, which read as a notification.
+  The count is in the popup only. The icon still shows `!`, `off` and `?` when
+  masking is down, disconnected or unknown, and `…` while it starts.
+
 ## [2.2.0] — 2026-12-23
 
 **Summary.** 2.2.0 shows people what was masked, makes screening harder for a
