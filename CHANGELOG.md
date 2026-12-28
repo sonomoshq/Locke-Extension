@@ -8,6 +8,10 @@ strict SemVer.
 
 ## [Unreleased]
 
+- **Project chats and Code sessions on claude.ai are screened.** Messages,
+  edits and unsent drafts in a project chat, and the messages of a Code
+  session, went out unread before.
+
 ## [2.2.0] — 2026-12-23
 
 **Summary.** 2.2.0 shows people what was masked, makes screening harder for a
