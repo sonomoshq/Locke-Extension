@@ -54,7 +54,8 @@ statement is:
    *contains*. `scripts/audit-payload.mjs` walks the staged payload —
    the bytes that go into the zip, not the repository — and fails on any
    absolute URL that is not `http://127.0.0.1`, `http://localhost` or
-   the `https://sonomos.ai/` link the popup opens in a tab, and on
+   the `https://sonomos.ai/` and `https://my.sonomos.ai/` links the popup
+   opens in a tab, and on
    `eval`, `new Function`, a remote dynamic `import()`,
    `document.write` or `innerHTML` built by concatenation. An
    unrecognised URL fails closed. `quality.yml::payload-audit` runs it

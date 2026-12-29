@@ -29,7 +29,7 @@ const ALLOWED_ORIGINS = ['http://127.0.0.1', 'http://localhost'];
 // Absolute URLs allowed to appear as non-network references: user-facing links
 // the popup opens in a tab. These are navigations a person chooses, not
 // requests the extension makes.
-const ALLOWED_LINKS = ['https://sonomos.ai/'];
+const ALLOWED_LINKS = ['https://sonomos.ai/', 'https://my.sonomos.ai/'];
 
 // Dynamic code execution. MV3 forbids remote code outright; these are the
 // shapes that smuggle it in.

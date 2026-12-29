@@ -286,11 +286,25 @@ function shippedUnscreened(receipt) {
 // counting it as "screening is down" would blame the screener for a wire
 // fault. It is neither, and now it says so.
 //
+// A block that is about ONE request — its body could not be read, or it is over
+// a size limit — is no evidence at all: null, and whatever was known stands.
+// Claude's own page sends a report no parser can read about once a minute;
+// counting that as an outage would raise the "not working" alert on a healthy
+// machine. The request itself is still held.
+//
 // `fragment` stays a fact about the reason STRING (via `infrastructureFragment`,
 // never a re-spelling of `blockCause`) so callers that persist or audit-log it
 // keep getting a value from our own closed set, or `null` when the classification
 // came from `blockCause` and no legacy fragment happened to match too — `null`
 // here is honest, not a regression: `state` already carries the real answer.
+const ONE_REQUEST_REASONS = Object.freeze([
+  /^request body could not be read \(/,
+  /^unparseable request: /,
+  /^request exceeds the size cap/,
+  /^request holds .* cap$/,
+  /^request parser .* exceeds cap$/
+]);
+
 export function evidenceFromReceipt(receipt, now = Date.now()) {
   const cannotTell = { state: SCREENING.UNCONFIRMED, fragment: null, at: now, code: 'verdict-unreadable' };
   if (!receipt || typeof receipt !== 'object') return cannotTell;
@@ -305,6 +319,9 @@ export function evidenceFromReceipt(receipt, now = Date.now()) {
   }
   if (decision === 'block') {
     if (typeof receipt.reason !== 'string' || receipt.reason === '') return cannotTell;
+    if (receipt.blockCause === 'infrastructure' && ONE_REQUEST_REASONS.some((re) => re.test(receipt.reason))) {
+      return null;
+    }
     return isInfrastructureBlock(receipt)
       ? { state: SCREENING.UNAVAILABLE, fragment: infrastructureFragment(receipt.reason), at: now, code: null }
       : { state: SCREENING.AVAILABLE, fragment: null, at: now, code: null };

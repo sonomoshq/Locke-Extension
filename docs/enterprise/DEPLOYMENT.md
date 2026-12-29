@@ -55,8 +55,8 @@ Locke.
   one host permission, `http://127.0.0.1/*`, and
   `quality.yml::payload-audit` fails the job on any absolute URL in the
   staged payload that is not `http://127.0.0.1`, `http://localhost`, or
-  the `https://sonomos.ai/` links the popup opens in a tab (its privacy
-  notice and EULA).
+  the `https://sonomos.ai/` and `https://my.sonomos.ai/` links the popup
+  opens in a tab (downloads, account, privacy notice and EULA).
 
   `[corrected 2026-09-01]` This bullet used to claim the extension "makes
   no outbound network requests" and that "there is no HTTP endpoint".
@@ -210,8 +210,7 @@ nothing about the browser. The host writes the answer to a file for the proxy.
   (see the table above), so on Chrome the member has to tick "Allow in
   Incognito" once. While the Locke helper says the PC is team-locked and the
   extension is not allowed in private windows, the extension's popup shows the
-  two steps and the toolbar badge shows the amber `!`; both clear on their own
-  once it is allowed. Edge says "Allow in InPrivate"; Firefox says "Run in
+  two steps until it is allowed. The toolbar icon does not change for this. Edge says "Allow in InPrivate"; Firefox says "Run in
   Private Windows" (the `private_browsing` policy above sets it for a
   force-installed Firefox). Nothing is drawn in web pages.
 - **This message is part of screening, so it follows the screening consent, not

@@ -83,7 +83,6 @@ test('a protocol mismatch is actionable without claiming a connection or screeni
   assert.equal(state.error, 'bridge-protocol-mismatch');
   const { copyFor } = await import('../popup/copy.js');
   const copy = copyFor(state);
-  assert.equal(copy.view, 'error');
-  assert.match(copy.detail, /incompatible versions/);
-  assert.match(copy.detail, /Update or repair/);
+  assert.equal(copy.connection, 'update');
+  assert.match(copy.text, /Update Locke/);
 });

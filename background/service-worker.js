@@ -4,15 +4,16 @@ import { nativeRequest } from '../shared/native-client.js';
 import { consentIsCurrent, DATA_CONSENT_REQUIRED, isEdgeAddonsCopy, isFirefox, requiresDataConsent, onDataConsentChanged, readDataConsent, showDataConsentIfNeeded } from '../shared/data-consent.js';
 import { detectBrowser, liveBrowserName } from '../shared/browser-info.js';
 import { createExtensionLive } from '../shared/extension-live.js';
+import { connectionFor, isDisconnected } from '../shared/connection.js';
 import { checkHealth, classifyLastError, isHostMissing } from '../shared/health-client.js';
 import { WEB_HOSTS } from '../shared/web-surfaces.generated.js';
 import { createTabPlanner } from '../shared/tab-plan.js';
 import { createTabSweep } from '../shared/tab-sweep.js';
+import { copyFor } from '../popup/copy.js';
 import { installNavigationRules, screenNavigation } from './navigation-screen.js';
 import {
   AUDIT_KEY,
   AUDIT_MAX_ENTRIES,
-  BLOCK_BADGE_MS,
   BRIDGE_MSG,
   COVERAGE_WORDS,
   DEFAULTS,
@@ -60,13 +61,13 @@ const BACKOFF_KEY = 'backoff';
 // half of REGISTRATION_MIN_INTERVAL_MS.
 const REGISTRATION_ATTEMPT_KEY = 'registrationLastAttempt';
 
-const BADGE = {
-  [STATUS.CONNECTED]:    { text: '',    color: '#16a34a' },
-  [STATUS.WARMING]:      { text: '…',   color: '#f59e0b' },
-  [STATUS.DISCONNECTED]: { text: 'off', color: '#dc2626' },
-  [STATUS.NO_BRIDGE]:    { text: '!',   color: '#f59e0b' },
-  [STATUS.UNKNOWN]:      { text: '?',   color: '#6b7280' }
-};
+// The one toolbar alert. It flashes for FLASH_MS after each check that finds
+// Locke disconnected, then stays lit until Locke is back. Not longer: a browser
+// stops an idle background after about 30 s, and one stopped mid-flash could
+// leave the icon blank.
+const ALERT = { text: '!', color: '#dc2626' };
+const FLASH_MS = 20_000;
+const FLASH_STEP_MS = 500;
 
 function initialState() {
   return {
@@ -187,7 +188,6 @@ async function writeNotSetUp(value) {
 async function recordNotSetUp(requested) {
   // What was actually stored, which a connection that landed first overrides.
   const value = await storeNotSetUp(requested);
-  await setActionTitle(value);
   await maybeShowNotConnectedTab(value);
   return value;
 }
@@ -216,20 +216,6 @@ function maybeShowNotConnectedTab(notSetUp) {
     } catch { /* cosmetic: the popup and toolbar still say it */ }
   })();
   return welcomeDecision;
-}
-
-// The toolbar tooltip. While Locke is not set up it says so in words, so the
-// state is visible on hover without opening the popup; otherwise it is the
-// manifest's own title. Cosmetic: never let it fail a check.
-async function setActionTitle(notSetUp) {
-  try {
-    const title = notSetUp === true
-      ? 'Locke Extension — not connected. Install the Locke desktop app to start screening (click for the link).'
-      : privateWindowsHint() !== null
-        ? 'Locke Extension — private windows are not covered yet. Click for the steps.'
-        : (ext.runtime.getManifest?.()?.action?.default_title ?? 'Locke Extension');
-    await ext.action.setTitle({ title });
-  } catch { /* the badge and popup still say it */ }
 }
 
 // Not set up, before any data-sharing consent (Firefox/Edge): the extension
@@ -304,7 +290,6 @@ function initialScreening() {
     // `lastCaptureFailure`, not counted here. See shared/screening.js
     // `tallyFromReceipt` for why the two must not be pooled.
     blockedSends: 0,
-    lastBlockAt: null,  // drives the badge's BLOCK_BADGE_MS window
     lastUncheckedAt: null
   };
 }
@@ -467,10 +452,6 @@ async function applyScreening(evidence, tally) {
       next.redactedItems = (prev.redactedItems ?? 0) + (tally.redactedItems ?? 0);
       next.blockedSends = (prev.blockedSends ?? 0) + (tally.blockedSends ?? 0);
       if (tally.uncheckedSends > 0) next.lastUncheckedAt = evidence?.at ?? Date.now();
-      // Stamped from the receipt's own observation time when we have one, so
-      // the badge window is measured from when the block HAPPENED rather than
-      // from when this serialized write got its turn.
-      if (tally.blockedSends > 0) next.lastBlockAt = evidence?.at ?? Date.now();
       changed = true;
     }
 
@@ -498,20 +479,19 @@ async function applyScreening(evidence, tally) {
 // last one a real probe established, which is the only status anyone here is
 // entitled to assert. `screeningFor` with no live signal falls through to
 // exactly the evidence just written — see shared/screening.js.
-// `null` means "re-derive from whatever is stored" — the shape the badge-clear
-// timer uses, and the one a caller with no evidence in hand wants: reading the
-// stored copy is how it avoids blanking a badge the current status still earns.
 async function refreshBadgeFromEvidence(evidence) {
   try {
-    const stored = evidence ?? await getScreening();
     const state = await getState();
     const now = Date.now();
-    await applyBadge(
-      state.status,
-      screeningFor(state.status, stored, now),
-      captureFailureToName(stored, now)?.code ?? null,
-      stored
-    );
+    const next = {
+      ...state,
+      screening: screeningFor(state.status, evidence, now),
+      lastCaptureFailure: captureFailureToName(evidence, now)
+    };
+    await applyBadge(next);
+    // Locke just checked a real request, so a stored "disconnected" is out of
+    // date. Ask again now; the alert should not wait for the next heartbeat.
+    if (evidence.state === SCREENING.AVAILABLE && isDisconnected(connectionFor(next))) void runCheck('receipt');
   } catch {
     /* the badge is a hint; never let it break the capture path */
   }
@@ -556,141 +536,48 @@ async function appendAudit(kind, details = {}) {
   }
 }
 
-// The toolbar badge, from the connection status AND the screening state.
-//
-// Connected shows no badge at all, which reads as "nothing to report". That is
-// the right mark for a connected extension that is screening, and the wrong
-// one for a connected extension whose screener is down — in that state every
-// in-scope request is being held back and the toolbar is saying nothing about
-// it, which is the same unearned reassurance the popup used to give. So a
-// connected-but-not-screening extension gets the amber `!` that STATUS.NO_BRIDGE
-// already uses for "up, but something needs you".
-//
-// UNCONFIRMED keeps the blank badge for the state it was named after — "no
-// capture has proved anything yet", typically a fresh browser start. An absent
-// mark is the absence of a claim, not a green one, and "we cannot tell yet"
-// does not warrant pulling the user's eye to the toolbar on every startup.
-//
-// ONE EVENT INSIDE UNCONFIRMED IS MARKED, and the split is deliberate.
-// `code: 'sent-unscreened'` is not "we cannot tell": it is a fact we know —
-// under the user's own fail-open window a request went out carrying bytes
-// nobody examined (shared/screening.js `shippedUnscreened`). Left blank, the
-// one state where content provably left unprotected was the one state the
-// toolbar said nothing about, while a screening outage — where nothing leaked,
-// because everything was held back — wore the amber `!`. That ordering is
-// backwards: the outage is the safe failure and the leak is the costly one.
-//
-// It is the SAME amber `!`, not a new glyph. The mark means "up, but something
-// needs you" in both cases and the popup one click away carries the sentence
-// that distinguishes them (`popup/copy.js` gives `sent-unscreened` its own
-// line, saying plainly that the bytes left). A second glyph would ask the user
-// to learn a legend to find out what the popup will tell them in words.
-//
-// It clears itself. `lastCaptureFailure` is null outside
-// SCREENING_CONTRADICTION_WINDOW_MS and one clean receipt restores AVAILABLE,
-// so this marks a recent event, never a standing penalty for a setting the
-// user is entitled to have on.
-// The blocked-count badge text, or null when the window is closed or there is
-// nothing to report. A pure function of the stored evidence and the clock, so a
-// badge write from ANY wake — capture, heartbeat, popup — computes it afresh and
-// an evicted worker cannot leave a stale number behind.
-//
-// Clamped at 99+: three characters is roughly all a badge renders legibly, and
-// the exact figure past that point is the popup's job anyway.
-function blockBadgeText(evidence, now) {
-  const count = Number(evidence?.blockedSends) || 0;
-  const at = Number(evidence?.lastBlockAt) || 0;
-  if (count <= 0 || at <= 0) return null;
-  // A future timestamp means a clock that moved backwards, not a block that has
-  // not happened yet; treat it as expired rather than as a window that never
-  // closes.
-  const age = now - at;
-  if (age < 0 || age > BLOCK_BADGE_MS) return null;
-  return count > 99 ? '99+' : String(count);
-}
-
-async function applyBadge(status, screening = null, captureCode = null, evidence = null) {
-  const base = BADGE[status] ?? BADGE[STATUS.UNKNOWN];
-  // The private-windows hint (a team-locked PC where the extension is not
-  // allowed in private windows) is the same "up, but something needs you"
-  // mark; the popup carries the sentence and the steps.
-  const needsAttention = status === STATUS.CONNECTED &&
-    (screening === SCREENING.UNAVAILABLE || captureCode === 'sent-unscreened' ||
-      privateWindowsHint() !== null);
-  const { text, color } = needsAttention ? BADGE[STATUS.NO_BRIDGE] : base;
-
-  // The blocked count fills the EMPTY badge and nothing else. Every existing
-  // badge value still wins — '…' warming, 'off' disconnected, '!' attention,
-  // '?' unknown — so no state that already means something is overwritten by a
-  // count, and the '' healthy badge is the only one relaxed. That keeps the
-  // whole existing contract intact: a non-empty badge still means exactly what
-  // it meant before, and the one new value is scoped to the ten seconds after a
-  // block on an otherwise-healthy browser.
-  //
-  // Colour is left as the base status colour — green, when this can appear at
-  // all. A block is enforcement working, and repainting the badge amber or red
-  // for it would say the opposite.
-  // One clock reading for the whole decision, so the text and the clear that
-  // follows it cannot disagree about what time it is.
-  const now = Date.now();
-  const blocked = text === '' ? blockBadgeText(evidence, now) : null;
-
+// The toolbar icon says one thing: a red mark when Locke is disconnected, and
+// nothing otherwise. shared/connection.js decides which, so the icon and
+// the popup always agree. "Disconnected" includes an app that is reachable but
+// not checking anything, because requests are held then too. A count, a pause or a message sent under the person's own fail-open setting is
+// in the popup only.
+async function applyBadge(state) {
+  const connection = connectionFor(state);
+  const alert = isDisconnected(connection);
+  flash(alert);
   try {
-    await ext.action.setBadgeBackgroundColor({ color });
-    await ext.action.setBadgeText({ text: blocked ?? text });
+    await ext.action.setBadgeBackgroundColor({ color: ALERT.color });
+    await ext.action.setBadgeText({ text: alert ? ALERT.text : '' });
+    await ext.action.setTitle({
+      title: alert
+        ? `${copyFor(state).title}. Click to fix it.`
+        : (ext.runtime.getManifest?.()?.action?.default_title ?? 'Locke Extension')
+    });
   } catch {
     /* action API occasionally unavailable during transitions */
   }
-
-  // Best-effort prompt clear. The window is authoritative — this only decides
-  // whether the badge empties on time or waits for the next wake. A worker
-  // evicted before it fires loses nothing but the promptness.
-  if (blocked) scheduleBlockBadgeClear(blockBadgeRemainingMs(evidence, now));
 }
 
-// What is LEFT of the window, not how long the window is.
-//
-// The clear used to be scheduled at BLOCK_BADGE_MS from the moment it was
-// armed, which is only the same thing on the wake that recorded the block. Any
-// later badge write inside the window — the next heartbeat, a popup opening, a
-// second capture — re-armed a full ten seconds from THEN, so a wake at +9 s left
-// the count on the toolbar for 19 s. Repeated often enough (a busy chat page
-// writes the badge on every capture) the badge could be held past the window
-// indefinitely, which is precisely the "empty when healthy" contract this
-// feature promised not to break.
-function blockBadgeRemainingMs(evidence, now) {
-  const at = Number(evidence?.lastBlockAt) || 0;
-  return Math.max(0, BLOCK_BADGE_MS - (now - at));
-}
-
-// One pending clear at a time: a burst of blocks should extend the window, not
-// queue a clear per block, each of which would fire while the window is still
-// open and be immediately undone by the next capture's badge write.
-let blockBadgeClear = null;
-function scheduleBlockBadgeClear(remainingMs) {
-  if (blockBadgeClear) clearTimeout(blockBadgeClear);
-  blockBadgeClear = setTimeout(() => {
-    blockBadgeClear = null;
-    // Re-derive rather than blanking: the status may have moved to something
-    // with its own badge value in the meantime, and this must not clobber it.
-    void refreshBadgeFromEvidence(null);
-  }, remainingMs + 250);
-  // Node's timers keep the process alive and fire into whatever runs next; a
-  // browser's do not. Under `node --test` that difference is a pending badge
-  // write landing in an unrelated later test, which is how a suite gets a
-  // failure nobody can place. `unref` is Node-only and absent in the worker.
-  blockBadgeClear?.unref?.();
-}
-
-// Test hook, and the reason it exists rather than the tests reaching in: the
-// timer above is deliberately fire-and-forget in production, so there is no
-// natural seam to await. A suite that has just driven a block needs to cancel
-// the pending clear before moving on, or the next test inherits it.
-// `unref` alone is not enough — it stops the timer holding the process open, not
-// from firing while the process is still busy.
-export function __cancelBlockBadgeClear() {
-  if (blockBadgeClear) clearTimeout(blockBadgeClear);
-  blockBadgeClear = null;
+let flashTimer = null;
+let flashSteps = 0;
+function flash(on) {
+  if (!on) {
+    clearInterval(flashTimer);
+    flashTimer = null;
+    return;
+  }
+  // An even number of steps ends on the mark, never on blank.
+  flashSteps = FLASH_MS / FLASH_STEP_MS;
+  if (flashTimer !== null) return;
+  flashTimer = setInterval(() => {
+    flashSteps -= 1;
+    const last = flashSteps <= 0;
+    if (last) flash(false);
+    try {
+      Promise.resolve(ext.action.setBadgeText({ text: last || flashSteps % 2 === 0 ? ALERT.text : '' })).catch(() => {});
+    } catch { /* as above */ }
+  }, FLASH_STEP_MS);
+  flashTimer?.unref?.(); // Node only: a test run does not wait for the flash
 }
 
 // A Promise belongs to this worker instance. Session storage outlives worker
@@ -706,9 +593,7 @@ async function consentRequiredState() {
   const notSetUp = await storeNotSetUp(await notSetUpWithoutProbe());
   const state = { ...initialState(), error: DATA_CONSENT_REQUIRED, screening: SCREENING.UNAVAILABLE, notSetUp };
   await setState(state);
-  await ext.action.setBadgeText({ text: '!' });
-  await ext.action.setBadgeBackgroundColor({ color: '#f59e0b' });
-  await setActionTitle(notSetUp);
+  await applyBadge(state);
   broadcast(state);
   return state;
 }
@@ -783,6 +668,8 @@ async function performCheck(_reason) {
       lastCheck: result.timestamp,
       lastChange: statusChanged ? result.timestamp : prev.lastChange,
       error: result.error,
+      noBridgeKind: result.noBridgeKind ?? null,
+      appMissing: result.appMissing === true,
       consecutiveFailures,
       // A browser that has never reached Locke, on an install IT didn't push:
       // the popup says the app is missing and links to it, and the shim lets
@@ -805,20 +692,17 @@ async function performCheck(_reason) {
       withheldItems: screening.withheldItems ?? 0,
       redactedItems: screening.redactedItems ?? 0,
       // Requests the desktop app decided to block this session. Carried into
-      // the popup's state beside the other three counts; `lastBlockAt` stays in
-      // the session evidence, since only the badge window reads it.
+      // the popup's state beside the other three counts.
       blockedSends: screening.blockedSends ?? 0,
       // `{ browser }` while Locke is team-locked here and this extension is not
-      // allowed in private windows, else null. Words and a badge glyph only.
+      // allowed in private windows, else null. Words in the popup only.
       privateWindows: privateWindowsHint()
     };
 
     if (!consentIsCurrent(consent)) return consentRequiredState();
     await setState(next);
     if (!consentIsCurrent(consent)) return consentRequiredState();
-    await applyBadge(
-      next.status, next.screening, next.lastCaptureFailure?.code ?? null, screening
-    );
+    await applyBadge(next);
     if (!consentIsCurrent(consent)) return consentRequiredState();
     await scheduleNextAlarm(next);
     if (!consentIsCurrent(consent)) return consentRequiredState();
@@ -840,7 +724,7 @@ async function performCheck(_reason) {
       lastCaptureFailure: null
     };
     await setState(next);
-    await applyBadge(next.status, next.screening);
+    await applyBadge(next);
     if (!consentIsCurrent(consent)) return consentRequiredState();
     broadcast(next);
     return next;
@@ -950,7 +834,7 @@ async function postPresenceBeacon() {
 //
 // The one thing it does on success: an `approved` reply re-arms the health
 // alarm at its floor, so recovery costs one heartbeat instead of waiting out
-// a 300 s backoff that was earned while the host was refusing us.
+// a backoff that was earned while the host was refusing us.
 async function requestHostRegistration() {
   try {
     const id = ext.runtime.id;
@@ -1177,17 +1061,16 @@ onDataConsentChanged(() => { void extensionLive.announce(); });
 // On a team-locked PC where this extension is NOT allowed in private windows,
 // a private window cannot be handed to us, so Locke does not let it through
 // unscreened and AI sites may not load properly there. The member is told in
-// the popup (popup/copy.js, with the steps for their browser) and the toolbar
-// badge turns to the same amber `!` the popup explains. Nothing is drawn in a
-// page. It shows for as long as the condition holds and clears itself the
-// moment `private_allowed` becomes true, `team_locked` is false, or the host
+// the popup (popup/copy.js, with the steps for their browser), not on the
+// toolbar icon. Nothing is drawn in a page. It shows for as long as the
+// condition holds and clears itself the moment `private_allowed` becomes true, `team_locked` is false, or the host
 // stops answering.
 //
 // ONLY the latest ack from the host says the PC is team-locked
 // (`team_locked: true`). No ack, or an ack without the field (an older Locke),
 // is "not known" and shows nothing: there is no guessing from how the
 // extension was installed. And nothing about screening reads this; it decides
-// words and one badge glyph, never whether a request is held, sent or blocked.
+// words, never whether a request is held, sent or blocked.
 function liveBrowser() {
   return liveBrowserName({
     firefox: isFirefox(),
@@ -1206,8 +1089,8 @@ function privateWindowsHint() {
     : null;
 }
 
-// The condition moved. Put it into the stored state the popup renders, the
-// toolbar badge and the tooltip, without waiting for the next health check.
+// The condition moved. Put it into the stored state the popup renders, without
+// waiting for the next health check.
 async function showPrivateWindowsHint() {
   try {
     const hint = privateWindowsHint();
@@ -1215,8 +1098,6 @@ async function showPrivateWindowsHint() {
     if ((state.privateWindows?.browser ?? null) === (hint?.browser ?? null)) return;
     const next = { ...state, privateWindows: hint };
     await setState(next);
-    await refreshBadgeFromEvidence(null);
-    await setActionTitle(next.notSetUp === true);
     broadcast(next);
   } catch { /* a hint: never let it break anything else */ }
 }
@@ -1402,7 +1283,6 @@ refreshDebugFlag();
 onDataConsentChanged(() => {
   if (requiresDataConsent()) void readDataConsent().then(consent => {
     if (!consent.granted) {
-      __cancelBlockBadgeClear();
       void consentRequiredState();
     }
   });
@@ -1465,7 +1345,7 @@ ext.runtime.onInstalled.addListener(async (details) => {
   }
   await showDataConsentIfNeeded().catch(() => {});
   await setState(initialState());
-  await applyBadge(STATUS.UNKNOWN);
+  await applyBadge(initialState());
   await ext.alarms.create(ALARM_NAME, { periodInMinutes: 0.5 });
   await ensurePresenceAlarm();
   sendPresenceBeacon();
@@ -1497,7 +1377,7 @@ ext.alarms.onAlarm.addListener((alarm) => {
   // The health beat, and only the health check. The beacon used to fire here
   // too; that is exactly what tied "I am installed" to the backoff below it,
   // so it is gone from this branch rather than kept as a redundant second
-  // producer with a five-minute worst case. The top-level `ensurePresenceAlarm`
+  // producer with the backoff as its worst case. The top-level `ensurePresenceAlarm`
   // is the real safety net — this wake re-runs it.
   if (alarm.name === ALARM_NAME) {
     runCheck('alarm');

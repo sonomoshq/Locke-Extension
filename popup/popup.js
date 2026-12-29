@@ -4,50 +4,62 @@ import { MSG, SCREENING_KEY, STATE_KEY, STATUS } from '../shared/constants.js';
 import { copyFor, privateHintFor } from './copy.js';
 import { readDataConsent, requiresDataConsent } from '../shared/data-consent.js';
 
-const el = {
-  statusBadge: document.getElementById('statusBadge'),
-  screeningValue: document.getElementById('screeningValue'),
-  statusDetail: document.getElementById('statusDetail'),
-  screeningNote: document.getElementById('screeningNote'),
-  getAppLink: document.getElementById('getAppLink'),
-  privateHint: document.getElementById('privateHint'),
-  privateHintTitle: document.getElementById('privateHintTitle'),
-  privateHintBody: document.getElementById('privateHintBody'),
-  privateHintHow: document.getElementById('privateHintHow'),
-  privateHintSteps: document.getElementById('privateHintSteps')
-};
+const el = Object.fromEntries([
+  'statusTitle', 'statusText', 'primaryAction', 'secondaryAction',
+  'facts', 'factsLabel', 'factsList', 'session', 'sessionList',
+  'privateHint', 'privateHintTitle', 'privateHintBody', 'privateHintSteps'
+].map((id) => [id, document.getElementById(id)]));
 
-// All wording lives in copy.js, which is pure and pinned by test — the popup
-// is the one place where a wrong sentence is itself the defect. Two rows,
-// because the two facts are genuinely separate: whether the desktop app is
-// reachable, and whether anything is actually screening.
+// All wording lives in copy.js, which is pure and pinned by test.
 function render(state) {
   const copy = copyFor(state);
-  el.statusBadge.dataset.status = copy.view;
-  el.statusBadge.textContent = copy.badge;
-  el.screeningValue.dataset.screening = copy.screening;
-  el.screeningValue.textContent = copy.screeningLabel;
-  el.statusDetail.textContent = copy.detail;
-  el.screeningNote.textContent = copy.note ?? '';
-  el.screeningNote.hidden = copy.note === null;
-  if (el.getAppLink) el.getAppLink.hidden = copy.getApp !== true;
+  el.statusTitle.dataset.connection = copy.connection;
+  el.statusTitle.textContent = copy.title;
+  showText(el.statusText, copy.text);
+  showLink(el.primaryAction, copy.primary);
+  showLink(el.secondaryAction, copy.secondary);
+  renderFacts(copy.facts);
+  el.session.hidden = copy.session.length === 0;
+  el.sessionList.replaceChildren(...copy.session.map(listItem));
   renderPrivateHint(privateHintFor(state));
+}
+
+function showText(node, text) {
+  node.textContent = text ?? '';
+  node.hidden = !text;
+}
+
+function showLink(node, link) {
+  node.hidden = !link;
+  if (!link) return;
+  node.textContent = link.label;
+  node.href = link.href;
+}
+
+function listItem(text) {
+  const item = document.createElement('li');
+  item.textContent = text;
+  return item;
+}
+
+function renderFacts(facts) {
+  el.facts.hidden = facts === null;
+  el.factsLabel.textContent = facts?.label ?? '';
+  el.factsList.replaceChildren(...(facts?.items ?? []).map(({ kind, text }) => {
+    const item = listItem(text);
+    item.dataset.kind = kind;
+    return item;
+  }));
 }
 
 // Fixed text only, set with textContent. Shown while the worker says the
 // condition holds, gone the moment it stops.
 function renderPrivateHint(hint) {
-  if (!el.privateHint) return;
   el.privateHint.hidden = hint === null;
   if (hint === null) return;
   el.privateHintTitle.textContent = hint.title;
   el.privateHintBody.textContent = hint.body;
-  el.privateHintHow.textContent = hint.how;
-  el.privateHintSteps.replaceChildren(...hint.steps.map((text) => {
-    const item = document.createElement('li');
-    item.textContent = text;
-    return item;
-  }));
+  el.privateHintSteps.replaceChildren(...hint.steps.map(listItem));
 }
 
 let pendingCheck = null;
