@@ -266,6 +266,8 @@ html.theme-dark .btn-primary:hover {
   transition: background-color 160ms ease;
 }
 
+.help-links .help-wide { grid-column: 1 / -1; }
+
 .help-links a:hover { background: rgba(0, 0, 0, 0.05); }
 
 .help-links a:focus-visible {
@@ -304,6 +306,8 @@ html.theme-dark .popup-disclaimer { color: #A8A8A8; }
   margin: 0 6px;
   opacity: 0.6;
 }
+
+.popup-version { text-transform: none; }
 
 .popup-link {
   color: inherit;

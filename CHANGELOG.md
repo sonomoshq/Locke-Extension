@@ -16,7 +16,8 @@ strict SemVer.
 **Added — help links and the logo in the popup**
 - The popup links to a support ticket form and to the support center, both on
   sonomos.ai, so they work without the Locke app. The extension sends nothing
-  itself.
+  itself. **Something not masked?** opens the same form for reporting a miss.
+- The version number shows beside Privacy and EULA.
 - The Sonomos traffic light sits next to the name.
 
 **Changed — the toolbar icon and the popup**
