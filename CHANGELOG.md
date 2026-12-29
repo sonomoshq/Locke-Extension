@@ -11,6 +11,10 @@ strict SemVer.
 - **Project chats and Code sessions on claude.ai are screened.** Messages,
   edits and unsent drafts in a project chat, and the messages of a Code
   session, went out unread before.
+- **No more number on the toolbar icon.** The icon showed how many requests had
+  been blocked for ten seconds after each block, which read as a notification.
+  The count is in the popup only. The icon still shows `!`, `off` and `?` when
+  masking is down, disconnected or unknown, and `…` while it starts.
 
 **Changed — the Sonomos traffic light is the extension's logo**
 - `icons/icon-{16,32,48,128}.png` show the Sonomos traffic light, on a white
