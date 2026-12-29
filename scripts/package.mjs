@@ -5,6 +5,8 @@
 //   dist/locke-extension-<version>-chromium.zip  — Chrome Web Store AND Edge
 //     Add-ons (Edge accepts the same MV3 zip; no separate build needed).
 //   dist/locke-extension-<version>-firefox.zip   — Firefox AMO.
+//   dist/safari/ — staged and validated, not zipped: no store takes it. The Mac
+//     app's Safari extension is built from it (safari/README.md).
 //
 // Staging and the per-target manifest transforms live in store-build.mjs;
 // zipping lives in zip.mjs (a dependency-free writer — see its header for why
@@ -33,6 +35,7 @@ if (failed.length > 0) {
 }
 
 for (const { target, dir } of results) {
+  if (target === 'safari') continue;
   const zipPath = join(dist, `locke-extension-${version}-${target}.zip`);
   writeZip(zipPath, entries(dir));
   console.log(`${target.padEnd(8)} ${zipPath}`);

@@ -11,7 +11,7 @@
 /**
  * @param {string} userAgent - navigator.userAgent (or any UA string).
  * @param {object} [nav] - navigator-like object; only `.brave` is consulted.
- * @returns {'chrome'|'edge'|'firefox'|'opera'|'vivaldi'|'brave'|'other'}
+ * @returns {'chrome'|'edge'|'firefox'|'opera'|'vivaldi'|'brave'|'safari'|'other'}
  */
 export function detectBrowser(userAgent, nav) {
   const ua = typeof userAgent === 'string' ? userAgent : '';
@@ -21,6 +21,8 @@ export function detectBrowser(userAgent, nav) {
   if (ua.includes('Vivaldi/')) return 'vivaldi';
   if (nav && nav.brave) return 'brave';
   if (ua.includes('Chrome/')) return 'chrome';
+  // Last: every Chromium UA above also says `Safari/`. `Version/` is Safari's own.
+  if (ua.includes('Version/') && ua.includes('Safari/')) return 'safari';
   return 'other';
 }
 

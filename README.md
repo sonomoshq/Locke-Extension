@@ -174,7 +174,7 @@ read-only (see [`LICENSE`](LICENSE)).
    host nor its installer is part of this repository.
 2. **Build the per-browser trees**, then load **from `dist/`** — not from the
    repo root, whose `manifest.json` is a superset carrying both background
-   families and is not valid for either browser as-is:
+   families and is not valid for any browser as-is:
 
    ```sh
    npm run package
@@ -184,6 +184,7 @@ read-only (see [`LICENSE`](LICENSE)).
      unpacked" → select `dist/chromium/`.
    - Firefox: `about:debugging` → "This Firefox" → "Load Temporary Add-on" →
      select `dist/firefox/manifest.json`.
+   - Safari (not released): see [`safari/README.md`](safari/README.md).
 3. **Chromium-family only: the load's extension ID has to be authorised.**
    Chromium derives an unpacked extension's ID (32 letters a–p) from the
    absolute path it was loaded from, so every checkout gets its own — and the
@@ -201,7 +202,7 @@ read-only (see [`LICENSE`](LICENSE)).
 
 | Path | Purpose |
 |---|---|
-| `manifest.json` | MV3 manifest. Content scripts scoped to the AI web-surface list; host permissions for loopback, Google AI Mode and the AI sites whose open tabs it reloads. Carries both browser families' keys — `npm run package` strips the wrong ones per target. |
+| `manifest.json` | MV3 manifest. Content scripts scoped to the AI web-surface list; host permissions for loopback, Google AI Mode and the AI sites whose open tabs it reloads. Carries every browser family's keys — `npm run package` strips the wrong ones per target. |
 | `background/service-worker.js` | Heartbeat, connection badge, native-messaging client, capture relay, audit log |
 | `content/shim.js` | MAIN-world fetch/XHR interception of AI web surfaces; holds, synthesizes the raw request, enforces the verdict |
 | `content/content-script.js` | Isolated-world round-trip relay: shim ⇄ service worker |
@@ -209,6 +210,7 @@ read-only (see [`LICENSE`](LICENSE)).
 | `shared/vocab.generated.js` | Generated `INFRASTRUCTURE_REASONS`, from the vendored `shared/vocab.json` (run `npm run generate`) |
 | `popup/` | Extension action popup (connection status) |
 | `shared/` | Shared constants, browser-API polyfill, health client, `ai-surfaces.json` catalog |
+| `safari/` | The Mac app extension Safari needs, and its build script |
 | `scripts/store-build.mjs` | Per-target staging + the store-rule checks `npm run validate` / `npm run package` gate on |
 | `scripts/zip.mjs` | Dependency-free deterministic ZIP writer (forward-slash entry names — see its header) |
 
@@ -220,7 +222,8 @@ npm run package    # validate, then write dist/locke-extension-<version>-{chromi
 ```
 
 The chromium zip serves both the Chrome Web Store and Edge Add-ons; the firefox
-zip goes to AMO. `npm run package` refuses to emit an artifact that fails
+zip goes to AMO. `dist/safari/` is staged and checked too but not zipped: no
+store takes it. `npm run package` refuses to emit an artifact that fails
 validation. Listing copy, permission justifications, and the human checklist
 live in [docs/store/LISTING.md](docs/store/LISTING.md).
 

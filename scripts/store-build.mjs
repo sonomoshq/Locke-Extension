@@ -1,9 +1,10 @@
 // Copyright © 2026 Sonomos, Inc. All rights reserved.
 // Staging + store-rule validation for the browser-store artifacts.
 //
-// One tree, two targets. The repo manifest carries the union of both families'
+// One tree, three targets. The repo manifest carries the union of every family's
 // keys (Chromium's `background.service_worker` + `minimum_chrome_version`,
-// Gecko's `browser_specific_settings` + `background.scripts`); each store
+// Gecko's `browser_specific_settings` + `background.scripts`, and Safari's
+// `browser_specific_settings.safari`); each store
 // rejects — or its linter flags — the other family's keys, so the per-target
 // transform strips what doesn't belong before the manifest is written.
 //
@@ -101,7 +102,7 @@ export const TARGETS = Object.freeze({
     // shipped file differs from the reviewed one only where we mean it to.
     remove: [
       ['background', 'scripts'],          // MV2/Gecko form; Chrome ignores it, reviewers ask why
-      ['browser_specific_settings']       // Gecko-only
+      ['browser_specific_settings']       // Gecko- and Safari-only
     ]
   }),
   firefox: Object.freeze({
@@ -113,7 +114,19 @@ export const TARGETS = Object.freeze({
     remove: [
       ['background', 'service_worker'],   // Firefox has no MV3 SW; it runs an event page
       ['minimum_chrome_version'],         // Chromium-only
-      ['storage']                         // Chrome-only managed_schema pointer
+      ['storage'],                        // Chrome-only managed_schema pointer
+      ['browser_specific_settings', 'safari']
+    ]
+  }),
+  // Not a store upload. Safari takes a web extension only from inside a Mac
+  // app, so this tree is the input to safari/build-appex.sh (see safari/README.md).
+  safari: Object.freeze({
+    files: [],
+    remove: [
+      ['background', 'service_worker'],   // Same event page as Firefox
+      ['minimum_chrome_version'],         // Chromium-only
+      ['storage'],                        // Safari has no storage.managed
+      ['browser_specific_settings', 'gecko']
     ]
   })
 });
@@ -215,7 +228,7 @@ const REMOTE_CODE_PATTERNS = [
 /**
  * Check a staged target against the store rules.
  *
- * @param {string} target - 'chromium' | 'firefox'
+ * @param {string} target - 'chromium' | 'firefox' | 'safari'
  * @param {string} stagedDir - directory produced by stage()
  * @returns {string[]} human-readable failures; empty means it passes.
  */
@@ -354,6 +367,8 @@ export function validate(target, stagedDir) {
     if ('minimum_chrome_version' in manifest) fail('minimum_chrome_version is Chromium-only and must be stripped');
     if ('storage' in manifest) fail('storage.managed_schema is Chrome-only and must be stripped');
 
+    if (manifest.browser_specific_settings?.safari) fail('browser_specific_settings.safari is Safari-only and must be stripped');
+
     const gecko = manifest.browser_specific_settings?.gecko;
     if (!gecko) fail('browser_specific_settings.gecko is required for AMO');
     else {
@@ -377,6 +392,19 @@ export function validate(target, stagedDir) {
         }
       }
     }
+  }
+
+  if (target === 'safari') {
+    if (manifest.background?.service_worker) fail('background.service_worker must be stripped: Safari runs the event page');
+    if (!manifest.background?.scripts?.length) fail('background.scripts is required for the Safari event page');
+    if ('minimum_chrome_version' in manifest) fail('minimum_chrome_version is Chromium-only and must be stripped');
+    if ('storage' in manifest) fail('storage.managed_schema is Chrome-only and must be stripped');
+    if (manifest.browser_specific_settings?.gecko) fail('browser_specific_settings.gecko is Gecko-only and must be stripped');
+    // 18.4 is the first Safari that has every content-script key we use
+    // (match_origin_as_fallback) AND runs an extension from a notarized app
+    // that is not from the App Store.
+    const [major, minor = 0] = String(manifest.browser_specific_settings?.safari?.strict_min_version ?? '').split('.').map(Number);
+    if (!(major > 18 || (major === 18 && minor >= 4))) fail('browser_specific_settings.safari.strict_min_version must be 18.4 or later');
   }
 
   return errors;

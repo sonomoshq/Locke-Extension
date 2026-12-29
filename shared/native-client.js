@@ -1,5 +1,5 @@
 // Copyright © 2026 Sonomos, Inc. All rights reserved.
-import { ext } from './browser.js';
+import { ext, isSafari } from './browser.js';
 import { NATIVE_HOST } from './constants.js';
 import { consentIsCurrent, DATA_CONSENT_REQUIRED, requiresDataConsent, onDataConsentChanged, readDataConsent } from './data-consent.js';
 
@@ -7,6 +7,7 @@ import { consentIsCurrent, DATA_CONSENT_REQUIRED, requiresDataConsent, onDataCon
 // well as our callbacks. Abandoning sendNativeMessage only releases neither.
 // No shared connection survives a timeout, and no captured bytes are retried.
 export function nativeRequest(payload, timeoutMs, timeoutCode) {
+  if (isSafari()) return sendToContainingApp(payload, timeoutMs, timeoutCode);
   // Keep Chrome's synchronous port creation unchanged. Firefox and Edge check the
   // persisted choice at the LAST boundary before any native app receives data.
   if (!requiresDataConsent()) return connect(payload, timeoutMs, timeoutCode);
@@ -57,5 +58,18 @@ function connect(payload, timeoutMs, timeoutCode, consent) {
     } catch (error) {
       finish(error instanceof Error ? error : new Error('native-error'));
     }
+  });
+}
+
+// Safari has no registered native hosts. A message goes to the extension handler
+// inside the app that carries this extension (safari/SafariWebExtensionHandler.swift),
+// whatever name is given, and only sendNativeMessage returns that handler's
+// answer: a connectNative port hears only what the app pushes on its own.
+function sendToContainingApp(payload, timeoutMs, timeoutCode) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(timeoutCode)), timeoutMs);
+    ext.runtime.sendNativeMessage(NATIVE_HOST, payload)
+      .then(resolve, reject)
+      .finally(() => clearTimeout(timer));
   });
 }

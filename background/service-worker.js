@@ -1,5 +1,5 @@
 // Copyright © 2026 Sonomos, Inc. All rights reserved.
-import { ext } from '../shared/browser.js';
+import { ext, isSafari } from '../shared/browser.js';
 import { nativeRequest } from '../shared/native-client.js';
 import { consentIsCurrent, DATA_CONSENT_REQUIRED, isEdgeAddonsCopy, isFirefox, requiresDataConsent, onDataConsentChanged, readDataConsent, showDataConsentIfNeeded } from '../shared/data-consent.js';
 import { detectBrowser, liveBrowserName } from '../shared/browser-info.js';
@@ -938,7 +938,11 @@ async function readPrivateAllowed() {
 // look at it. No data consent: no message, no port, and, where the check is on,
 // the proxy does not hand that browser's traffic to us. A build that needs no
 // store consent (the Chrome Web Store copy) has nothing to wait for.
+//
+// Never in Safari: the proxy does not hand Safari over to this extension on any
+// PC, so there is nobody to tell, and a native port there gets no answers.
 async function liveMayTalk() {
+  if (isSafari()) return false;
   if (!requiresDataConsent()) return true;
   const consent = await readDataConsent();
   return consent.granted === true && consentIsCurrent(consent);

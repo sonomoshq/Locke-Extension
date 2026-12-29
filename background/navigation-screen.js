@@ -21,7 +21,7 @@
 // failures (no desktop app, timeout, a malformed reply) let it continue, as it
 // always has.
 
-import { ext } from '../shared/browser.js';
+import { ext, isSafari } from '../shared/browser.js';
 import { CAPTURE_PATHS } from '../shared/web-surfaces.generated.js';
 import { INFRASTRUCTURE_REASONS } from '../shared/vocab.generated.js';
 
@@ -90,7 +90,8 @@ export function redirectRules(pageUrl, prompts = navigationPrompts()) {
       regexFilter: `^https:\\/\\/${reEscape(p.host)}${reEscape(p.path)}/?\\?([^#]*&)?${reEscape(p.pairs[0])}(&[^#]*)?(#.*)?$`,
       isUrlFilterCaseSensitive: false,
       resourceTypes: ['main_frame'],
-      requestMethods: ['get']
+      // Safari only has this condition from version 26.
+      ...(isSafari() ? {} : { requestMethods: ['get'] })
     }
   }));
 }
@@ -135,7 +136,9 @@ async function allowOnce(tabId, url) {
     regexFilter: `^${reEscape(url)}$`,
     resourceTypes: ['main_frame']
   };
-  if (Number.isInteger(tabId) && tabId >= 0) condition.tabIds = [tabId];
+  // Safari cannot scope a rule to a tab. The rule still names this exact URL,
+  // which has just been screened, so another tab gains nothing new from it.
+  if (!isSafari() && Number.isInteger(tabId) && tabId >= 0) condition.tabIds = [tabId];
   await api.updateSessionRules({
     removeRuleIds: [id],
     addRules: [{ id, priority: 2, action: { type: 'allow' }, condition }]

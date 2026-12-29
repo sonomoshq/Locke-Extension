@@ -1239,10 +1239,14 @@ verdict means no send. The residuals we accept and document:
 - **`minimum_chrome_version: 120`.** The manifest pin is the floor
   (MAIN-world content scripts + managed-storage semantics). Edge /
   Brave / Arc / Vivaldi inherit Chromium's baseline.
-- **Safari is not supported.** Safari Web Extensions need a
-  separate manifest, a different native-messaging host
-  registration, an Apple Developer account for distribution, and
-  WKWebView-specific shimming. Out of scope for v1.0.
+- **Safari is not released.** The extension builds for Safari 18.4
+  and later and has been tried in Safari on hosted Macs
+  ([`safari/README.md`](safari/README.md)), but Safari takes an
+  extension only from inside a Mac app, and no released Locke app
+  carries it. Even then it covers only the websites the person allows
+  it on: Safari asks, and on a site that was not allowed no part of
+  the extension runs. Safari also has no organisation policy for
+  extensions, so managed settings do not reach it.
 
 ## What we measure honestly
 

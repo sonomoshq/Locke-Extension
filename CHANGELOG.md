@@ -8,6 +8,10 @@ strict SemVer.
 
 ## [Unreleased]
 
+- **Safari, in preparation (not released).** The extension now builds for
+  Safari 18.4 and later, with the small Mac app extension that connects it to
+  the Locke app (`safari/`). It reaches people only when the Mac app carries it.
+  Chrome, Edge and Firefox behave as before.
 - **Project chats and Code sessions on claude.ai are screened.** Messages,
   edits and unsent drafts in a project chat, and the messages of a Code
   session, went out unread before.

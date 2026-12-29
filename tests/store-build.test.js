@@ -33,7 +33,7 @@ function validateWith(target, mutate) {
 
 // ── the shipped tree passes every store's rules ─────────────────────
 
-test('store: the repo tree validates clean for both targets', () => {
+test('store: the repo tree validates clean for every target', () => {
   withStage((dist) => {
     for (const { target, errors } of buildAll(dist)) {
       assert.deepEqual(errors, [], `${target} should validate clean`);
@@ -62,6 +62,7 @@ test('store: the firefox manifest carries no Chromium-only keys', () => {
     // Chrome-only managed_schema pointer — Firefox uses a native manifest.
     assert.equal(m.storage, undefined);
     assert.equal(m.browser_specific_settings.gecko.id, 'desktop-connector@sonomos.ai');
+    assert.equal(m.browser_specific_settings.safari, undefined);
   });
 });
 
@@ -112,7 +113,7 @@ test('store: the firefox payload drops the Chrome-only managed schema', () => {
   });
 });
 
-test('store: both targets stage every file their manifest references', () => {
+test('store: every target stages every file their manifest references', () => {
   withStage((dist) => {
     for (const target of Object.keys(TARGETS)) {
       const staged = stage(target, dist);
@@ -209,7 +210,7 @@ function walkImports(stagedDir, entry, shipped) {
   return { missing, bare, declared };
 }
 
-test('store: both targets stage every module their entry points import', () => {
+test('store: every target stages every module their entry points import', () => {
   withStage((dist) => {
     for (const target of Object.keys(TARGETS)) {
       const staged = stage(target, dist);

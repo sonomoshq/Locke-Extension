@@ -17,6 +17,11 @@ Detection and redaction still happen **in the desktop app**, never in the
 extension — the extension only applies the result. The failure posture is
 **fail-closed**: no verdict, no send.
 
+In Safari one hop differs: the message goes to a sandboxed app extension inside
+the Locke app, which passes it to the app over a socket in their shared folder,
+and the app starts the same native messaging host
+([`safari/README.md`](../../safari/README.md)). Not released yet.
+
 ## Components
 
 ```
