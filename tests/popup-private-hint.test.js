@@ -68,7 +68,7 @@ globalThis.document = {
 let answer;
 let message;
 globalThis.chrome = {
-  runtime: { sendMessage: () => answer(), onMessage: { addListener(fn) { message = fn; } } },
+  runtime: { getManifest: () => ({ version: '1.2.3' }), sendMessage: () => answer(), onMessage: { addListener(fn) { message = fn; } } },
   storage: {
     session: { get: async () => ({}) },
     onChanged: { addListener() {} }

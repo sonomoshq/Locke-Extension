@@ -101,6 +101,8 @@ async function checkWorker() {
   }
 }
 
+document.getElementById('version').textContent = `v${ext.runtime.getManifest().version}`;
+
 const dataSharing = document.getElementById('dataSharingLink');
 if (dataSharing) dataSharing.hidden = !requiresDataConsent();
 // Where the org granted consent there is nothing for the user to toggle.
