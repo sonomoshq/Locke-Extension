@@ -51,8 +51,8 @@ Locke.
   browser half is installed — and, when the native host refuses this
   extension's id, a `{ id, browser, version }` POST to
   `/register-extension` on the same loopback origin so the desktop app
-  can prompt the user to authorise it. `manifest.json` declares exactly
-  one host permission, `http://127.0.0.1/*`, and
+  can prompt the user to authorise it. The only host permission
+  in `manifest.json` it can send to is `http://127.0.0.1/*`, and
   `quality.yml::payload-audit` fails the job on any absolute URL in the
   staged payload that is not `http://127.0.0.1`, `http://localhost`, or
   the `https://sonomos.ai/` and `https://my.sonomos.ai/` links the popup
@@ -182,9 +182,11 @@ the extension does the 25 s beat and the alarm is the backstop). It says
 nothing about the browser. The host writes the answer to a file for the proxy.
 
 - The message needs no new permission (`alarms` and `nativeMessaging` were
-  already there), and nothing was added for the tab check below either. The
-  permissions are the same as before this check existed, and a test pins them.
-- **A tab may reload once, on a team-locked PC only.** A browser puts an
+  already there), and nothing was added for the team-lock tab check below either.
+- **Open AI tabs reload once when the extension is switched on or installed, on
+  any PC.** Only an AI tab whose page script does not answer reloads. Unsent text
+  in it is lost. Nothing reloads at a browser start or after an update.
+- **Any other tab may reload once, on a team-locked PC only.** A browser puts an
   extension's page script into a page only when the page loads, so a tab that
   was open before the extension arrived has no script. The extension asks the
   Locke helper first. Only if the helper's answer says `team_locked: true` does

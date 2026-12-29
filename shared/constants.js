@@ -623,6 +623,12 @@ export const TAB_SWEEP_PING_TRIES = 3;
 export const TAB_SWEEP_PING_GAP_MS = 300;
 export const TAB_SWEEP_CONCURRENCY = 6;
 export const TAB_SWEEP_RETRY_MS = 30_000;
+// After a worker start, how long the check for open AI tabs waits to hear whether
+// this is a browser start or an update (shared/ai-tabs.js).
+export const AI_TABS_WAIT_MS = 2_000;
+// storage.session: set once the open AI tabs were dealt with. The browser clears
+// it when it closes and when the extension is switched off.
+export const AI_TABS_DONE_KEY = 'aiTabsChecked';
 // storage.local: what the sweep has already settled (shared/tab-plan.js).
 export const TAB_PLAN_KEY = 'tabSweepPlan';
 // storage.session: what the sweep already did to which tab id (tabs reloaded

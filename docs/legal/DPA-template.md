@@ -87,9 +87,10 @@ controls:
   network socket, loopback included.
 - **Network isolation of what remains**: the extension's only HTTP
   call is a `{ browser, version }` presence beacon to `127.0.0.1` —
-  no Personal Data. `manifest.json::host_permissions` is loopback-only
-  (all loopback ports; match patterns cannot express one), enforced at
-  build and at push by `scripts/store-build.mjs::validate`.
+  no Personal Data. The other `host_permissions` entries name AI sites. They
+  let the extension reload open AI tabs and screen Google AI Mode, not send
+  anything there; `scripts/store-build.mjs::validate` refuses any other
+  entry that is not loopback, at build and at push.
 - **Local IPC identity**: the browser's own `allowed_origins` check
   bounds which extension may speak to the native host; extension IDs
   are browser-derived and cannot be forged.

@@ -201,7 +201,7 @@ read-only (see [`LICENSE`](LICENSE)).
 
 | Path | Purpose |
 |---|---|
-| `manifest.json` | MV3 manifest. Content scripts scoped to the AI web-surface list; one loopback host permission. Carries both browser families' keys — `npm run package` strips the wrong ones per target. |
+| `manifest.json` | MV3 manifest. Content scripts scoped to the AI web-surface list; host permissions for loopback, Google AI Mode and the AI sites whose open tabs it reloads. Carries both browser families' keys — `npm run package` strips the wrong ones per target. |
 | `background/service-worker.js` | Heartbeat, connection badge, native-messaging client, capture relay, audit log |
 | `content/shim.js` | MAIN-world fetch/XHR interception of AI web surfaces; holds, synthesizes the raw request, enforces the verdict |
 | `content/content-script.js` | Isolated-world round-trip relay: shim ⇄ service worker |
@@ -294,8 +294,8 @@ See [SECURITY.md](SECURITY.md). TL;DR:
   native-messaging host (`ai.sonomos.desktop`), which relays to the Locke
   desktop app over a user-only `0600` Unix domain socket. There is no HTTP
   daemon for request content and no screening URL for a policy to redirect.
-  The single `host_permissions` entry
-  is loopback (`http://127.0.0.1/*`) and supports the
+  The only `host_permissions` entry
+  it can send to is loopback (`http://127.0.0.1/*`), which supports the
   `{ browser, version }` presence beacon (plus `justInstalled: true` for 20
   minutes after a fresh install) and Chromium registration requests
   containing `{ id, browser, version }` — see

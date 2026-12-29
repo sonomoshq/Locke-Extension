@@ -10,9 +10,11 @@
 //
 // options: { tabs, incognito, lock, noHost, storage, session, queryThrows,
 //            reloadThrows: [ids], pageCannotRunScripts: [ids], reloadNeverHappens: [ids],
-//            settleMs, beat }
+//            settleMs, beat, start }
 //   settleMs: how long nothing may happen before the start counts as finished
 //             (default 525; a reload that never happens is judged after 3 s).
+//   start: 'browser' | 'install' | 'update': the event the browser fires for that
+//         kind of start. None when the extension is switched on.
 //   beat: after the start has settled, fire the 30 s alarm once, as the browser
 //         does, and let that settle too.
 //   lock: what the helper's ack says: true | false | null (an ack with no
@@ -95,7 +97,8 @@ function makeBrowser({
         events.push('tabs.query');
         browser.queries.push(filter);
         if (queryThrows) throw new Error('tabs.query failed');
-        return model.map(view);
+        // `ai: true` marks a tab on an AI site: what a filter by address returns.
+        return model.filter((t) => !filter.url || t.ai === true).map(view);
       },
       get: async (id) => { const t = model.find((x) => x.id === id); if (!t) throw new Error('No tab with id'); return view(t); },
       sendMessage: async (id, message, options) => {
@@ -125,6 +128,8 @@ async function startWorker(options) {
   const b = makeBrowser(options);
   globalThis.chrome = b.chrome;
   await import('../../background/service-worker.js');
+  if (options.start === 'browser') for (const fn of b.registered.startup) fn();
+  else if (options.start) for (const fn of b.registered.installed) fn({ reason: options.start });
   // Let the start-up work (the ack, the sweep and the messages) finish: wait
   // until nothing has happened for a while.
   const settle = async () => {

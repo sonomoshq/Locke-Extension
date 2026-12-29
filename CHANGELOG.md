@@ -8,6 +8,20 @@ strict SemVer.
 
 ## [Unreleased]
 
+- **Project chats and Code sessions on claude.ai are screened.** Messages,
+  edits and unsent drafts in a project chat, and the messages of a Code
+  session, went out unread before.
+- **Open AI tabs are reloaded when the extension is switched on.** A tab that
+  was open while the extension was off has no page script, so its messages went
+  out unmasked until it was reloaded. Only AI tabs that are not masking reload,
+  once; unsent text in them is lost. The manifest now names the AI sites in
+  `host_permissions`, to find those tabs. Chrome shows the same permission
+  warnings as before.
+- **A question asked in Google AI Mode no longer follows in the page's
+  address.** The question went out masked, but Google's page kept it as typed in
+  its own address, which the browser then sent to Google with later requests.
+  The address bar still shows it as typed.
+
 **Added — highlighting follows the switch in the Locke app**
 - Turning off "Highlight masked text" in Locke's Settings also turns off the
   red-to-green highlight in the browser, within about 30 seconds. Masking is
