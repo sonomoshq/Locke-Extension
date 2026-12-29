@@ -59,7 +59,7 @@ const plain = (v) => JSON.parse(JSON.stringify(v));
 function makeWorld({ dialect = 'chromium', relay, local = {}, session = {}, managed = null, userAgent = '',
                     consentRecord = { version: 1, granted: true, technical: false },
                     location = { origin: 'https://chat.openai.com', href: 'https://chat.openai.com/' },
-                    documentOrigin = null, extensionId = undefined, autoBind = true } = {}) {
+                    documentOrigin = null, extensionId = undefined, autoBind = true, document = undefined } = {}) {
   const posted = [];       // everything the content script sent the shim over the port
   const listeners = [];    // its window message listeners (there should be none)
   const windowPosts = [];  // everything it posted to `window`: only the port offers
@@ -172,6 +172,7 @@ function makeWorld({ dialect = 'chromium', relay, local = {}, session = {}, mana
 
   const sandbox = {
     location,
+    document,
     navigator: { userAgent },
     console: { log: record('log'), warn: record('warn'), debug: record('debug'), error: record('error') },
     addEventListener: (type, fn) => { if (type === 'message') listeners.push(fn); },
@@ -931,3 +932,22 @@ for (const dialect of ['chromium', 'firefox']) {
     assert.equal(world.relayed.length, 0);
   });
 }
+
+// Google's page writes the question as typed into its own address, and every
+// later request would carry that address to Google as its Referer (2026-12-29).
+test('on www.google.com, and nowhere else, the page sends Google only its origin as Referer', () => {
+  const policyOn = (hostname) => {
+    const added = [];
+    makeWorld({
+      location: { hostname, origin: `https://${hostname}`, href: `https://${hostname}/` },
+      document: {
+        head: null,
+        documentElement: { appendChild: (el) => { added.push(el); } },
+        createElement: (tag) => ({ tag })
+      }
+    });
+    return plain(added);
+  };
+  assert.deepEqual(policyOn('www.google.com'), [{ tag: 'meta', name: 'referrer', content: 'strict-origin' }]);
+  for (const host of ['claude.ai', 'mail.google.com', 'www.google.com.example.net']) assert.deepEqual(policyOn(host), []);
+});
