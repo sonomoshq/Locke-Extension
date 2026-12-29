@@ -24,8 +24,7 @@ globalThis.chrome = {
 };
 
 const nav = await import('../background/navigation-screen.js');
-const { AI_TAB_MATCHES } = await import('../shared/ai-tabs.js');
-const { NAVIGATION_SCREEN_HOSTS } = await import('../scripts/store-build.mjs');
+const { AI_TAB_PERMISSIONS, NAVIGATION_SCREEN_HOSTS } = await import('../scripts/store-build.mjs');
 const { readFileSync } = await import('node:fs');
 const manifest = JSON.parse(readFileSync(new URL('../manifest.json', import.meta.url)));
 
@@ -134,7 +133,7 @@ test('a URL that is not a catalog navigation is let through untouched', async ()
 test('the manifest grants exactly the hosts the catalog navigations need', () => {
   const needed = [...new Set(nav.navigationPrompts().map((p) => `https://${p.host}/*`))].sort();
   assert.deepEqual([...NAVIGATION_SCREEN_HOSTS].sort(), needed);
-  const nonLoopback = manifest.host_permissions.filter((h) => !h.startsWith('http://127.0.0.1/') && !AI_TAB_MATCHES.includes(h));
+  const nonLoopback = manifest.host_permissions.filter((h) => !h.startsWith('http://127.0.0.1/') && !AI_TAB_PERMISSIONS.includes(h));
   assert.deepEqual(nonLoopback.sort(), needed);
   assert.ok(manifest.permissions.includes('declarativeNetRequestWithHostAccess'));
   const war = manifest.web_accessible_resources.find((w) => w.resources.includes('screen/navigation.html'));

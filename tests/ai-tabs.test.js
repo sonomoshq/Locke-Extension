@@ -5,7 +5,8 @@ import { execFile } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { AI_TAB_MATCHES } from '../shared/ai-tabs.js';
+import { AI_TAB_PERMISSIONS } from '../scripts/store-build.mjs';
+import { AI_TAB_HOSTS, AI_TAB_MATCHES } from '../shared/ai-tabs.js';
 import { AI_TABS_DONE_KEY, AI_TABS_WAIT_MS } from '../shared/constants.js';
 import { WEB_HOSTS } from '../shared/web-surfaces.generated.js';
 
@@ -62,9 +63,8 @@ test('a page that stays silent after its reload is not reloaded again', async ()
 });
 
 test('the list covers every AI site in the catalog except the search engines, and the manifest grants it', () => {
-  const hosts = AI_TAB_MATCHES.map((m) => new URL(m).host);
-  const left = WEB_HOSTS.filter((h) => !hosts.includes(h));
+  const left = WEB_HOSTS.filter((h) => !AI_TAB_HOSTS.includes(h));
   assert.deepEqual(left.sort(), ['duckduckgo.com', 'kagi.com', 'search.brave.com', 'www.bing.com', 'www.google.com']);
   const manifest = JSON.parse(readFileSync(new URL('../manifest.json', import.meta.url)));
-  for (const m of AI_TAB_MATCHES) assert.ok(manifest.host_permissions.includes(m), m);
+  for (const m of AI_TAB_PERMISSIONS) assert.ok(manifest.host_permissions.includes(m), m);
 });

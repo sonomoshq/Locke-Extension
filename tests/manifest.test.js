@@ -5,9 +5,8 @@ import { readFile } from 'node:fs/promises';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { TARGETS, stage } from '../scripts/store-build.mjs';
+import { AI_TAB_PERMISSIONS, TARGETS, stage } from '../scripts/store-build.mjs';
 import { PRESENCE_URL } from '../shared/constants.js';
-import { AI_TAB_MATCHES } from '../shared/ai-tabs.js';
 
 // The manifest IS the capture boundary. Everything in content/shim.js only
 // runs where `content_scripts` puts it, so a `matches` list or a frame-matching
@@ -175,7 +174,7 @@ test('manifest: the generated host lists have not drifted from the catalog', asy
 // docs/security/PERMISSIONS.md and in the store forms together.
 
 const BASELINE_PERMISSIONS = ['storage', 'alarms', 'nativeMessaging', 'declarativeNetRequestWithHostAccess'];
-const BASELINE_HOST_PERMISSIONS = ['http://127.0.0.1/*', 'https://www.google.com/*', ...AI_TAB_MATCHES];
+const BASELINE_HOST_PERMISSIONS = ['http://127.0.0.1/*', 'https://www.google.com/*', ...AI_TAB_PERMISSIONS];
 
 test('manifest: permissions and host permissions are exactly the baseline set, in the source manifest and in both store builds', () => {
   const dist = mkdtempSync(join(tmpdir(), 'locke-perm-'));

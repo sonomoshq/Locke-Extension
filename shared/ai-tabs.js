@@ -17,13 +17,13 @@ import { WEB_HOSTS } from './web-surfaces.generated.js';
 // every open search page is not worth it.
 const SEARCH_HOSTS = ['duckduckgo.com', 'kagi.com', 'search.brave.com', 'www.bing.com', 'www.google.com'];
 
-// The match patterns for those tabs. manifest.json's host_permissions must list
-// the same ones, or the browser returns no tab for them (tests/ai-tabs.test.js).
-export const AI_TAB_MATCHES = Object.freeze(
+// manifest.json's host_permissions must list each of these (https only), or the
+// browser returns no tab for it (tests/ai-tabs.test.js).
+export const AI_TAB_HOSTS = Object.freeze(
   WEB_HOSTS.filter((h) => !SEARCH_HOSTS.includes(h))
     .flatMap((h) => (h.split('.').length === 2 ? [h, `www.${h}`] : [h]))
-    .map((h) => `https://${h}/*`)
 );
+export const AI_TAB_MATCHES = Object.freeze(AI_TAB_HOSTS.map((h) => `*://${h}/*`));
 
 export function createAiTabCheck({
   isDone,          // async () => has this extension start been dealt with?
