@@ -27,6 +27,8 @@ strict SemVer.
   my.sonomos.ai.
 - **One unreadable or oversized request no longer counts as an outage.** It is
   still held, but it does not turn the popup and icon to disconnected.
+- **Larger text on the extension's full pages.** Chrome was shrinking it to 12px;
+  it is now 16px.
 
 **Changed — the Sonomos traffic light is the extension's logo**
 - `icons/icon-{16,32,48,128}.png` show the Sonomos traffic light, on a white
