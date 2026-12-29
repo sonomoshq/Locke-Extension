@@ -19,18 +19,18 @@ yourself, are documented in [`tests/smoke/README.md`](../../tests/smoke/README.m
 | The unpacked build loads | `browser.installExtension(dist/<target>)` returns an extension ID | Chrome installs it over CDP `Extensions.loadUnpacked`; Firefox as a temporary add-on over WebDriver BiDi |
 | The MAIN-world shim installed its `fetch` hook | On one catalog host, `Function.prototype.toString.call(window.fetch)` does not contain `[native code]` | `content/shim.js` assigns a plain `async function` over `window.fetch` and does **not** spoof `toString` — there is no `toString` in that file at all, so this is a property of the shipped shim, not a convention |
 | The extension reports `NO_BRIDGE` **cleanly** | Chromium: the service worker's own `chrome.storage.session` state reads `status: 'no-bridge'`. Both browsers: one in-scope request is held and blocked with `reason=connector-not-started`, which `content/shim.js` maps from the worker's `no-bridge` relay code | `NO_BRIDGE` is the **expected** state for an unpacked load and is asserted as a pass — see below |
-| The popup renders that state in the words `popup/copy.js` produces | Chromium: read `#statusBadge`, `#screeningValue`, `#statusDetail` out of the popup DOM and compare against `copyFor({ status: STATUS.NO_BRIDGE, … })`, imported live from `popup/copy.js` | The expected strings are computed from the module the popup itself uses, so they cannot drift from what a user sees |
+| The popup renders that state in the words `popup/copy.js` produces | Chromium: read `#statusTitle` and `#statusText` out of the popup DOM and compare against `popup/copy.js`, given the state the worker reports | The expected strings are computed from the module the popup itself uses, so they cannot drift from what a user sees |
 | No console errors attributable to the extension | `page.on('console')` filtered to level `error`, plus `pageerror`, then attributed to the extension | `console.warn` is **expected** — the shim names every block on the console on purpose — so warnings never fail a run |
 
-### Why "Setup" is the expected popup state, not a failure
+### Why "not connected" is the expected popup state, not a failure
 
 Chromium derives an unpacked extension's ID from the absolute path it was
 loaded from, so every checkout — and every temporary profile this harness
 creates — gets a different one. The Locke desktop app's native-messaging
 manifest allows only the **published store IDs**, so the browser refuses to
 start the host, the background worker records `NO_BRIDGE`, and
-`popup/copy.js`'s `viewFor` maps that to the `setup` view with the badge
-`Setup`.
+`shared/connection.js` maps that to `new`, `removed`, `closed` or `approve`,
+depending on whether Locke is on the machine and was ever connected.
 
 Authorising a development ID is a **desktop-app-side** step (see the README's
 Install section, step 3); this repository has no command for it and this

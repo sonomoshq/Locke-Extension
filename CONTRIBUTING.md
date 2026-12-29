@@ -77,9 +77,9 @@ program scope and safe-harbour terms.
    origin allowed to start the native host, and an unpacked load moved
    to a new path gets a new ID and leaves the old one behind, still
    authorised. Clear out IDs you no longer use.
-4. Verify the toolbar badge clears within 30 seconds; that confirms
+4. Verify the red alert on the icon clears within a minute; that confirms
    the native-messaging host is wired up and can reach the desktop app.
-   The badge is not the beacon — the `{ browser, version }` presence
+   The alert is not the beacon — the `{ browser, version }` presence
    heartbeat the extension POSTs to `127.0.0.1:18795` only tells the
    Locke desktop app you are installed, and it is fire-and-forget.
 5. Install the pre-push hook so your pushes get the same checks a

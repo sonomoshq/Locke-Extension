@@ -17,10 +17,10 @@ test('private hint: no state, no field, or a null field means no hint', () => {
   }
 });
 
-test('private hint: says private windows are not covered until Locke is allowed there, and that AI sites may not load', () => {
+test('private hint: says private windows are not covered, and that AI sites may not load', () => {
   const hint = privateHintFor({ privateWindows: { browser: 'chrome' } });
-  assert.match(hint.body, /Private windows are not covered until Locke is allowed there\./);
-  assert.match(hint.body, /AI sites may not load properly in this browser until then\./);
+  assert.match(hint.title, /Private windows aren’t covered/);
+  assert.match(hint.body, /AI sites may not load properly until you allow Locke there\./);
   assert.equal(hint.steps.length, 2, 'two steps');
 });
 
@@ -35,7 +35,7 @@ test('private hint: the two steps are each browser\'s own words', () => {
   assert.deepEqual(steps('something else'), steps('chrome'), 'an unknown browser word gets the Chrome steps, never its own text');
 });
 
-test('private hint: it adds words only; the Status and Protection rows are unchanged', () => {
+test('private hint: it adds words only; the connection text is unchanged', () => {
   const base = { status: 'connected', screening: 'available' };
   const withHint = { ...base, privateWindows: { browser: 'edge' } };
   assert.deepEqual(copyFor(withHint), copyFor(base));
@@ -83,7 +83,7 @@ test('private hint: popup.js draws it while the state has it and removes it when
   await flush();
   const block = elements.get('privateHint');
   assert.equal(block.hidden, false, 'shown');
-  assert.match(elements.get('privateHintTitle').textContent, /not covering private windows/i);
+  assert.match(elements.get('privateHintTitle').textContent, /aren’t covered/i);
   assert.match(elements.get('privateHintBody').textContent, /AI sites may not load properly/);
   assert.equal(block.hidden === false && elements.get('privateHintSteps').children.length, 2);
   assert.match(elements.get('privateHintSteps').children[1].textContent, /Run in Private Windows/);

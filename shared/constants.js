@@ -10,7 +10,9 @@ export { INFRASTRUCTURE_REASONS };
 
 export const DEFAULTS = Object.freeze({
   heartbeatSeconds: 30,
-  backoffMaxSeconds: 300,
+  // A minute, not longer: the toolbar says "disconnected" until the next check
+  // notices that Locke is back.
+  backoffMaxSeconds: 60,
   bridgeTimeoutMs: 4000,
   schemaVersion: 3,
   // Enterprise-overridable defaults — see managed-schema.json. The
@@ -269,7 +271,7 @@ export const REGISTRATION_MIN_INTERVAL_MS = 25_000;
 //
 // The beacon used to ride the health alarm, so the second question's backoff
 // silenced the first one's answer: with Locke down the health alarm walks out
-// to `backoffMaxSeconds` (300 s), and the moment Locke comes UP is precisely
+// to `backoffMaxSeconds` (300 s then), and the moment Locke comes UP is precisely
 // the moment the backoff is at its widest. The app — whose listener only
 // starts with the app, so it begins each run having never heard from us — then
 // told the user to install an extension that was installed and screening, for
@@ -493,28 +495,6 @@ export const SCREENING_EVIDENCE_TTL_MS = 10 * 60 * 1000;
 // of the user's attention. Well under SCREENING_EVIDENCE_TTL_MS, which still
 // bounds the same evidence for every other purpose.
 export const SCREENING_CONTRADICTION_WINDOW_MS = 60 * 1000;
-
-// How long the toolbar badge shows the session's blocked count after a block.
-//
-// A block was previously invisible outside a console: the page renders our
-// refusal as its own network error, and the popup has to be opened to learn
-// anything. The badge is the one surface a user sees without asking, so it
-// carries the count — briefly.
-//
-// Briefly, because the badge's standing contract is "empty when healthy", and a
-// block IS the healthy path: enforcement working. A number parked there
-// permanently would read as an unresolved problem and would train the user to
-// ignore the badge, which is the state every other badge value depends on not
-// being in.
-//
-// Ten seconds: long enough to be seen by someone whose send just failed and who
-// is looking at the page, short enough that it is gone before it becomes
-// scenery. Applied as a WINDOW measured from the last block, never as a timer:
-// the MV3 worker can be evicted at any moment, and a pending setTimeout dies
-// with it. Deriving the badge from a timestamp means an evicted worker cannot
-// leave a stale count on the toolbar — the next badge write of any kind, from
-// any wake, computes the window afresh and finds it closed.
-export const BLOCK_BADGE_MS = 10 * 1000;
 
 // The exact receipt reason extension-bridge answers a held capture with while
 // the user's Locke pause is in force (unchecked Allow, nothing screened).
