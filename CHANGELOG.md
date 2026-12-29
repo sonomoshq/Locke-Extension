@@ -13,6 +13,15 @@ strict SemVer.
   The count is in the popup only. The icon still shows `!`, `off` and `?` when
   masking is down, disconnected or unknown, and `…` while it starts.
 
+**Changed — the Sonomos traffic light is the extension's logo**
+- `icons/icon-{16,32,48,128}.png` show the Sonomos traffic light, on a white
+  rounded tile so its dark outline shows on dark toolbars. They replace the
+  Locke padlock, so the extension, the Locke app and sonomos.ai carry one
+  logo. Sizes are unchanged, and so are the toolbar marks (`!`, `off`, `?`
+  and `…`). `icons/action.svg` is the master for the PNG icons again.
+- `docs/store/assets/store-listing-logo.png` and `edge-logo-300x300.png` match.
+  Published listings keep the old art until the next version is submitted.
+
 ## [2.2.0] — 2026-12-23
 
 **Summary.** 2.2.0 shows people what was masked, makes screening harder for a
