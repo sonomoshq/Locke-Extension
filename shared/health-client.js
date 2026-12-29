@@ -167,6 +167,14 @@ export function failOpenFromStatus(payload) {
   return { failOpen: payload.fail_open === true, untilMs };
 }
 
+// The desktop app's highlighting switch from a status reply. Null when it said
+// nothing (an older host, or no status frame), which must not rewrite what is
+// stored.
+export function highlightFromStatus(payload) {
+  if (!payload || typeof payload !== 'object' || payload.type !== 'status') return null;
+  return typeof payload.highlight === 'boolean' ? payload.highlight : null;
+}
+
 // `applied` is what the extension is currently enforcing, sent so the host can
 // write the extension's half of the surface-override ack. Omitted entirely
 // when we have nothing to report — the host then
@@ -186,6 +194,7 @@ export async function checkHealth({ settings, applied } = {}) {
       screening: screeningFromStatus(response),
       disabledWebHosts: disabledWebHostsFromStatus(response),
       failOpen: failOpenFromStatus(response),
+      highlight: highlightFromStatus(response),
       latencyMs: Math.round(performance.now() - start),
       timestamp: Date.now(),
       error: response?.code === 'bridge-protocol-mismatch'
@@ -216,6 +225,7 @@ export async function checkHealth({ settings, applied } = {}) {
       // must not re-enable screening the user declined.
       disabledWebHosts: null,
       failOpen: null,
+      highlight: null,
       error: kind
     };
   }

@@ -201,6 +201,12 @@ export const DISABLED_WEB_HOSTS_KEY = 'disabledWebHosts';
 // absent / never probed / expired all mean CLOSED (block, as always).
 export const FAIL_OPEN_KEY = 'failOpenWindow';
 
+// The desktop app's highlighting switch, as the native host's last status reply
+// reported it (it reads ~/.sonomos/highlight.json): a boolean in storage.local.
+// Desktop-owned like DISABLED_WEB_HOSTS_KEY. Absent means on. It decides what
+// is drawn on the page, never what is masked.
+export const HIGHLIGHT_KEY = 'highlight';
+
 // Set in storage.local the first time this browser profile reaches the Locke
 // desktop app (a health check that answers connected or warming, or a real
 // screening receipt). Never cleared by the extension. Until it is set, a

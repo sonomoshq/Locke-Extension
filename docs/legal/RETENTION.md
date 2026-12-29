@@ -15,6 +15,7 @@ desktop metadata, logs and crash handling, see
 |---|---|---|
 | Diagnostic audit buffer | `storage.local.auditLog`; `appendAudit` in `background/service-worker.js` | Most recent 100 entries (`AUDIT_MAX_ENTRIES`); no time-based expiry. Older entries are evicted as new ones arrive. Browser removal/clearing of extension data deletes this copy. |
 | Disabled-site configuration | `storage.local.disabledWebHosts`; `storeDisabledWebHosts` | Last applied host list and ignored-entry count from the desktop app. Persists across browser restarts and host outages; replaced when a changed configuration arrives, or removed with extension data. |
+| Highlighting switch | `storage.local.highlight`; `storeHighlight` | On or off, as last reported by the desktop app. Persists across browser restarts; replaced when the desktop setting changes, or removed with extension data. |
 | Local settings, if present | `storage.local.settings`; `getSettings` | Read and merged with defaults and managed policy; no automatic expiry. Replaced/cleared by configuration changes or removal of extension data. |
 | Legacy popup theme, if present | Extension-origin Web Storage `sonomosPopupTheme`; `popup/theme-init.js` | Current popup reads an existing value; it has no theme-toggle writer. Persists until that browser storage is cleared. This is not `storage.local`. |
 | Managed policy | `storage.managed`; `getManagedSettings` | Read-only policy supplied by the browser/OS; governed by the administrator. Removing the extension does not remove the administrator's policy. |

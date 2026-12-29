@@ -62,6 +62,13 @@ try {
   });
   console.log('ok: a request and its answer arrive whole');
 
+  // Fields this relay has never heard of included.
+  const health = { type: 'status', connected: true, screening: 'ok', highlight: false, later: [1, null] };
+  await withApp((socket) => socket.end(frame(health)), async (path) => {
+    assert.deepEqual(await ask(path, status), health);
+  });
+  console.log('ok: a status answer arrives unchanged');
+
   const missing = join(dir, 'none.sock');
   assert.equal((await ask(missing, capture)).code, 'bridge-unreachable');
   assert.deepEqual({ ...(await ask(missing, status)), message: 0 },

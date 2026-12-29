@@ -630,8 +630,9 @@
     out.swapCapMs = (g.SONOMOS_HIGHLIGHT_MS && g.SONOMOS_HIGHLIGHT_MS.cap) || 3500;
     out.showSwapFn = g.__lockeShowSwap;
     out.markAiFn = g.__lockeMarkAiPage;
+    out.setHighlightFn = g.__lockeSetHighlight;
     try {
-      delete g.__lockeShowSwap; delete g.__lockeMarkAiPage;
+      delete g.__lockeShowSwap; delete g.__lockeMarkAiPage; delete g.__lockeSetHighlight;
       // Test seams of the highlight; nothing here calls them.
       delete g.__lockeDiffBodies; delete g.__lockeResolveSwaps; delete g.__lockeTypeOf;
     } catch { /* absent */ }
@@ -671,7 +672,7 @@
     parseUrl, HeadersEach, MapEach, RespGet, NodeGet, DvGet, reqBodyImplemented, ViewBuffer, ViewOffset, ViewLength,
     TaEvery, BytesFrom, At,
     pin, NewPromise, resolved, rec,
-    perfNow, hasFocus, topFrame, swapCapMs, showSwapFn, markAiFn
+    perfNow, hasFocus, topFrame, swapCapMs, showSwapFn, markAiFn, setHighlightFn
   } = PRIM;
   // @@PRIMORDIALS-END@@
 
@@ -696,6 +697,20 @@
     try { setTimeout(markAiPage, 0); } catch { /* cosmetic only */ }
   }
 
+  // The user's highlighting switch in the desktop app, from the config push.
+  // Off: a redacted request is not held for the show, and nothing is drawn.
+  // It never changes what is masked. Scheduled for the reason markAiPage is.
+  let highlightOn = true;
+  function setHighlight(on) {
+    if (on === highlightOn) return;
+    highlightOn = on;
+    try {
+      setTimeout(() => {
+        try { if (typeof setHighlightFn === 'function') setHighlightFn(highlightOn); } catch { /* cosmetic only */ }
+      }, 0);
+    } catch { /* cosmetic only */ }
+  }
+
   // The guard's positions of what it replaced (never values), read once and
   // only as the receipt's own member.
   function swapsOf(receipt) {
@@ -706,7 +721,7 @@
   // padded to the same total time after Enter on every send.
   function showRedactionSwap(origBytes, newBytes, heldAt, guardSwaps) {
     try {
-      if (typeof showSwapFn !== 'function' || (!topFrame && !hasFocus())) return resolved();
+      if (!highlightOn || typeof showSwapFn !== 'function' || (!topFrame && !hasFocus())) return resolved();
       const before = Slice(origBytes);
       const after = Slice(newBytes);
       return NewPromise((done) => {
@@ -2084,6 +2099,7 @@
       }
     }
     if (typeof config.lockeNotSetUp === 'boolean') lockeNotSetUp = config.lockeNotSetUp;
+    if (typeof config.highlight === 'boolean') setHighlight(config.highlight);
     if (typeof config.failOpenActive === 'boolean') {
       failOpenFlag = config.failOpenActive;
       failOpenUntilMs = typeof config.failOpenUntilMs === 'number' ? config.failOpenUntilMs : 0;

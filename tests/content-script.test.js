@@ -319,8 +319,8 @@ for (const dialect of ['chromium', 'firefox']) {
     assert.ok(pushed.length >= 1, 'the shim is pushed its config at document_start');
     assert.deepEqual(
       Object.keys(pushed[0].data.config).sort(),
-      ['allowedProviders', 'dataSharingAllowed', 'debugLogging', 'enforceTimeoutMs', 'failOpenActive', 'failOpenUntilMs', 'lockeNotSetUp'],
-      'only shim settings, the (always explicit) consent boolean and the not-set-up boolean cross; private preferences stay isolated'
+      ['allowedProviders', 'dataSharingAllowed', 'debugLogging', 'enforceTimeoutMs', 'failOpenActive', 'failOpenUntilMs', 'highlight', 'lockeNotSetUp'],
+      'only shim settings, the (always explicit) consent boolean, the highlighting switch and the not-set-up boolean cross; private preferences stay isolated'
     );
     assert.equal(pushed[0].data.config.lockeNotSetUp, false, 'absent flag reads false: screen as usual');
     assert.equal(pushed[0].data.config.enforceTimeoutMs, 9000);
@@ -859,6 +859,16 @@ test('content consent: Edge and Chrome never take the org path', async () => {
   await settle();
   assert.equal(chrome.relayed.length, 1, 'Chrome never needed consent');
 });
+
+for (const dialect of ['chromium', 'firefox']) {
+  test(`content-script (${dialect}): the highlighting switch is on unless the desktop app said off`, async () => {
+    for (const [local, expected] of [[{}, true], [{ highlight: true }, true], [{ highlight: false }, false]]) {
+      const world = makeWorld({ dialect, local });
+      await settle();
+      assert.equal(plain(world.configs().at(-1).data.config).highlight, expected, JSON.stringify(local));
+    }
+  });
+}
 
 // ── the desktop app's fail-open window ─────────────────────────────
 //
