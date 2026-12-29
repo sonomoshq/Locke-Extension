@@ -61,6 +61,9 @@
   // true while this browser has never reached the desktop app. The shim then
   // screens nothing. Absent or unreadable reads false — screen as usual.
   const LOCKE_NOT_SET_UP_KEY = 'lockeNotSetUp';
+  // Desktop-owned (shared/constants.js HIGHLIGHT_KEY): draw the red→green
+  // highlight? Absent or unreadable reads on.
+  const HIGHLIGHT_KEY = 'highlight';
   const UNCHECKED = 'SONOMOS_UNCHECKED';
   // Worker -> this frame: "are you alive, from this run?" (shared/constants.js
   // MSG.LIVE_PING). The reply echoes the run id; nothing else is said.
@@ -338,7 +341,8 @@
       dataSharingAllowed: !requiresConsent,
       failOpenActive: false,
       failOpenUntilMs: 0,
-      lockeNotSetUp: false
+      lockeNotSetUp: false,
+      highlight: true
     };
     try {
       const w = (await api.storage.session.get(FAIL_OPEN_KEY))?.[FAIL_OPEN_KEY];
@@ -348,9 +352,10 @@
       }
     } catch { /* unreadable → closed */ }
     try {
-      const local = await api.storage.local.get([SETTINGS_KEY, DISABLED_WEB_HOSTS_KEY, DATA_CONSENT_KEY, LOCKE_NOT_SET_UP_KEY]);
+      const local = await api.storage.local.get([SETTINGS_KEY, DISABLED_WEB_HOSTS_KEY, DATA_CONSENT_KEY, LOCKE_NOT_SET_UP_KEY, HIGHLIGHT_KEY]);
       Object.assign(config, pick(local?.[SETTINGS_KEY]));
       config.lockeNotSetUp = local?.[LOCKE_NOT_SET_UP_KEY] === true;
+      config.highlight = local?.[HIGHLIGHT_KEY] !== false;
       if (requiresConsent) {
         const consent = local?.[DATA_CONSENT_KEY];
         config.dataSharingAllowed = consent?.version === DATA_CONSENT_VERSION && consent.granted === true;

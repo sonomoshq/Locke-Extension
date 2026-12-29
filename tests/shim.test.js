@@ -9052,6 +9052,31 @@ test('highlight: taken off the page global at load; it gets copies, so scribblin
   assert.deepEqual(world.violations, []);
 });
 
+test('highlight: switched off in the desktop app, a redaction still goes out masked, with no show; back on, it shows', async () => {
+  const rebuilt = '{"messages":[]}';
+  let shows = 0;
+  const told = [];
+  const world = makeWorld(() => ({
+    ok: true,
+    receipt: { decision: 'redact', requestB64: Buffer.from(`POST /backend-api/conversation HTTP/1.1\r\nHost: chat.openai.com\r\n\r\n${rebuilt}`).toString('base64') }
+  }), {
+    document: { hasFocus: () => true },
+    __lockeSetHighlight: (on) => { told.push(on); },
+    __lockeShowSwap: (before, after, heldAt, guardSwaps, done) => { shows += 1; done(); }
+  });
+  assert.equal(world.sandbox.__lockeSetHighlight, undefined, 'not left where the page can call it');
+  world.deliver({ type: 'SONOMOS_CONFIG', config: { highlight: false } });
+  await world.sandbox.fetch(AI_URL, CHAT_INIT);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(shows, 0);
+  assert.equal(Buffer.from(world.netCalls[0][1].body).toString(), rebuilt, 'masking is unchanged');
+  world.deliver({ type: 'SONOMOS_CONFIG', config: { highlight: true } });
+  await world.sandbox.fetch(AI_URL, CHAT_INIT);
+  assert.equal(shows, 1);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.deepEqual(told, [false, true]);
+});
+
 test('highlight: one that throws never holds the screened request', async () => {
   const rebuilt = 'x';
   const world = makeWorld(() => ({

@@ -22,6 +22,11 @@ strict SemVer.
   The count is in the popup only. The icon still shows `!`, `off` and `?` when
   masking is down, disconnected or unknown, and `…` while it starts.
 
+**Added — highlighting follows the switch in the Locke app**
+- Turning off "Highlight masked text" in Locke's Settings also turns off the
+  red-to-green highlight in the browser, within about 30 seconds. Masking is
+  unchanged, and masked messages are no longer held while it shows.
+
 **Changed — the Sonomos traffic light is the extension's logo**
 - `icons/icon-{16,32,48,128}.png` show the Sonomos traffic light, on a white
   rounded tile so its dark outline shows on dark toolbars. They replace the
