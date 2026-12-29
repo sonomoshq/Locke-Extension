@@ -659,6 +659,15 @@ test('service-worker: the disable set is stored filtered to surfaces we screen',
   assert.deepEqual(store.local.disabledWebHosts, { hosts: ['gemini.google.com'], ignoredCount: 1 });
 });
 
+test('service-worker: the highlighting switch is stored, and a host that says nothing leaves it', async () => {
+  delete store.local.highlight;
+  for (const [said, stored] of [[false, false], [undefined, false], [true, true]]) {
+    nativeHandler = () => ({ ...statusReply([]), highlight: said });
+    await deliver({ type: 'requestCheck' }, TRUSTED);
+    assert.equal(store.local.highlight, stored);
+  }
+});
+
 test('service-worker: a parent of a catalog host counts as applicable', async () => {
   delete store.local.disabledWebHosts;
   // chat.openai.com and platform.openai.com sit below it, so this is a real

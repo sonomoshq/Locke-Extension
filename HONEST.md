@@ -398,7 +398,11 @@ verdict means no send. The residuals we accept and document:
   redacted requests wait the full 3.5 s cap; it can spoil the highlight; and,
   because the highlight parses its copy of the body with built-ins looked up
   at the time, it can watch that parsing of text the page itself wrote. None
-  of that changes what is released.
+  of that changes what is released. The user can switch the highlight off in
+  the desktop app (Settings); the switch reaches the browser on the next
+  `status` reply. While it is off a redacted request is not held for it,
+  nothing is drawn, and the page keeps showing what was typed although the
+  placeholder is what was sent.
 
   What this does **not** do:
   - *DevTools can still reach the extension's own context.* In Chrome, Edge

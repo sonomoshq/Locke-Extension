@@ -34,6 +34,7 @@ import {
   SCREENING,
   SCREENING_KEY,
   FAIL_OPEN_KEY,
+  HIGHLIGHT_KEY,
   STATE_KEY,
   SETTINGS_KEY,
   STATUS,
@@ -368,6 +369,16 @@ async function storeFailOpen(served) {
       [FAIL_OPEN_KEY]: { failOpen: served.failOpen, untilMs: served.untilMs, receivedAt: Date.now() }
     });
   } catch { /* storage unavailable — the previous answer stands, and expires */ }
+}
+
+// Persist the desktop app's highlighting switch, only when it moved: every
+// write re-pushes config to every open tab. `null` said nothing.
+async function storeHighlight(served) {
+  if (typeof served !== 'boolean') return;
+  try {
+    if ((await ext.storage.local.get(HIGHLIGHT_KEY))?.[HIGHLIGHT_KEY] === served) return;
+    await ext.storage.local.set({ [HIGHLIGHT_KEY]: served });
+  } catch { /* storage unavailable — the previous answer stands */ }
 }
 
 // What this extension is currently enforcing, for the ack. Read from storage
@@ -758,6 +769,7 @@ async function performCheck(_reason) {
     }
 
     await storeFailOpen(result.failOpen);
+    await storeHighlight(result.highlight);
 
     if (result.status === STATUS.CONNECTED || result.status === STATUS.WARMING) {
       await markEverConnected();
