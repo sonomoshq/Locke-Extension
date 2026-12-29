@@ -124,6 +124,13 @@ version }`. The browser also supplies the extension Origin. Neither carries
 request bodies. The portless host pattern accommodates Firefox; the
 extension-pages CSP pins `connect-src` to `http://127.0.0.1:18795`.
 
+### Host permissions for AI sites (`https://claude.ai/*` and the rest)
+A tab that was open while the extension was off has no content script, so its
+requests are not screened. When the extension is switched on or installed it
+finds open tabs on these AI services and reloads the ones whose content script
+does not answer, once. It does not read tab addresses, and the extension-pages
+CSP allows no request to these sites.
+
 ### Content-script matches (`http://*/*`, `https://*/*`)
 Content scripts run on every http and https page. AI services are not a fixed
 list: new AI sites, embedded assistants and AI features inside ordinary sites
@@ -134,7 +141,7 @@ ones are AI traffic; the rest are released unchanged, unscreened. Nothing is
 sent off the device. The catalog of known AI services still ships in the
 package, to mark their prompt paths as always-screened. It deliberately does
 NOT request `<all_urls>` (no `file://`/`ftp://`), and adds no host
-permission: the only host permission remains loopback.
+permission.
 
 **Review note.** This is a broad-host-access change from 2.0.x, which matched
 24 catalog hosts. Chrome and Edge will show "Read and change all your data on

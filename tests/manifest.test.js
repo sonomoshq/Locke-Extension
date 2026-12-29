@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { TARGETS, stage } from '../scripts/store-build.mjs';
 import { PRESENCE_URL } from '../shared/constants.js';
+import { AI_TAB_MATCHES } from '../shared/ai-tabs.js';
 
 // The manifest IS the capture boundary. Everything in content/shim.js only
 // runs where `content_scripts` puts it, so a `matches` list or a frame-matching
@@ -112,7 +113,9 @@ test('manifest: no host permission was widened to do any of this', () => {
   // Plus the one navigation-screen host (Google AI Mode's search-bar
   // navigation, background/navigation-screen.js) — a redirect grant, not a
   // fetch grant: the CSP below still pins connect-src to loopback.
-  assert.deepEqual(manifest.host_permissions, ['http://127.0.0.1/*', 'https://www.google.com/*']);
+  // Plus the AI sites whose open tabs are reloaded when the extension is
+  // switched on (shared/ai-tabs.js): that finds tabs, and is not a fetch grant.
+  assert.deepEqual(manifest.host_permissions, BASELINE_HOST_PERMISSIONS);
   for (const host of manifest.host_permissions) {
     assert.doesNotMatch(
       host, /:\d/,
@@ -168,11 +171,11 @@ test('manifest: the generated host lists have not drifted from the catalog', asy
 // asks for nothing it did not already have. These tests pin that: the
 // permissions and host permissions of the source manifest and of every store
 // build are exactly those of the baseline commit f2f70ac (the build before the
-// sweep). Adding one is a decision for people, made in this file, in
+// sweep), plus the AI sites added for the check of open AI tabs. Adding one is a decision for people, made in this file, in
 // docs/security/PERMISSIONS.md and in the store forms together.
 
 const BASELINE_PERMISSIONS = ['storage', 'alarms', 'nativeMessaging', 'declarativeNetRequestWithHostAccess'];
-const BASELINE_HOST_PERMISSIONS = ['http://127.0.0.1/*', 'https://www.google.com/*'];
+const BASELINE_HOST_PERMISSIONS = ['http://127.0.0.1/*', 'https://www.google.com/*', ...AI_TAB_MATCHES];
 
 test('manifest: permissions and host permissions are exactly the baseline set, in the source manifest and in both store builds', () => {
   const dist = mkdtempSync(join(tmpdir(), 'locke-perm-'));

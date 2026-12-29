@@ -1,10 +1,11 @@
 // Copyright © 2026 Sonomos, Inc. All rights reserved.
 //
-// WHICH tabs does the tab sweep (shared/tab-sweep.js) look at, and WHEN? Decided
+// WHICH tabs does the team-lock sweep (shared/tab-sweep.js) look at, and WHEN?
+// (shared/ai-tabs.js decides the other one: open AI tabs, on every PC.) Decided
 // from what the Locke helper says and what was settled before, never from a
-// tab's address (the extension has no permission to read one, and asks for none).
+// tab's address.
 //
-// NOTHING HAPPENS ON A PC THAT IS NOT TEAM-LOCKED, or that has no Locke. The
+// NOTHING HERE HAPPENS ON A PC THAT IS NOT TEAM-LOCKED, or that has no Locke. The
 // sweep runs only after the helper's ack says `team_locked: true`
 // (shared/extension-live.js). No helper, no ack, `team_locked: false` or an
 // older Locke whose ack has no such field: no sweep, no reload.

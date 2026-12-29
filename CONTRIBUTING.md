@@ -208,8 +208,8 @@ bare directory as a module and dies with
   with no third-party libraries. Add a test alongside any new pure
   function in `shared/` or `content/`.
 - **Store-rule tripwires**: `scripts/store-build.mjs::validate` is the
-  single implementation of what ships. It enforces loopback-only
-  `host_permissions`, no wildcard content-script host in any of its
+  single implementation of what ships. It enforces `host_permissions` that are
+  loopback or a named exception, no wildcard content-script host in any of its
   spellings (`<all_urls>`, `*://*/*`, `https://*/*`, a bare `*.com`),
   each target's background family — so the superset manifest must keep
   both — the AMO `data_collection_permissions` key, and no

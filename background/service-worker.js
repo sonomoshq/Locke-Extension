@@ -6,6 +6,7 @@ import { detectBrowser, liveBrowserName } from '../shared/browser-info.js';
 import { createExtensionLive } from '../shared/extension-live.js';
 import { checkHealth, classifyLastError, isHostMissing } from '../shared/health-client.js';
 import { WEB_HOSTS } from '../shared/web-surfaces.generated.js';
+import { AI_TAB_MATCHES, createAiTabCheck } from '../shared/ai-tabs.js';
 import { createTabPlanner } from '../shared/tab-plan.js';
 import { createTabSweep } from '../shared/tab-sweep.js';
 import { installNavigationRules, screenNavigation } from './navigation-screen.js';
@@ -36,6 +37,8 @@ import {
   STATE_KEY,
   SETTINGS_KEY,
   STATUS,
+  AI_TABS_DONE_KEY,
+  AI_TABS_WAIT_MS,
   TAB_PLAN_KEY,
   TAB_SILENT_KEY
 } from '../shared/constants.js';
@@ -961,18 +964,23 @@ async function liveMayTalk() {
 // Browsers inject content scripts only into pages that LOAD after the extension
 // is there. A tab that was open before the extension arrived, or before it was
 // allowed in private windows, has no page script, so its prompts would leave
-// unscreened while the proxy has already handed the browser to us. That only
-// matters on a TEAM-LOCKED PC, so nothing is swept or reloaded anywhere else:
-// the sweep runs only after the Locke helper's ack says `team_locked: true`
-// (shared/extension-live.js has the order). Then the tabs that can have no
+// unscreened while the proxy has already handed the browser to us.
+//
+// On EVERY PC, open tabs on AI sites are checked once when the extension is
+// switched on or installed, and the silent ones reloaded (shared/ai-tabs.js).
+//
+// Everything else is for a TEAM-LOCKED PC only: that sweep runs only after the
+// Locke helper's ack says `team_locked: true` (shared/extension-live.js has the
+// order). Then the tabs that can have no
 // script at all are pinged and the silent ones reloaded, once, before the
 // message that says `private_allowed: true`. WHICH tabs depends only on what
 // changed (shared/tab-plan.js): the lock newly seen (this covers a first install
 // on a locked PC) sweeps every tab, private windows newly allowed sweep the
 // private tabs, and anything else (a browser start, an update, a service-worker
 // wake) sweeps none: a tab orphaned by a reload or update already blocks every
-// screened request. No tab address is read and no permission was added: the
-// browser gives every extension a tab's id, `incognito`, `status` and
+// screened request. No tab address is read. The AI check asks the
+// browser for tabs by site, which needs those sites in host_permissions; the
+// rest needs no permission: the browser gives every extension a tab's id, `incognito`, `status` and
 // `discarded`, and `tabs.sendMessage` / `tabs.reload` / `tabs.onUpdated` need
 // nothing extra.
 const SWEEP_RUN_ID = (() => {
@@ -1008,6 +1016,7 @@ async function loadSweepMemory() {
 const tabSweep = createTabSweep({
   runId: SWEEP_RUN_ID,
   listTabs: async () => (await ext.tabs.query({})).map(tabView),
+  listAiTabs: async () => (await ext.tabs.query({ url: AI_TAB_MATCHES })).map(tabView),
   getTab: async (id) => {
     try { return tabView(await ext.tabs.get(id)); } catch { return null; }
   },
@@ -1021,6 +1030,13 @@ const tabSweep = createTabSweep({
     const fields = { ok: result.ok, reason: result.reason, ...(result.counts || {}) };
     if (result.ok) relayDebug('tab-sweep', fields); else relayWarn('tab-sweep', fields);
   }
+});
+
+const aiTabs = createAiTabCheck({
+  isDone: async () => (await ext.storage.session.get(AI_TABS_DONE_KEY))?.[AI_TABS_DONE_KEY] === true,
+  markDone: () => ext.storage.session.set({ [AI_TABS_DONE_KEY]: true }),
+  sweep: (plan) => tabSweep.sweep(plan),
+  waitMs: AI_TABS_WAIT_MS
 });
 
 const tabPlanner = createTabPlanner({
@@ -1314,6 +1330,8 @@ ensurePresenceAlarm();
 // Say "extension live" on every worker evaluation too: a worker that slept
 // (and so lost its port) starts the port again the moment anything wakes it.
 void sayExtensionLive();
+// Reload open AI tabs that have no page script, once per extension start.
+void aiTabs.run();
 // The redirect rules for prompt-carrying navigations. Idempotent and cheap;
 // re-run on every worker evaluation so an update or a cleared rule set heals.
 void installNavigationRules((reason, detail) => relayWarn(reason, { detail: clip(detail) }));
@@ -1342,6 +1360,7 @@ async function settlePairingOnInstall(reason) {
 }
 
 ext.runtime.onInstalled.addListener(async (details) => {
+  if (details?.reason !== 'install') void aiTabs.skip();
   await settlePairingOnInstall(details?.reason);
   if (details?.reason === 'install') {
     // Set once: Chromium repeats `install` on every launch for an unpacked
@@ -1372,6 +1391,7 @@ ext.runtime.onInstalled.addListener(async (details) => {
 });
 
 ext.runtime.onStartup.addListener(async () => {
+  void aiTabs.skip();
   await ext.alarms.create(ALARM_NAME, { periodInMinutes: 0.5 });
   await ensurePresenceAlarm();
   sendPresenceBeacon();

@@ -2,6 +2,7 @@
 import { test, beforeEach } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { readFileSync } from 'node:fs';
+import { AI_TAB_MATCHES } from '../shared/ai-tabs.js';
 
 const CONSENT_KEY = 'dataSharingConsent';
 const store = { local: {}, session: {} };
@@ -252,7 +253,7 @@ test('manifest declares native request data and optional technical information w
   assert.deepEqual(gecko.data_collection_permissions.optional, ['technicalAndInteraction']);
   assert.equal(gecko.strict_min_version, '128.0');
   assert.deepEqual(manifest.permissions, ['storage', 'alarms', 'nativeMessaging', 'declarativeNetRequestWithHostAccess']);
-  assert.deepEqual(manifest.host_permissions, ['http://127.0.0.1/*', 'https://www.google.com/*']);
+  assert.deepEqual(manifest.host_permissions, ['http://127.0.0.1/*', 'https://www.google.com/*', ...AI_TAB_MATCHES]);
 });
 
 test('the Edge Add-ons copy requires explicit consent while every other Chromium copy retains Chrome behavior', async () => {

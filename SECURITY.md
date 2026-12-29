@@ -56,14 +56,21 @@ same-user native messaging host, which relays it to the Locke desktop app
 over a user-only (`0600`) Unix domain socket. No port, no HTTP, nothing a
 remote endpoint or an off-box network attacker can reach.
 
-**What the manifest actually grants, precisely.** `host_permissions` is
-`["http://127.0.0.1/*"]` — **all loopback ports**, not one. A match pattern
+**What the manifest actually grants, precisely.** The one address in
+`host_permissions` the extension can send to is `http://127.0.0.1/*` — **all
+loopback ports**, not one. A match pattern
 cannot express a port: Firefox treats a pattern carrying an explicit port as
 matching nothing (Bugzilla 1362809), so the port-free spelling is
 deliberate. The grant is therefore strictly wider than the single origin the
 extension uses, and anyone auditing this repo should expect to see that.
 
-**One non-loopback host permission, and why it sends nothing.** Since
+**The AI sites, and why they send nothing.** `host_permissions` also names the
+AI sites in `shared/ai-tabs.js`. The browser finds open tabs by site only with
+that permission, and the extension uses it to reload AI tabs that have no page
+script when it is switched on. It does not read their addresses, and the CSP
+below stops it sending anything to them.
+
+**One more non-loopback host permission, and why it sends nothing.** Since
 2026-11-13 `host_permissions` also holds `https://www.google.com/*`, with
 `declarativeNetRequestWithHostAccess`. Google AI Mode started from the
 search bar puts the prompt in a top-level navigation
@@ -86,7 +93,8 @@ constraint. `tests/manifest.test.js` pins both halves; `tests/constants.test.js`
 pins `PRESENCE_URL`.
 
 **What the tripwires actually check.** `scripts/store-build.mjs::validate`
-rejects any `host_permissions` entry that is not loopback, applied to the
+rejects any `host_permissions` entry that is not loopback or one of the two
+named exceptions above, applied to the
 *staged* manifest by `npm run validate`, by `scripts/package.mjs` before it
 will emit a zip, and by `scripts/preflight.mjs` in the pre-push hook.
 `.github/workflows/ci.yml::Host permissions are loopback-only` re-asserts it

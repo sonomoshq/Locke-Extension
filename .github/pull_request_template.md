@@ -38,7 +38,8 @@ that `docs/security/` promises to auditors.
 
 - [ ] `package.json` still declares **zero** dependencies and
       devDependencies (`ci.yml::lint-js` → "no JS deps in package.json")
-- [ ] `manifest.json::host_permissions` is still **loopback-only**
+- [ ] `manifest.json::host_permissions` is still **loopback-only**, apart from
+      the named AI-site and Google AI Mode entries
       (`ci.yml::validate-manifest` → "Host permissions are loopback-only")
 - [ ] No content script gained `<all_urls>` scope, and none in the MAIN
       world did (`ci.yml::validate-manifest` → "No content_script uses
