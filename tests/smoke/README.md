@@ -78,8 +78,8 @@ Firefox is a harness people learn to ignore.
    to the driver. If the request is **not** blocked — a machine with a
    reachable, authorised desktop app — the row records a **skip**, because the
    premise did not hold. `--no-enforcement-probe` turns this off.
-5. Opens the popup (Chromium only) and compares the rendered badge, screening
-   label and detail against what `popup/copy.js` actually produces, imported
+5. Opens the popup (Chromium only) and compares the rendered title and
+   text against what `popup/copy.js` actually produces, imported
    live rather than transcribed.
 6. Writes the table into `docs/testing/BROWSER-SMOKE.md` between two markers.
    Everything outside the markers is a human's prose and is never touched.

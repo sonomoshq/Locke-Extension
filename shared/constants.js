@@ -10,7 +10,9 @@ export { INFRASTRUCTURE_REASONS };
 
 export const DEFAULTS = Object.freeze({
   heartbeatSeconds: 30,
-  backoffMaxSeconds: 300,
+  // A minute, not longer: the toolbar says "disconnected" until the next check
+  // notices that Locke is back.
+  backoffMaxSeconds: 60,
   bridgeTimeoutMs: 4000,
   schemaVersion: 3,
   // Enterprise-overridable defaults — see managed-schema.json. The
@@ -269,7 +271,7 @@ export const REGISTRATION_MIN_INTERVAL_MS = 25_000;
 //
 // The beacon used to ride the health alarm, so the second question's backoff
 // silenced the first one's answer: with Locke down the health alarm walks out
-// to `backoffMaxSeconds` (300 s), and the moment Locke comes UP is precisely
+// to `backoffMaxSeconds` (300 s then), and the moment Locke comes UP is precisely
 // the moment the backoff is at its widest. The app — whose listener only
 // starts with the app, so it begins each run having never heard from us — then
 // told the user to install an extension that was installed and screening, for

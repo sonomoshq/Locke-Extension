@@ -137,10 +137,9 @@ verdict means no send. The residuals we accept and document:
     model servers, everything — and nothing is sent to the desktop app. This
     is a product decision: without the app nothing can screen, and holding
     AI traffic would only break the sites without protecting anything. The
-    extension says so instead: the popup reads **Not connected** / Screening
-    **Off**, says in words that nothing is being screened, AI sites
-    included, and links to sonomos.ai/downloads; the toolbar shows the
-    amber `!` and its tooltip says Locke is not connected. The worker
+    extension says so instead: the popup reads **Get the Locke app**, says
+    that until then this browser isn’t protected, and links to
+    sonomos.ai/downloads; the toolbar shows the red `!`. The worker
     records the state as `lockeNotSetUp` and the shim reads it as a flag
     (`content/shim.js` "NOT SET UP IS NOT SCREENING AT ALL"); a
     `locke-not-set-up` relay answer for a request made before the flag
@@ -535,8 +534,8 @@ verdict means no send. The residuals we accept and document:
   private windows: only the member can, in the browser's own extension
   settings. So when the helper's latest answer says the PC is team-locked and
   the extension is not allowed in private windows, the popup says so, with
-  the two steps for that browser, and the toolbar badge shows the amber `!`
-  while that is true. No answer, or an answer from an older Locke that does
+  the two steps for that browser. The toolbar icon does not change for this: its
+  one alert means "disconnected". No answer, or an answer from an older Locke that does
   not say, shows nothing. Nothing is drawn in the page, and nothing about
   screening depends on that answer.
 - **AI tabs that were open while the extension was off are reloaded once when it
@@ -964,11 +963,20 @@ verdict means no send. The residuals we accept and document:
   than allowing, when the screener behind it errors.
 - **An outage costs availability, not confidentiality.** There is no
   durable spool and no retry: while the desktop app is down, in-scope
-  requests are blocked and the connection badge reflects the outage.
-- **"Connected" is not "protected", and the popup no longer implies it
-  is.** A bare connection to the desktop app proves nothing about
-  whether the screener behind it can screen, so the popup still shows
-  connection and screening as two separate rows. Screening has a
+  requests are blocked and the toolbar icon shows the red alert.
+- **"Connected" is not "protected", and the popup does not say it is.**
+  `[changed 2026-12-29]` The popup used to show connection and screening as
+  two rows. It now shows one plain sentence: **Connected to Locke** says the
+  app answered, and claims no more. The screening evidence described below is
+  still collected, and decides two things: evidence that screening is down
+  turns the popup and icon to **disconnected**, and evidence that one message
+  was held or went out unchecked is named under "Connected". What was given
+  up for the shorter text: "Not yet confirmed" is no longer shown as a state,
+  so before the first checked message the popup says only that it is connected
+  and to reload pages that were already open. A block about one request the app
+  could not read, or that was too large, is no evidence either way; it is
+  still held. The row names below are the internal states. A bare connection to the desktop app proves nothing about
+  whether the screener behind it can screen. Screening has a
   genuine **"Active"** state, earned exactly one way and never
   assumed: **a real verdict on real traffic**, within a bounded
   freshness window (`SCREENING_EVIDENCE_TTL_MS`, 10 minutes). Absence
@@ -1084,10 +1092,10 @@ verdict means no send. The residuals we accept and document:
   arrives as a top-level navigation is not screened on any host — the
   gap documented at the top of this file. So a user reading that during
   an outage concluded nothing of theirs was leaving, while an address-bar
-  search left anyway. The sentences now name the subset — "the requests
-  Locke screens on…" — which is the difference between a true sentence
-  and a comfortable one. `popup/copy.js` is pure and every state above is
-  pinned by test in `tests/screening.test.js`.
+  search left anyway. The sentences now name the subset — "AI messages are held" and
+  "Some websites may not work" — which is the difference between a true
+  sentence and a comfortable one. `popup/copy.js` is pure and every state it shows is
+  pinned by test in `tests/connection.test.js`.
 - **A blocked send says which KIND of block it is.** "We refused your
   content" and "our screener is down" are different sentences, and
   telling a user the first when the second is true sends them hunting
@@ -1279,7 +1287,8 @@ they are checked by jobs that fail rather than by scanners that report:
 - **No outbound request except loopback.** `quality.yml::payload-audit`
   runs `scripts/audit-payload.mjs` over the staged payload and fails on
   any absolute URL that is not `http://127.0.0.1`, `http://localhost` or
-  the `https://sonomos.ai/` link the popup opens in a tab — and on
+  the `https://sonomos.ai/` and `https://my.sonomos.ai/` links the popup
+  opens in a tab — and on
   `eval`, `new Function`, remote dynamic `import()`, `document.write`
   and `innerHTML` built by concatenation. `tests/audit-payload.test.js`
   (14 tests) shows the check catches an exfiltration endpoint and a

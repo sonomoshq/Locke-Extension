@@ -958,13 +958,9 @@ test('service-worker: a capture outage marks the badge without waiting for a hea
     'the send was refused now; the toolbar may not stay clean until the next beat');
 });
 
-// The follow-up that was left over, decided here: UNCONFIRMED kept a blank badge for
-// EVERY code, including `sent-unscreened` — a request that shipped unexamined
-// bytes under the user's fail-open window. So the one state where content
-// provably left unprotected was the one state the toolbar said nothing about,
-// while an outage (where nothing leaked, because everything was held back)
-// wore the mark. A leak deserves the mark at least as much as an outage does.
-test('service-worker: a send that shipped unexamined bytes marks the badge too', async () => {
+// The toolbar icon is for one thing, a lost connection. A message sent under the
+// person's own fail-open setting is named in the popup instead.
+test('service-worker: a send that shipped unexamined bytes is in the popup, not on the icon', async () => {
   await resetScreening();
   nativeHandler = guardIsUp;
   await deliver({ type: 'requestCheck' }, TRUSTED);
@@ -978,21 +974,79 @@ test('service-worker: a send that shipped unexamined bytes marks the badge too',
     await flush();
     await flush();
   });
+  assert.ok(badges.length > 0);
+  assert.deepEqual([...new Set(badges)], ['']);
 
-  assert.equal(badges.at(-1), '!',
-    'unexamined bytes just left this machine — a blank toolbar reads as nothing to report');
+  nativeHandler = guardIsUp;
+  const { state } = await deliver({ type: 'requestCheck' }, TRUSTED);
+  assert.equal(state.lastCaptureFailure.code, 'sent-unscreened');
+});
 
+test('service-worker: the alert flashes red, ends lit, and stops the moment Locke is back', async (t) => {
+  await resetScreening();
+  nativeHandler = guardIsUp;
+  await deliver({ type: 'requestCheck' }, TRUSTED);
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const colors = [];
+  const titles = [];
+  const { setBadgeBackgroundColor } = chrome.action;
+  chrome.action.setBadgeBackgroundColor = async ({ color }) => { colors.push(color); };
+  chrome.action.setTitle = async ({ title }) => { titles.push(title); };
+  try {
+    const flashed = await badgesDuring(async () => {
+      nativeHandler = () => ({ type: 'status', connected: false });
+      await deliver({ type: 'requestCheck' }, TRUSTED);
+      t.mock.timers.tick(60_000);
+    });
+    assert.deepEqual(flashed.slice(0, 4), ['!', '', '!', '']);
+    assert.equal(flashed.length, 41, '20 s of flashing, then it holds still');
+    assert.equal(flashed.at(-1), '!');
+    assert.equal(colors.at(-1), '#dc2626');
+    assert.equal(titles.at(-1), 'Locke is disconnected. Click to fix it.');
 
-  // ...and it is not sticky. One clean receipt is enough to take it back off:
-  // the user's fail-open window is a setting they are entitled to have on, not
-  // an offence the toolbar keeps reminding them about.
-  const cleared = await badgesDuring(async () => {
-    nativeHandler = () => ({ type: 'receipt', receipt: { decision: 'allow', redactedCount: 0 } });
+    const back = await badgesDuring(async () => {
+      await deliver({ type: 'requestCheck' }, TRUSTED); // still down: flashing again
+      nativeHandler = guardIsUp;
+      await deliver({ type: 'requestCheck' }, TRUSTED);
+      t.mock.timers.tick(60_000);
+    });
+    assert.deepEqual(back, ['!', '']);
+  } finally {
+    chrome.action.setBadgeBackgroundColor = setBadgeBackgroundColor;
+    delete chrome.action.setTitle;
+  }
+});
+
+test('service-worker: a checked message clears a "disconnected" that is out of date', async () => {
+  await resetScreening();
+  nativeHandler = () => ({ type: 'status', connected: false });
+  await deliver({ type: 'requestCheck' }, TRUSTED);
+  const badges = await badgesDuring(async () => {
+    nativeHandler = (payload) => payload.type === 'capture'
+      ? { type: 'receipt', receipt: { decision: 'allow', redactedCount: 0 } } : guardIsUp(payload);
     await deliver(captureMsg, TRUSTED);
-    await flush();
-    await flush();
+    for (let i = 0; i < 6; i += 1) await flush();
   });
-  assert.equal(cleared.at(-1), '');
+  assert.equal(badges.at(-1), '');
+  assert.equal(store.session.connectionState.status, 'connected');
+});
+
+test('service-worker: an app deleted after it connected is told apart from one that is closed', async () => {
+  await resetScreening();
+  const saved = store.local.everConnectedToLocke;
+  store.local.everConnectedToLocke = true;
+  try {
+    nativeHandler = () => { throw new Error('Specified native messaging host not found.'); };
+    let { state } = await deliver({ type: 'requestCheck' }, TRUSTED);
+    assert.equal(state.appMissing, true);
+    assert.equal(state.notSetUp, false);
+    nativeHandler = () => { throw new Error('Native host has exited.'); };
+    ({ state } = await deliver({ type: 'requestCheck' }, TRUSTED));
+    assert.equal(state.appMissing, false);
+  } finally {
+    if (saved === undefined) delete store.local.everConnectedToLocke;
+    else store.local.everConnectedToLocke = saved;
+  }
 });
 
 // -- a block must be visible somewhere other than a console ----------
@@ -1050,7 +1104,7 @@ test('service-worker: the blocked count accumulates across a session', async () 
 });
 
 test('service-worker: a policy block does not mark the badge as a problem', async () => {
-  // The distinction the whole feature rests on. An outage or a fail-open send
+  // The distinction the whole feature rests on. An outage
   // wears '!' because something is wrong. A block is enforcement working, so it
   // must not borrow the attention mark -- and it must not leave the screening
   // row claiming a problem either.
@@ -1088,7 +1142,7 @@ test('service-worker: the badge still says when masking is down or disconnected,
 
   assert.equal(await badgeFor(() => ({ type: 'status', connected: true, screening: 'unavailable' })), '!');
   assert.equal(await badgeFor(() => { throw new Error('Native host has exited.'); }), '!');
-  assert.equal(await badgeFor(() => ({ type: 'status', connected: false })), 'off');
+  assert.equal(await badgeFor(() => ({ type: 'status', connected: false })), '!');
   assert.equal(await badgeFor(guardIsUp), '');
 });
 
@@ -1133,7 +1187,7 @@ test('service-worker: a capture that proves nothing still leaves the badge blank
 // The demo failure this section exists for, in order:
 //
 //   1. the browser has been open with the extension installed while Locke was
-//      down, so the health alarm has walked out to `backoffMaxSeconds` (5 min);
+//      down, so the health alarm has walked out to `backoffMaxSeconds` (5 min then);
 //   2. the user starts Locke. Its presence listener starts WITH it, having
 //      never heard from any browser (the app resets its view on stop);
 //   3. the user opens Controls to flip a per-site toggle — and is told
@@ -1220,8 +1274,7 @@ test('service-worker: a health backoff at its maximum does not delay presence', 
   await resetScreening();
   alarmCreates.length = 0;
 
-  // Locke is down. Four beats is all it takes: 30 → 60 → 120 → 240 → capped at
-  // backoffMaxSeconds (300 s).
+  // Locke is down. 30 → capped at backoffMaxSeconds.
   nativeHandler = () => { throw new Error('Native host has exited.'); };
   for (let i = 0; i < 4; i += 1) {
     await deliver({ type: 'requestCheck' }, TRUSTED);
@@ -1234,8 +1287,8 @@ test('service-worker: a health backoff at its maximum does not delay presence', 
   assert.deepEqual(presenceCreates(), [],
     'nothing on the health path may re-arm (and so restart) the presence countdown');
 
-  // Locke comes up. Nothing tells the extension; the next health beat is five
-  // minutes away. The presence tick is what must not make the user wait.
+  // Locke comes up. Nothing tells the extension; the next health beat is a
+  // backoff away. The presence tick is what must not make the user wait.
   let probes = 0;
   nativeHandler = (payload) => { probes += 1; return guardIsUp(payload); };
 
@@ -1244,7 +1297,7 @@ test('service-worker: a health backoff at its maximum does not delay presence', 
     await flush();
   });
 
-  assert.equal(calls.length, 1, 'the app hears from us inside its 45 s window, not in five minutes');
+  assert.equal(calls.length, 1, 'the app hears from us inside its 45 s window');
   assert.equal(calls[0].url, PRESENCE_URL);
   assert.equal(probes, 0,
     'and it costs no health probe — the tick is cheap precisely so it need never be rationed');

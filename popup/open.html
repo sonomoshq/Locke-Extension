@@ -1,0 +1,29 @@
+<!DOCTYPE html>
+<!-- Copyright © 2026 Sonomos, Inc. All rights reserved. -->
+<!--
+  Where every "Open Locke" button goes. It asks the browser to open the Locke
+  app, then says so once Locke answers. A browser does not tell a page that
+  nothing opened, so the download link is always here.
+-->
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Locke Extension · Open Locke</title>
+  <link rel="stylesheet" href="consent.css">
+</head>
+<body>
+  <main class="short">
+    <p class="eyebrow">LOCKE EXTENSION</p>
+    <div aria-live="polite">
+      <h1 id="openTitle">Opening Locke…</h1>
+      <p id="openText">If your browser asks, choose to open Locke.</p>
+    </div>
+    <div id="openActions" class="actions">
+      <a id="openApp" class="button" href="sonomos://open">Open Locke</a>
+      <a class="button quiet" href="https://sonomos.ai/downloads/" target="_blank" rel="noopener noreferrer">Nothing opened? Download Locke</a>
+    </div>
+  </main>
+  <script type="module" src="open.js"></script>
+</body>
+</html>

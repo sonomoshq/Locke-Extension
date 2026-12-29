@@ -52,12 +52,9 @@ this repository is only the browser half.
 **Once installed, it is almost invisible.** It works silently: no prompts, no
 notifications, no injected page UI. The page-visible behaviour is the screening
 round-trip itself — an in-scope request waits for its verdict, and a blocked one
-fails the way a network error would. When healthy it is quiet — the toolbar badge is *empty* on a
-healthy connection and only shows a glyph when the desktop app is unreachable, so it
-surfaces only when something is actually wrong. The only user-visible touchpoints are
-(1) that badge, which appears only on a connection problem, and (2) an opt-in popup
-showing connection status *and* whether anything is actually screening — two separate
-facts, because a reachable desktop app does not prove the screener behind it is alive.
+fails the way a network error would. When healthy it is quiet — the toolbar icon carries nothing. The only user-visible touchpoints are (1) one red
+flashing `!` on the icon while the extension is disconnected from Locke, and (2) a short
+popup that says whether it is connected and, if not, the one button that fixes it.
 
 ## What it does
 
@@ -115,16 +112,14 @@ facts, because a reachable desktop app does not prove the screener behind it is 
   repository**.
 - **Connection health + status** — the service worker heartbeats the native host
   (every ~30 s) and keeps a shape-only audit ring-buffer for IT incident response.
-  The toolbar badge is deliberately quiet: **empty** while connected, and it only
-  shows a glyph when there's a problem (`off` disconnected, `!` no bridge, `…`
-  warming, `?` unknown). The opt-in popup surfaces the connection status and, as a
-  separate row, whether screening is **Active** (a real verdict came back on a
-  request that was fully screened), **Unavailable**, or **Not yet confirmed** — the
-  honest answer when the desktop app is reachable but nothing has yet proved the
-  screener behind it screened what was sent. A request that went out under the user's
-  fail-open setting reads "Not yet confirmed" too, never "Active": the receipt
-  proves the app answered AND that those bytes were never examined. The popup
-  also counts anything that went out that way.
+  The toolbar icon has one alert, a red `!`, shown while the extension is not
+  connected to a working Locke. It flashes for 20 seconds after each check that
+  finds this, then stays lit. `shared/connection.js` decides what the alert and
+  the popup say, and tells apart: Locke was never on this computer (download it),
+  it is closed (open it), or it was removed (download it again). **Open Locke**
+  opens the app through its `sonomos://open` link. "Connected" means the app
+  answered, not that every message was screened: a message that was held, or sent
+  without a full check, is named in the popup and counted for the session.
 - **Managed-storage policy** — admins can push configuration via
   `chrome.storage.managed` (see `managed-schema.json`).
 
@@ -196,7 +191,7 @@ read-only (see [`LICENSE`](LICENSE)).
    native-messaging manifest allows only the published store IDs by default.
    Until that ID is added to the manifest's `allowed_origins`, the browser
    refuses to start the host ("access to the specified native messaging host
-   is forbidden") and the popup shows Setup. That manifest belongs to the
+   is forbidden") and the popup says Locke is disconnected. That manifest belongs to the
    Locke desktop app's installer, so authorising a development ID is a
    desktop-app-side step; this repository has no command for it.
 

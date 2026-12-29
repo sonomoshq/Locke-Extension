@@ -72,8 +72,8 @@ for Chromium host registration, the extension ID. See
 https://sonomos.ai/locke/privacy for local processing and desktop retention.
 
 **Requires the Locke desktop app.** Without a working connection, requests
-with a body are blocked — on every website — and the toolbar badge shows the
-connection problem, unless the user has opened a time-boxed fail-open window
+with a body are blocked — on every website — and the toolbar icon shows a red
+alert, unless the user has opened a time-boxed fail-open window
 in the desktop app.
 
 ## Category
@@ -236,7 +236,7 @@ the three image files below is missing, so drop them at exactly these paths
 
 - [ ] **[HUMAN]** `docs/store/assets/screenshot-1280x800-1.png` — at least
       one 1280x800 screenshot; all three stores accept this size, CWS allows
-      up to 5. Suggested shots: popup Online state, popup Offline state,
+      up to 5. Suggested shots: popup Connected state, popup Disconnected state,
       desktop app showing the extension connected.
 - [ ] **[HUMAN]** `docs/store/assets/promo-tile-440x280.png` — Chrome Web
       Store small promo tile.

@@ -88,6 +88,13 @@ export function isHostMissing(message) {
   return !!message && HOST_MISSING_PATTERNS.some(p => p.test(message));
 }
 
+// The app is no longer on this computer: nothing registered, or a registration
+// left behind by an app that was deleted, so there is nothing to start. Words
+// only (shared/connection.js). It never decides whether a request is held.
+export function isAppMissing(message) {
+  return isHostMissing(message) || /failed to start native/i.test(message ?? '');
+}
+
 export function classifyLastError(message) {
   return classifyLastErrorDetail(message) === 'other' ? 'bridge-error' : 'no-bridge';
 }
@@ -208,12 +215,13 @@ export async function checkHealth({ settings, applied } = {}) {
     return {
       status: noBridge ? STATUS.NO_BRIDGE : STATUS.DISCONNECTED,
       // Which no-bridge shape: 'forbidden' (registered, not for this id) vs
-      // 'not-found' (nothing registered). Diagnostic only — the service
-      // worker's registration request fires on either.
+      // 'not-found' (nothing registered). Picks the popup's words; the
+      // service worker's registration request fires on either.
       noBridgeKind: noBridge ? classifyLastErrorDetail(err?.message) : null,
       // Nothing registered at all (not an exit or a refusal): the only
       // failure that may count as "the desktop app is not set up here".
       hostMissing: noBridge && isHostMissing(err?.message),
+      appMissing: noBridge && isAppMissing(err?.message),
       httpStatus: null,
       body: null,
       // No reply at all ⇒ no live probe evidence either — never guessed.

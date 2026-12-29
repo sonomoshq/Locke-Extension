@@ -53,7 +53,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { copyFor } from '../../popup/copy.js';
-import { SCREENING, STATE_KEY, STATUS } from '../../shared/constants.js';
+import { MSG, STATE_KEY, STATUS } from '../../shared/constants.js';
 import { writeReport } from './report.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -424,19 +424,18 @@ async function runBrowser(puppeteer, browser, manifest) {
       // sleeping a guessed interval.
       try {
         await popup.waitForFunction(
-          () => document.getElementById('statusBadge')?.textContent !== 'Checking…',
+          () => document.getElementById('statusTitle')?.textContent !== 'Checking…',
           { timeout: 15_000 }
         );
       } catch {
         row.notes.push('popup never left its "Checking…" placeholder within 15 s');
       }
-      const rendered = await popup.evaluate(() => ({
-        badge: document.getElementById('statusBadge')?.textContent ?? null,
-        view: document.getElementById('statusBadge')?.dataset.status ?? null,
-        screeningLabel: document.getElementById('screeningValue')?.textContent ?? null,
-        screening: document.getElementById('screeningValue')?.dataset.screening ?? null,
-        detail: document.getElementById('statusDetail')?.textContent ?? null
-      }));
+      const { state, ...rendered } = await popup.evaluate(async (type) => ({
+        title: document.getElementById('statusTitle')?.textContent ?? null,
+        connection: document.getElementById('statusTitle')?.dataset.connection ?? null,
+        text: document.getElementById('statusText')?.textContent ?? null,
+        state: (await chrome.runtime.sendMessage({ type }))?.state
+      }), MSG.REQUEST_CHECK);
 
       // Two questions, deliberately kept apart.
       //
@@ -447,30 +446,27 @@ async function runBrowser(puppeteer, browser, manifest) {
       //     into this file, where they would drift the first time the copy is
       //     reworded and this harness would go on asserting the old sentence.
       //
-      // (b) Is that state NO_BRIDGE / the `setup` view? On a developer's own
+      // (b) Is that state NO_BRIDGE? On a developer's own
       //     machine with Locke installed and this load authorised it may not
       //     be, and that is not a defect — so it downgrades the row to a skip
       //     instead of failing it.
-      const observedStatus = backgroundStatus ?? STATUS.NO_BRIDGE;
-      const expected = copyFor({
-        status: observedStatus,
-        screening: rendered.screening ?? SCREENING.UNCONFIRMED
-      });
+      const expected = copyFor(state);
       const rendersCopy =
-        rendered.badge === expected.badge &&
-        rendered.screeningLabel === expected.screeningLabel &&
-        rendered.detail === expected.detail;
+        rendered.connection === expected.connection &&
+        rendered.title === expected.title &&
+        rendered.text === expected.text;
       if (!rendersCopy) {
         row.popup = `FAIL — rendered ${JSON.stringify(rendered)}; copy.js expected ${JSON.stringify({
-          badge: expected.badge,
-          screeningLabel: expected.screeningLabel
+          connection: expected.connection,
+          title: expected.title,
+          text: expected.text
         })}`;
-      } else if (rendered.view === 'setup') {
-        row.popup = `PASS — view='setup', badge='${rendered.badge}', screening='${rendered.screeningLabel}' (matches popup/copy.js)`;
+      } else if (state.status === STATUS.NO_BRIDGE) {
+        row.popup = `PASS — connection='${rendered.connection}', title='${rendered.title}' (matches popup/copy.js)`;
       } else {
         row.popup =
           `SKIP — the popup renders popup/copy.js correctly, but the state is ` +
-          `'${observedStatus}' (view='${rendered.view}'), not the NO_BRIDGE/setup this harness asserts`;
+          `'${state.status}' (connection='${rendered.connection}'), not the NO_BRIDGE this harness asserts`;
       }
 
       const popupErrors = popupMessages.filter(isError);

@@ -21,22 +21,34 @@ strict SemVer.
   once; unsent text in them is lost. The manifest now names the AI sites in
   `host_permissions`, to find those tabs. Chrome shows the same permission
   warnings as before.
-- **No more number on the toolbar icon.** The icon showed how many requests had
-  been blocked for ten seconds after each block, which read as a notification.
-  The count is in the popup only. The icon still shows `!`, `off` and `?` when
-  masking is down, disconnected or unknown, and `…` while it starts.
 
 **Added — highlighting follows the switch in the Locke app**
 - Turning off "Highlight masked text" in Locke's Settings also turns off the
   red-to-green highlight in the browser, within about 30 seconds. Masking is
   unchanged, and masked messages are no longer held while it shows.
 
+**Changed — the toolbar icon and the popup**
+- **No more number on the toolbar icon.** The icon showed how many requests had
+  been blocked for ten seconds after each block, which read as a notification.
+  The count is in the popup only.
+- **One alert on the toolbar icon: disconnected.** A red `!` flashes when the
+  extension is not connected to a working Locke, and stays until it is. It
+  replaces `!`, `off`, `?` and `…`. It clears within a minute of Locke coming
+  back (`backoffMaxSeconds` now defaults to 60, was 300).
+- **A much shorter popup that says what to do**, in single lines. Never had
+  Locke here: download it. Closed: open it. Removed from this computer: download
+  it again. **Open Locke** opens the app, and the connected popup links to
+  my.sonomos.ai.
+- **One unreadable or oversized request no longer counts as an outage.** It is
+  still held, but it does not turn the popup and icon to disconnected.
+- **Larger text on the extension's full pages.** Chrome was shrinking it to 12px;
+  it is now 16px.
+
 **Changed — the Sonomos traffic light is the extension's logo**
 - `icons/icon-{16,32,48,128}.png` show the Sonomos traffic light, on a white
   rounded tile so its dark outline shows on dark toolbars. They replace the
   Locke padlock, so the extension, the Locke app and sonomos.ai carry one
-  logo. Sizes are unchanged, and so are the toolbar marks (`!`, `off`, `?`
-  and `…`). `icons/action.svg` is the master for the PNG icons again.
+  logo. Sizes are unchanged. `icons/action.svg` is the master for the PNG icons again.
 - `docs/store/assets/store-listing-logo.png` and `edge-logo-300x300.png` match.
   Published listings keep the old art until the next version is submitted.
 

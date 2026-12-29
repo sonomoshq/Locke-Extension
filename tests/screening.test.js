@@ -1,7 +1,6 @@
 // Copyright © 2026 Sonomos, Inc. All rights reserved.
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { readFile } from 'node:fs/promises';
 
 import {
   captureFailureToName,
@@ -18,7 +17,7 @@ import {
   SCREENING_EVIDENCE_TTL_MS,
   STATUS
 } from '../shared/constants.js';
-import { copyFor, noteFor, viewFor } from '../popup/copy.js';
+import { copyFor } from '../popup/copy.js';
 
 // The defect these tests exist to prevent: a popup that reads "Online — Locke
 // is protecting your AI chats" while screening is down and every request is
@@ -78,27 +77,40 @@ test('an undecodable-frame block proves it did not — it must not read as an an
   const screening = screeningFor(STATUS.CONNECTED, evidence, NOW);
   assert.equal(screening, SCREENING.UNAVAILABLE);
   const copy = copyFor({ status: STATUS.CONNECTED, error: null, screening });
-  assert.equal(copy.screeningLabel, 'Unavailable');
-  assert.match(copy.detail, /screening isn’t answering/);
-  assert.match(copy.detail, /held back/);
-  // The literal claim this whole split exists to keep honest: "could not
-  // check" is not "checked and refused" — the copy must never say both.
-  assert.ok(!/protecting/.test(copy.detail), copy.detail);
-  assert.ok(!/refused/.test(copy.detail), copy.detail);
+  assert.equal(copy.connection, 'stuck');
+  assert.equal(copy.facts.items[0].text, 'AI messages are held');
 });
 
 // ── THE FIX: blockCause first, string match as fallback ──
 
-test('a capacity refusal with a real cause proves nothing was screened', () => {
-  // A verbatim capacity refusal: the desktop app declined to LOOK, so this
-  // must read as UNAVAILABLE even though the reason string matches nothing in
-  // the legacy fragment set.
-  const reason = 'request exceeds the size cap';
-  assert.deepEqual(
-    evidenceFromReceipt({ decision: 'block', blockCause: 'infrastructure', reason }, NOW),
-    { state: SCREENING.UNAVAILABLE, fragment: null, at: NOW, code: null },
-    'fragment is null (no legacy string matched) but state must still be UNAVAILABLE'
-  );
+test('a block about one unreadable or oversized request says nothing about screening', () => {
+  // Claude's page sends a report like the first one about once a minute. It
+  // stays held, and it must not raise the alert or clear a real one.
+  for (const reason of [
+    'request body could not be read (text_not_utf8 at byte 1)',
+    'unparseable request: bad data field',
+    'request exceeds the size cap',
+    'request holds 9001 extractable fields, over the 8192 cap',
+    'request holds more extractable fields than the 8192 cap',
+    'request parser token count exceeds cap'
+  ]) {
+    assert.equal(evidenceFromReceipt({ decision: 'block', blockCause: 'infrastructure', reason }, NOW), null, reason);
+  }
+});
+
+test('an infrastructure block with any other reason is still an outage', () => {
+  for (const reason of [
+    'engine unavailable',
+    'engine unavailable — the engine stopped answering mid-scan',
+    'guard unreachable — blocked (fail-closed)',
+    'a reason this version has never seen'
+  ]) {
+    assert.equal(
+      evidenceFromReceipt({ decision: 'block', blockCause: 'infrastructure', reason }, NOW).state,
+      SCREENING.UNAVAILABLE,
+      reason
+    );
+  }
 });
 
 test('a genuine policy block stays AVAILABLE-proving even with infrastructure-shaped prose', () => {
@@ -491,7 +503,7 @@ test('a block never borrows the other three counts from a malformed receipt', ()
 
 // ── redactedItems: the evidence a redacted send actually happened ──
 //
-// The popup's `noteFor` used to have no way to answer "was I protected at
+// The popup's `sessionFor` used to have no way to answer "was I protected at
 // all?" — a redacted send and a clean send looked identical everywhere. The
 // desktop app's own `redactedCount` was already on every receipt; it just was not
 // collected. This is a separate, independent fact from the unchecked/withheld
@@ -802,452 +814,4 @@ test('omitting liveScreening behaves exactly as before it existed', () => {
   const freshPositive = { state: SCREENING.AVAILABLE, at: NOW - 1000 };
   assert.equal(screeningFor(STATUS.CONNECTED, freshPositive, NOW), SCREENING.AVAILABLE);
   assert.equal(screeningFor(STATUS.CONNECTED, null, NOW), SCREENING.UNCONFIRMED);
-});
-
-// ── the sentences themselves ───────────────────────────────────────
-
-const connected = (extra = {}) => ({ status: STATUS.CONNECTED, error: null, ...extra });
-
-test('a connected app that cannot screen does NOT read as protected', () => {
-  const copy = copyFor(connected({ screening: SCREENING.UNAVAILABLE }));
-  assert.equal(copy.screeningLabel, 'Unavailable');
-  assert.match(copy.detail, /screening isn’t answering/);
-  assert.match(copy.detail, /held back/);
-  assert.ok(!/protecting/.test(copy.detail), copy.detail);
-});
-
-test('a connected app with nothing observed yet says exactly that', () => {
-  const copy = copyFor(connected({ screening: SCREENING.UNCONFIRMED }));
-  assert.equal(copy.badge, 'Online');
-  assert.equal(copy.screeningLabel, 'Not yet confirmed');
-  assert.match(copy.detail, /Screening is confirmed the first time you send/);
-  assert.ok(!/protecting/.test(copy.detail), copy.detail);
-});
-
-test('"nothing tried yet" and "the last try just failed" are different sentences', () => {
-  // Same label, deliberately — both are honestly "Not yet confirmed" — but a
-  // user who has just watched the page refuse their message must not be told
-  // that screening gets confirmed "the first time you send". They did send.
-  const copy = copyFor(connected({
-    screening: SCREENING.UNCONFIRMED,
-    lastCaptureFailure: { code: 'bridge-error', at: NOW - 2000 }
-  }));
-  assert.equal(copy.screeningLabel, 'Not yet confirmed');
-  assert.ok(
-    !/the first time you send/.test(copy.detail),
-    `must not tell someone who just sent to send: ${copy.detail}`
-  );
-  assert.match(copy.detail, /held back/);
-  // And it must say which way round it went: held back, not leaked.
-  assert.match(copy.detail, /nothing was sent unscreened/);
-});
-
-test('the popup names the page block as the SAME event, not a second problem', () => {
-  // The reported failure: "Sonomos blocks my attachment saying the Locke
-  // desktop app could not be reached — but the popup says Online / Active at
-  // the same time", triaged as two faults by a tester reading two of our
-  // surfaces disagreeing.
-  const copy = copyFor(connected({
-    screening: SCREENING.UNCONFIRMED,
-    lastCaptureFailure: { code: 'bridge-error', at: NOW }
-  }));
-  assert.match(copy.detail, /same event, not a second problem/);
-});
-
-test('a fail-open send gets the opposite sentence, not the "nothing leaked" one', () => {
-  // Same "Not yet confirmed" label, third distinct sentence. The generic
-  // failure line ends "so nothing was sent unscreened" — the precise inverse
-  // of what happened here — and swapping one false sentence for its mirror
-  // image would not be a fix.
-  const copy = copyFor(connected({
-    screening: SCREENING.UNCONFIRMED,
-    lastCaptureFailure: { code: 'sent-unscreened', at: NOW }
-  }));
-  assert.equal(copy.screeningLabel, 'Not yet confirmed');
-  assert.ok(!/nothing was sent unscreened/.test(copy.detail), copy.detail);
-  assert.ok(!/held back/.test(copy.detail), `it was not held back — it was sent: ${copy.detail}`);
-  assert.ok(!/the first time you send/.test(copy.detail), copy.detail);
-  assert.match(copy.detail, /was sent before it could be fully screened/);
-  assert.match(copy.detail, /fail-open setting/);
-  assert.match(copy.detail, /same event, not a second problem/);
-});
-
-test('a recent locke-signed-out failure says Locke is signed out, not "offline" or "held back"', () => {
-  const failure = { code: 'locke-signed-out', at: NOW };
-  const want = 'Locke is signed out. Sign in to the Locke desktop app to resume screening.';
-  // The status check reads disconnected beside it (nothing to answer it); the
-  // connected shapes are covered too, since the recent failure is what is true.
-  for (const state of [
-    { status: STATUS.DISCONNECTED, screening: SCREENING.UNAVAILABLE, lastCaptureFailure: failure },
-    connected({ screening: SCREENING.UNAVAILABLE, lastCaptureFailure: failure }),
-    connected({ screening: SCREENING.UNCONFIRMED, lastCaptureFailure: failure })
-  ]) {
-    const copy = copyFor(state);
-    assert.equal(copy.detail, want);
-    assert.ok(!/isn’t answering|held back|nothing was sent unscreened/.test(copy.detail), copy.detail);
-  }
-  // Any other failure code still reads as before.
-  assert.match(copyFor({ status: STATUS.DISCONNECTED, lastCaptureFailure: { code: 'bridge-unreachable', at: NOW } }).detail, /isn’t answering/);
-});
-
-test('a malformed lastCaptureFailure is ignored rather than guessed at', () => {
-  for (const failure of [null, undefined, {}, 'bridge-error', { code: 'x' }, 42]) {
-    const copy = copyFor(connected({ screening: SCREENING.UNCONFIRMED, lastCaptureFailure: failure }));
-    assert.match(copy.detail, /Screening is confirmed the first time you send/, String(failure));
-  }
-});
-
-// A reported failure: "Locke is blocking requests on
-// google.com — since when is Google an AI site?" — "AI sites" asserts a
-// category a plain page visibly does not belong to. Since the discovery gate
-// (super PR #15) every website is in scope and the classifier decides, so the
-// copy names the sites Locke covers without claiming they are AI sites.
-test('every "held back" sentence names the websites Locke covers, never bare "AI sites"', () => {
-  const details = [
-    copyFor({ status: STATUS.CONNECTED, error: 'worker-error' }).detail,
-    copyFor({ status: STATUS.DISCONNECTED }).detail,
-    copyFor(connected({ screening: SCREENING.UNAVAILABLE })).detail,
-    copyFor(connected({ screening: SCREENING.UNCONFIRMED })).detail,
-    copyFor(connected({
-      screening: SCREENING.UNCONFIRMED,
-      lastCaptureFailure: { code: 'bridge-error', at: NOW }
-    })).detail,
-    copyFor({ status: STATUS.NO_BRIDGE }).detail
-  ];
-  for (const detail of details) {
-    assert.ok(!/\bAI sites\b/.test(detail), `must not say the bare, disputable phrase: ${detail}`);
-    assert.match(detail, /websites (Locke|it) covers/, `must name the covered websites: ${detail}`);
-    assert.ok(!/AI apps and search engines/.test(detail), `the old catalog list is gone: ${detail}`);
-  }
-});
-
-test('the reassuring line names the evidence that earns it', () => {
-  // AVAILABLE now has exactly one source — a real capture receipt — so the
-  // sentence may, and should, say so. It used to be reachable from a live
-  // reachability probe as well, which is why it was worded to avoid mentioning
-  // traffic at all; that vagueness did not make the claim true, it only made
-  // the false one harder to spot.
-  const copy = copyFor(connected({ screening: SCREENING.AVAILABLE }));
-  assert.equal(copy.screeningLabel, 'Active');
-  assert.match(copy.detail, /screening is confirmed active/i);
-  assert.match(copy.detail, /screened a recent request/i);
-});
-
-test('"Active" is unreachable without a capture receipt, whatever the live probe says', () => {
-  // End to end: the desktop app has just started and is reachable, but
-  // nothing has been sent yet. The popup must say so rather than render a
-  // confident green.
-  const justStarted = copyFor(connected({
-    screening: screeningFor(STATUS.CONNECTED, null, NOW, SCREENING.AVAILABLE)
-  }));
-  assert.equal(justStarted.badge, 'Online');
-  assert.equal(justStarted.screeningLabel, 'Not yet confirmed');
-  assert.match(justStarted.detail, /Screening is confirmed the first time you send/);
-  assert.ok(!/confirmed active/.test(justStarted.detail), justStarted.detail);
-});
-
-// NO_BRIDGE is the browser failing to START our native-messaging
-// host — no manifest, one that omits this extension id, or a host that exited
-// at once. Every surface once said "the desktop app isn't running… Open it to
-// resume" while the real fix went unnamed; then the copy named the install
-// command by hand. The app now repairs the registration itself when asked
-// (the worker's requestHostRegistration), so the remedy is the app's Allow
-// prompt — still never the useless "isn't running… resume" pair, and no
-// longer a shell command either.
-test('a browser that could not start the connector is sent to the consent prompt, not a script', () => {
-  const copy = copyFor({ status: STATUS.NO_BRIDGE });
-  assert.equal(copy.view, 'setup', 'not "offline": we cannot see the app at all from here');
-  assert.equal(copy.badge, 'Setup');
-  assert.match(copy.detail, /click Allow/);
-  assert.ok(!/install\.(sh|ps1)/.test(copy.detail), copy.detail);
-  assert.ok(!/isn’t running/.test(copy.detail), copy.detail);
-  assert.ok(!/Open it to resume/.test(copy.detail), copy.detail);
-  assert.match(copy.detail, /held back/, 'and it still says what is happening to requests');
-});
-
-test('offline and error both say requests are being held back', () => {
-  assert.match(copyFor({ status: STATUS.DISCONNECTED }).detail, /held back/);
-  assert.match(copyFor({ status: STATUS.CONNECTED, error: 'worker-error' }).detail, /held back/);
-  assert.equal(viewFor({ status: STATUS.CONNECTED, error: 'bridge-error' }), 'error');
-});
-
-test('an unknown screening value falls back to unconfirmed, never to Active', () => {
-  const copy = copyFor(connected({ screening: 'something-new' }));
-  assert.equal(copy.screening, SCREENING.UNCONFIRMED);
-  assert.equal(copy.screeningLabel, 'Not yet confirmed');
-});
-
-// ── the fail-open note: visible, and not accusatory ────────────────
-
-test('unchecked sends are surfaced with a count and named as the user’s own setting', () => {
-  const note = noteFor({ uncheckedSends: 3 });
-  assert.match(note, /3 requests went out this session without a full screen/);
-  assert.match(note, /fail-open setting/);
-  // A sanctioned bypass the user opted into. It gets a fact, not a scolding.
-  for (const alarm of ['leak', 'exposed', 'danger', 'warning', 'unsafe', '!']) {
-    assert.ok(!note.toLowerCase().includes(alarm), `note must not say "${alarm}": ${note}`);
-  }
-});
-
-test('withheld attachments read as held back, never as sent', () => {
-  const note = noteFor({ withheldItems: 1 });
-  assert.match(note, /1 attachment couldn’t be examined and stayed on this machine/);
-  assert.ok(!/went out/.test(note), note);
-});
-
-test('both counts appear together, and singular/plural read correctly', () => {
-  const note = noteFor({ uncheckedSends: 1, withheldItems: 2 });
-  assert.match(note, /1 request went out/);
-  assert.match(note, /2 attachments couldn’t be examined/);
-});
-
-test('nothing to report means no note at all', () => {
-  assert.equal(noteFor({ uncheckedSends: 0, withheldItems: 0, redactedItems: 0, blockedSends: 0 }), null);
-  assert.equal(noteFor({}), null);
-  assert.equal(noteFor(null), null);
-  assert.equal(copyFor(connected({ screening: SCREENING.AVAILABLE })).note, null);
-});
-
-// ── the redaction note: the answer to "was I protected at all?" ────
-//
-// A reported failure: "There is no way to tell whether Locke
-// actually redacted anything — a redacted send and a clean send look
-// identical in the browser, the console and the popup." The evidence was
-// already flowing to the popup (every capture receipt carries
-// `redactedCount`); this note is that evidence finally reaching the screen.
-
-test('a redacted send is surfaced with a count, singular reads correctly', () => {
-  const note = noteFor({ redactedItems: 1 });
-  assert.match(note, /1 item of personal information was redacted from what you sent this session/);
-});
-
-test('a redacted send pluralizes correctly and reads as reassurance, not alarm', () => {
-  const note = noteFor({ redactedItems: 4 });
-  assert.match(note, /4 items of personal information were redacted from what you sent this session/);
-  for (const alarm of ['leak', 'exposed', 'danger', 'warning', 'unsafe', '!']) {
-    assert.ok(!note.toLowerCase().includes(alarm), `note must not say "${alarm}": ${note}`);
-  }
-});
-
-test('the redaction note appears alongside the fail-open notes when all three are true', () => {
-  const note = noteFor({ redactedItems: 2, uncheckedSends: 1, withheldItems: 1 });
-  assert.match(note, /2 items of personal information were redacted/);
-  assert.match(note, /1 request went out/);
-  assert.match(note, /1 attachment couldn’t be examined/);
-});
-
-test('a zero redaction count reports nothing extra', () => {
-  assert.equal(noteFor({ redactedItems: 0 }), null);
-});
-
-// ── the block note: the outcome the user already SAW, unexplained ───
-//
-// Of the four counts this note carries, blocked is the only one whose
-// consequence the user has already experienced: their send failed, and the site
-// rendered our refusal as its own network error. Everything they can see points
-// at the AI provider being broken. The popup is where that gets corrected.
-
-test('a blocked send is surfaced with a count, and says nothing left the machine', () => {
-  const note = noteFor({ blockedSends: 1 });
-  assert.match(note, /1 request was blocked this session before anything left your machine/);
-});
-
-test('the block note pluralizes and reads as protection, not as breakage', () => {
-  const note = noteFor({ blockedSends: 3 });
-  assert.match(note, /3 requests were blocked this session/);
-  // A block is the product working. The wording must not join the user in
-  // reading it as a fault.
-  for (const alarm of ['leak', 'exposed', 'danger', 'warning', 'unsafe', 'error', 'failed', '!']) {
-    assert.ok(!note.toLowerCase().includes(alarm), `note must not say "${alarm}": ${note}`);
-  }
-});
-
-test('the block note leads, and coexists with the other three', () => {
-  const note = noteFor({
-    blockedSends: 2, redactedItems: 3, uncheckedSends: 1, withheldItems: 1
-  });
-  assert.match(note, /^2 requests were blocked/, 'blocked answers the question they opened the popup with');
-  assert.match(note, /3 items of personal information were redacted/);
-  assert.match(note, /1 request went out/);
-  assert.match(note, /1 attachment couldn’t be examined/);
-});
-
-test('a zero blocked count reports nothing extra', () => {
-  assert.equal(noteFor({ blockedSends: 0 }), null);
-});
-
-test('the block note rides copyFor, so the popup actually renders it', () => {
-  // noteFor being right is worth nothing if the assembled copy drops it.
-  const copy = copyFor(connected({ screening: SCREENING.AVAILABLE, blockedSends: 4 }));
-  assert.match(copy.note, /4 requests were blocked this session/);
-});
-
-// ── "we have not heard yet" is not "the app is down" ───────────────
-//
-// `STATUS.UNKNOWN` is the worker's initial state and the literal fallback
-// `popup/popup.js` renders when the service worker cannot be reached at all.
-// It used to collapse into the `offline` view, so opening the popup asserted
-// **"The Locke desktop app isn't running… Open it to resume"** before anything
-// had been checked — a claim about somebody else's process, made from having
-// asked nobody, and prescribing a fix for it. Exactly the defect the NO_BRIDGE
-// branch was carved out to stop, one status over.
-
-test('an unchecked state says it is checking, and blames nothing', () => {
-  const copy = copyFor({ status: STATUS.UNKNOWN, screening: SCREENING.UNCONFIRMED });
-  assert.equal(copy.view, 'checking');
-  assert.equal(copy.badge, 'Checking…');
-  assert.ok(!/isn’t running/.test(copy.detail), copy.detail);
-  assert.ok(!/isn’t answering/.test(copy.detail), copy.detail);
-  assert.ok(!/Open it to resume/.test(copy.detail), copy.detail);
-  assert.match(copy.detail, /Nothing has answered yet/);
-});
-
-test('a state object with no status at all is "checking", not "offline"', () => {
-  // popup.js renders `{ status: STATUS.UNKNOWN }` when the worker is
-  // unreachable, and `copyFor` defaults a missing status to the same thing.
-  // Neither is evidence about the desktop app.
-  for (const state of [{}, null, undefined, { status: STATUS.UNKNOWN }]) {
-    assert.equal(copyFor(state).view, 'checking', String(state));
-  }
-});
-
-test('checking never claims protection either — it says nothing is proved', () => {
-  const copy = copyFor({ status: STATUS.UNKNOWN });
-  assert.equal(copy.screeningLabel, 'Not yet confirmed');
-  assert.ok(!/confirmed active/.test(copy.detail), copy.detail);
-  assert.ok(!/protecting/.test(copy.detail), copy.detail);
-});
-
-test('an error still outranks an unchecked status', () => {
-  // A health check that threw told us something, even though it left the
-  // status where it was. "Checking" would be the wrong answer there.
-  assert.equal(viewFor({ status: STATUS.UNKNOWN, error: 'worker-error' }), 'error');
-  assert.equal(viewFor({ status: STATUS.UNKNOWN, error: 'bridge-error' }), 'error');
-});
-
-test('the checking badge is the same word popup.html already ships', async () => {
-  // The placeholder markup told the truth and the copy replaced it with a
-  // claim. They have to agree, or the badge flickers through two words.
-  const html = await readFile(new URL('../popup/popup.html', import.meta.url), 'utf8');
-  const copy = copyFor({ status: STATUS.UNKNOWN });
-  assert.ok(
-    html.includes(`data-status="checking"`),
-    'popup.html must ship the checking state, not offline, as its placeholder'
-  );
-  assert.ok(html.includes(copy.badge), `popup.html must ship the badge text "${copy.badge}"`);
-});
-
-// ── the offline line says what was observed, not what it guesses ───
-
-test('offline reports silence, not a claim about whether the app is running', () => {
-  // This branch is reached from a host that replied `connected: false` AND
-  // from a bridge timeout. A timeout is silence: the app may be running and
-  // wedged, or just slower than `bridgeTimeoutMs`. "isn't answering" is true
-  // in both; "isn't running" is only true in one, and is the sentence that
-  // sends somebody to start an app that is already open.
-  const copy = copyFor({ status: STATUS.DISCONNECTED });
-  assert.equal(copy.view, 'offline');
-  assert.match(copy.detail, /isn’t answering/);
-  assert.ok(!/isn’t running/.test(copy.detail), copy.detail);
-  assert.match(copy.detail, /held back/);
-});
-
-// ── "held back" names the subset, not the whole site ───────────────
-//
-// Only requests with a BODY are ever screened, and on the `search` catalog
-// entries a prompt that arrives as a top-level navigation — the address bar,
-// the default search engine, a `?q=` link, a form submit — is not screened on
-// any host (HONEST.md, and `web_screening: "none"` in shared/ai-surfaces.json).
-// So "requests to the AI apps and search engines Locke screens are being held
-// back" was a comfortable sentence rather than a true one: during an outage a
-// user reading it concludes nothing of theirs left, and a search typed into
-// the address bar left anyway.
-
-test('no outage sentence claims that everything to those sites is held back', () => {
-  const details = [
-    copyFor({ status: STATUS.CONNECTED, error: 'worker-error' }).detail,
-    copyFor({ status: STATUS.DISCONNECTED }).detail,
-    copyFor({ status: STATUS.NO_BRIDGE }).detail,
-    copyFor(connected({ screening: SCREENING.UNAVAILABLE })).detail
-  ];
-  for (const detail of details) {
-    assert.match(detail, /held back/, detail);
-    assert.match(
-      detail,
-      /requests Locke screens on/,
-      `must name the screened subset rather than the whole site: ${detail}`
-    );
-    assert.ok(
-      !/requests to the AI apps/.test(detail),
-      `must not claim every request to those sites is held: ${detail}`
-    );
-  }
-});
-
-test('the "nothing sent yet" line does not promise that any send confirms screening', () => {
-  // A send that is out of scope — no body, a skipped path, a surface the user
-  // or a policy excluded — confirms nothing, and the line used to say
-  // "the first time you send" flatly.
-  const copy = copyFor(connected({ screening: SCREENING.UNCONFIRMED }));
-  assert.match(copy.detail, /the first time you send something it screens/);
-});
-
-test('the "nothing sent yet" line tells a tab orphaned by a reload to reload itself', () => {
-  // This is the state a user lands in seconds after the extension is
-  // reloaded, updated or re-enabled, and it is the state in which this popup
-  // is most likely to be wrong about their experience. That event clears
-  // storage.session, so the status goes back through a fresh check to
-  // CONNECTED and both the screening evidence and lastCaptureFailure are
-  // gone — leaving exactly this branch. Meanwhile every AI page they already
-  // had open is relaying on a channel that died with the previous extension
-  // generation and blocks every in-scope request until it is reloaded
-  // (content/shim.js `extension-reloaded`).
-  //
-  // Without the second sentence this popup said "send something and screening
-  // will be confirmed" to a user whose next send was guaranteed to fail —
-  // an instruction that does not work, which is the defect class this whole
-  // file exists to prevent.
-  //
-  // It is standing advice rather than a detection, and deliberately: a dead
-  // content-script channel never reaches the service worker, so no state
-  // field can carry it. The popup says what is always true instead of
-  // claiming to have observed something.
-  const copy = copyFor(connected({ screening: SCREENING.UNCONFIRMED }));
-  assert.match(copy.detail, /reload that page/);
-  assert.match(copy.detail, /before Locke was last reloaded or updated/);
-  // Says which page, not "the extension" — reinstalling or reloading the
-  // extension is the one remedy that makes this worse, because it orphans
-  // every other open tab too.
-  assert.ok(
-    !/reload the extension/i.test(copy.detail),
-    `the fix is the page, not the extension: ${copy.detail}`
-  );
-});
-
-test('the popup and the page name one remedy for a reload-orphaned tab, not two', async () => {
-  // Two Sonomos surfaces describing one event in words that do not line up is
-  // how a tester concludes the site is broken and Sonomos is fine — the
-  // failure this file's header names. `content/shim.js` is the surface the
-  // user actually reads (the page rendered our refusal), and the popup is the
-  // one they open next; both must send them to the same place.
-  const shim = await readFile(new URL('../content/shim.js', import.meta.url), 'utf8');
-  const sentence = shim
-    .split('\n')
-    .find((l) => l.includes('screening channel is no longer connected'));
-  assert.ok(sentence, 'content/shim.js must still carry the extension-reloaded sentence');
-  assert.match(sentence, /Reload this page/);
-
-  const detail = copyFor(connected({ screening: SCREENING.UNCONFIRMED })).detail;
-  for (const surface of [sentence, detail]) {
-    assert.match(surface, /reload(ed)? (this|that) page/i, surface);
-  }
-});
-
-test('consent refusal outranks old positive screening and names an exit path', () => {
-  const copy = copyFor({ status: 'connected', screening: 'available', error: 'data-consent-required' });
-  assert.equal(copy.badge, 'Consent needed');
-  assert.equal(copy.screeningLabel, 'Paused');
-  assert.match(copy.detail, /Data sharing/);
-  assert.match(copy.detail, /uninstall.*reload/i);
-  assert.equal(copy.note, null);
 });
