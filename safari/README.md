@@ -16,6 +16,9 @@ It is **not released**. Nothing here ships until the Mac desktop app carries it.
 - **An Apple Developer ID** for anyone but a developer. Without one, Safari
   shows the extension only after Develop > "Allow unsigned extensions", and
   forgets that each time it quits.
+  Tick that first. If the extension is still missing from Settings > Extensions,
+  register it again while the box is ticked:
+  `pluginkit -a "/Applications/Locke.app/Contents/PlugIns/Locke Extension.appex"`.
 
 ## Build
 
@@ -32,6 +35,11 @@ The app group starts with the Apple team id, because macOS then asks for no
 provisioning profile, and does not ask the person whether Locke may "access data
 from other apps". With an ad-hoc build it does ask, each time Locke is opened
 after the extension has been used.
+
+An ad-hoc build may not work on your own Mac at all: on macOS 26.6 the system
+refuses the extension the group `unsigned.locke`, without asking. The extension
+then holds every request and says that Locke is offline. Test on such a Mac with
+a build signed by an Apple team. Hosted Macs do not enforce this.
 
 ## How a request reaches Locke
 

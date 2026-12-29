@@ -8,8 +8,8 @@
 # Safari only finds the result inside a Mac app, in Contents/PlugIns. The app
 # must be signed after the extension is put there. See safari/README.md.
 #
-# The result is ad-hoc signed, with the app group unsigned.locke. That is enough
-# for a developer. A release re-signs it as the app is signed, with the group
+# The result is ad-hoc signed, with the app group unsigned.locke. Some Macs
+# refuse that group (see safari/README.md). A release re-signs it as the app is signed, with the group
 # <TEAMID>.locke: Desktop-Frontend scripts/mac-sign.cjs.
 #
 # --app-id    bundle id of the app it goes into (default com.sonomos.desktop)
