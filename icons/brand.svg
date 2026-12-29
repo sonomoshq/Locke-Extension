@@ -1,9 +1,11 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="270 134 715 937" role="img" aria-label="Locke">
-  <!-- Locke product mark, dark padlock for light backgrounds. Design master; the shipped icons are the PNG tiles rendered from action.svg. -->
-  <g fill="#1d1d1d">
-    <path d="M390 407H864A120 120 0 0 1 984 527V677H893V531A40 40 0 0 0 853 491H401A40 40 0 0 0 361 531V948A40 40 0 0 0 401 989H893V1071H390A120 120 0 0 1 270 951V527A120 120 0 0 1 390 407Z"/>
-    <rect x="891" y="752" width="94" height="239"/>
-    <path d="M386 388V304A170 170 0 0 1 556 134H698A170 170 0 0 1 868 304V388H782V304A86 86 0 0 0 696 218H558A86 86 0 0 0 472 304V388Z"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-72.8 19.2 525 700" role="img" aria-label="Locke">
+  <!-- The Sonomos traffic light, dark outline for light backgrounds. The bare mark; the shipped icons are PNGs rendered from action.svg. -->
+  <g fill="#1a1a1a">
+    <path d="M 300.68 694.59 L 81.92 694.59 C 57.58 694.59 37.78 674.78 37.78 650.44 L 37.78 88.02 C 37.78 63.68 57.58 43.88 81.92 43.88 L 186.77 43.88 L 186.77 84.67 L 81.92 84.67 C 80.07 84.67 78.56 86.18 78.56 88.02 L 78.56 650.45 C 78.56 652.3 80.07 653.8 81.92 653.8 L 300.68 653.8 L 300.68 694.59 Z"/>
+    <path d="M 341.7 88.03 L 341.7 157.12 L 300.91 157.12 L 300.91 88.03 C 300.91 86.16 299.41 84.64 297.53 84.64 L 227.66 84.64 L 227.66 43.86 L 297.53 43.86 C 321.88 43.86 341.7 63.68 341.7 88.03 Z"/>
+    <path d="M 300.91 198.24 L 341.7 198.24 L 341.7 655.11 L 300.91 655.11 Z"/>
   </g>
-  <circle cx="626.5" cy="742" r="161" fill="#08b95a"/>
+  <circle cx="189.63" cy="194.72" r="72.51" fill="#ff3131"/>
+  <circle cx="189.63" cy="373.33" r="72.51" fill="#ffda43"/>
+  <circle cx="189.63" cy="551.93" r="72.51" fill="#06b45d"/>
 </svg>
