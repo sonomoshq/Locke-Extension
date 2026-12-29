@@ -4355,7 +4355,7 @@
     // traffic (the open-web pass covers the rest), so the sentence names the
     // missing piece and where to get it.
     'locke-not-set-up': ['unavailable',
-      'Locke isn’t set up in this browser yet, so this AI request was held back — this is NOT a sensitive-data block. The Locke Extension needs the free Locke desktop app: get it at sonomos.ai/downloads, sign in, then try again.'],
+      'Locke isn’t set up in this browser yet, so this AI request was held back — this is NOT a sensitive-data block. The Locke Extension needs the Locke desktop app: get it at sonomos.ai/downloads, sign in, then try again.'],
     // The host and the screener both answered — a redaction was even found —
     // but the rebuilt body was too big for the native-messaging reply cap
     // (1 MB) and the host

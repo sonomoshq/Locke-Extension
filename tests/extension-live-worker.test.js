@@ -7,7 +7,7 @@ import { NATIVE_HOST, STATE_KEY } from '../shared/constants.js';
 // the long-lived native port opens at start-up and says what the contract says,
 // the 30 s alarm keeps saying it, permission changes and the popup make it say
 // it again, an old host does no harm, the existing request relay is untouched,
-// and the private-windows hint (popup state, toolbar badge, tooltip) shows only
+// and the private-windows hint (popup state) shows only
 // while the host's LATEST ack says the PC is team-locked and the extension is
 // not allowed in private windows, and never touches screening.
 //
@@ -325,9 +325,8 @@ test('hint: shown only when the latest ack says team_locked is true and private 
   const { state } = await deliver({ type: 'requestCheck' }, TRUSTED);
   assert.deepEqual({ ...state.privateWindows }, { browser: 'chrome' }, 'the popup is handed it');
   assert.deepEqual({ ...storedHint() }, { browser: 'chrome' }, 'and it is in the stored state');
-  assert.equal(badge.text, '!', 'the toolbar badge shows the amber mark');
-  assert.equal(badge.color, '#f59e0b');
-  assert.match(badge.title, /private windows are not covered yet/i);
+  assert.equal(badge.text, '', 'the toolbar icon is for a lost connection only');
+  assert.equal(badge.title, DEFAULT_TITLE);
 });
 
 test('hint: clears the moment the extension is allowed in private windows', async () => {
@@ -346,7 +345,6 @@ test('hint: comes back while the condition holds, and goes when the host says th
   for (const fn of permissionListeners.removed) fn({ permissions: ['internal:privateBrowsingAllowed'] });
   await settle();
   assert.deepEqual({ ...storedHint() }, { browser: 'chrome' }, 'allowed -> not allowed: back');
-  assert.equal(badge.text, '!');
 
   await newPortWith(ackWith({ team_locked: false }));
   assert.equal(storedHint(), null, 'team_locked false: gone');

@@ -55,12 +55,11 @@ assignees: []
 
 ## Connection status
 
-<!-- The toolbar badge is the fastest signal. Click the extension icon
-     and copy what the popup reports. -->
+<!-- Click the extension icon and copy what the popup reports. -->
 
-- Badge colour:
+- Red alert on the icon? yes / no
 - Popup status text:
-- Did the badge ever turn green on this install? yes / no
+- Did it ever say "Connected to Locke" on this install? yes / no
 
 ## Which AI surface
 

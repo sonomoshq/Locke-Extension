@@ -13,31 +13,27 @@
   <div class="popup-container" aria-live="polite">
     <div class="popup-card">
 
-      <div class="popup-header">
-        <div class="popup-header-text">
-          <span class="popup-title">LOCKE</span>
-          <span class="popup-subtitle">No sign-in. Works with the Locke app.</span>
-        </div>
+      <p class="popup-title">LOCKE</p>
+
+      <h1 class="status-title" id="statusTitle" data-connection="checking">Checking…</h1>
+      <p class="status-text" id="statusText"></p>
+
+      <a id="primaryAction" class="btn-primary" href="open.html" target="_blank" rel="noopener noreferrer">Open Locke</a>
+      <a id="secondaryAction" class="btn-secondary" href="https://sonomos.ai/downloads/" target="_blank" rel="noopener noreferrer" hidden>Download Locke</a>
+
+      <div class="facts" id="facts" hidden>
+        <p class="label" id="factsLabel"></p>
+        <ul id="factsList"></ul>
       </div>
 
-      <div class="status-section">
-        <div class="status-row">
-          <span class="status-label">Status</span>
-          <span class="status-badge" id="statusBadge" data-status="checking">Checking…</span>
-        </div>
-        <div class="status-row">
-          <span class="status-label">Protection</span>
-          <span class="status-value" id="screeningValue" data-screening="unconfirmed">Checking…</span>
-        </div>
-        <p class="status-detail" id="statusDetail">Checking with the Locke desktop app.</p>
-        <p class="status-note" id="screeningNote" hidden></p>
-        <a id="getAppLink" class="popup-link get-app-link" href="https://sonomos.ai/downloads/" target="_blank" rel="noopener noreferrer" hidden>Get the Locke desktop app (free)</a>
+      <div class="session" id="session" hidden>
+        <p class="label">This session</p>
+        <ul id="sessionList"></ul>
       </div>
 
       <div class="private-hint" id="privateHint" hidden>
         <p class="private-hint-title" id="privateHintTitle"></p>
         <p id="privateHintBody"></p>
-        <p id="privateHintHow"></p>
         <ol id="privateHintSteps"></ol>
       </div>
 
