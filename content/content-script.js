@@ -568,4 +568,19 @@
     });
   } catch { /* no storage events — the initial push still lands */ }
   pushConfig();
+
+  // ── the question Google AI Mode keeps in the page's address ─────────────
+  // The question goes out masked, but Google's page then writes it as typed
+  // into its own address, and the browser sends the address of the page as the
+  // Referer of every later request to Google (seen 2026-12-29). This limits
+  // that to the site's origin. All of www.google.com, because a results page
+  // turns into AI Mode without loading again.
+  try {
+    if (location.hostname === 'www.google.com' && document.documentElement) {
+      const policy = document.createElement('meta');
+      policy.name = 'referrer';
+      policy.content = 'strict-origin';
+      (document.head || document.documentElement).appendChild(policy);
+    }
+  } catch { /* the page is left as it was */ }
 })();

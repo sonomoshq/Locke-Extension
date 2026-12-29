@@ -17,6 +17,10 @@ strict SemVer.
   once; unsent text in them is lost. The manifest now names the AI sites in
   `host_permissions`, to find those tabs. Chrome shows the same permission
   warnings as before.
+- **A question asked in Google AI Mode no longer follows in the page's
+  address.** The question went out masked, but Google's page kept it as typed in
+  its own address, which the browser then sent to Google with later requests.
+  The address bar still shows it as typed.
 
 **Added — highlighting follows the switch in the Locke app**
 - Turning off "Highlight masked text" in Locke's Settings also turns off the
