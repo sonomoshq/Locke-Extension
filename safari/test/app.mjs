@@ -6,10 +6,12 @@
 // the extension inside that app. Only Safari starting the extension is left out:
 // Safari runs an unsigned one only after somebody types the account password.
 //
-// It opens the app, so it is for a hosted or spare Mac.
+// It opens the app and clears the extension's app-group folder, so it is for a
+// hosted or spare Mac. The app has to be in /Applications: anywhere else, Locke
+// opens by asking to be moved there.
 import { execFileSync, spawn } from 'node:child_process';
 import { strict as assert } from 'node:assert';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,8 +22,9 @@ const appex = join(app, 'Contents', 'PlugIns', 'Locke Extension.appex');
 const run = (command, ...args) => execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim();
 
 const group = run('plutil', '-extract', 'LockeAppGroup', 'raw', join(appex, 'Contents', 'Info.plist'));
-const socket = join(homedir(), 'Library', 'Group Containers', group, 'ext.sock');
-rmSync(socket, { force: true });
+const folder = join(homedir(), 'Library', 'Group Containers', group);
+const socket = join(folder, 'ext.sock');
+rmSync(folder, { recursive: true, force: true });
 
 const dir = mkdtempSync('/tmp/locke-');
 const tool = join(dir, 'relay-check');
@@ -35,6 +38,11 @@ run('codesign', '--force', '--sign', '-', '--entitlements', entitlements, tool);
 
 const locke = spawn(join(app, 'Contents', 'MacOS', run('plutil', '-extract', 'CFBundleExecutable', 'raw', join(app, 'Contents', 'Info.plist'))), [], { stdio: 'inherit' });
 try {
+  // macOS can ask the person about this folder, so Locke leaves it alone until
+  // Safari has run the extension, which creates it. Here this script does.
+  await new Promise((r) => setTimeout(r, 15_000));
+  assert.ok(!existsSync(folder), 'Locke touched the folder before Safari used the extension');
+  mkdirSync(folder, { mode: 0o700 });
   for (let i = 0; !existsSync(socket); i++) {
     assert.ok(i < 120 && locke.exitCode === null, 'Locke never opened the socket for Safari');
     await new Promise((r) => setTimeout(r, 500));

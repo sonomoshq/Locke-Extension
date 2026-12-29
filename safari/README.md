@@ -29,7 +29,9 @@ safari/build-appex.sh           # ad-hoc signed
 The desktop app's build does this and signs the extension the way it signs the
 app (Desktop-Frontend `scripts/stage-safari.cjs` and `scripts/mac-sign.cjs`).
 The app group starts with the Apple team id, because macOS then asks for no
-provisioning profile.
+provisioning profile, and does not ask the person whether Locke may "access data
+from other apps". With an ad-hoc build it does ask, each time Locke is opened
+after the extension has been used.
 
 ## How a request reaches Locke
 
@@ -42,7 +44,7 @@ nor start Locke's native host. What it shares with the app is one folder:
 |---|---|
 | App group | `<TEAMID>.locke`, an entitlement on both the app and the extension (`unsigned.locke` in an ad-hoc build) |
 | Socket | `ext.sock` in that group's folder, `~/Library/Group Containers/<group>/` |
-| Who listens | the desktop app |
+| Who listens | the desktop app, from a few seconds after Safari first runs the extension (which creates the folder) |
 | Bytes | browser native-messaging framing: a 32-bit little-endian length, then JSON. One request and one answer for each connection |
 | Limits | 16 MiB in, 1 MiB back, 190 s |
 
