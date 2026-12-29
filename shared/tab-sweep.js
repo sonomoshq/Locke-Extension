@@ -4,7 +4,7 @@
 // It runs when the background worker starts, before the extension says it is
 // live with private windows allowed (shared/extension-live.js). WHICH tabs it
 // looks at is decided by shared/tab-plan.js from the kind of start; this file
-// does the looking.
+// does the looking. shared/ai-tabs.js uses it too, for open tabs on AI sites.
 //
 // WHY. A browser puts an extension's content scripts into a page only when the
 // page LOADS. A tab that was already open when the extension arrived (a fresh
@@ -20,6 +20,8 @@
 // hands an extension without the `tabs` permission, for every tab, the id,
 // whether it is private, whether it is loading, and whether it was discarded;
 // that is all this file uses. Pinging and reloading need no permission either.
+// Only `listAiTabs` does: the browser finds tabs by site only for the sites in
+// host_permissions.
 //
 // WHAT IT DOES, for each CANDIDATE tab (the caller says which tabs are
 // candidates; a private-only plan looks at private tabs only):
@@ -94,6 +96,7 @@ const EVIDENCE_MAX_TABS = 30;
 export function createTabSweep({
   runId,                 // string: an id for the pings this worker start sends
   listTabs,              // async () => [{ id, incognito, status, discarded }]; throws if it cannot
+  listAiTabs = async () => [], // async () => the same shape, only tabs on AI sites (shared/ai-tabs.js)
   getTab,                // async (id) => the same shape, or null when the tab is gone
   ping,                  // async (id, runId) => the reply, or throws when nothing answers
   reload,                // async (id) => void; throws when the reload fails
@@ -124,6 +127,7 @@ export function createTabSweep({
   let silent = null;           // Set<number>, loaded lazily
   let declined = null;         // Map<number, number>
   let running = null;
+  let runningFor = null;       // the plan of the running sweep, as text
 
   async function memory() {
     if (silent) return;
@@ -267,17 +271,20 @@ export function createTabSweep({
     const counts = Object.fromEntries(OUTCOMES.map((o) => [o, 0]));
     const all = !!(plan && plan.allTabs);
     const privateOnly = !all && !!(plan && plan.privateTabs);
-    if (!all && !privateOnly) return { ok: true, reason: 'nothing-to-do', counts };
+    const aiOnly = !all && !privateOnly && !!(plan && plan.aiTabs);
+    if (!all && !privateOnly && !aiOnly) return { ok: true, reason: 'nothing-to-do', counts };
 
     let tabs;
+    let ai = null;
     try {
       tabs = await listTabs();
+      if (aiOnly) ai = new Set((await listAiTabs()).map((t) => t.id));
     } catch {
       return { ok: false, reason: 'cannot-list-tabs', counts };
     }
     if (!Array.isArray(tabs)) return { ok: false, reason: 'cannot-list-tabs', counts };
 
-    const queue = tabs.filter((t) => t && t.id !== undefined && t.id !== null && (all || t.incognito === true));
+    const queue = tabs.filter((t) => t && t.id !== undefined && t.id !== null && (all || (ai ? ai.has(t.id) : t.incognito === true)));
 
     // Forget remembered ids of tabs that are no longer open.
     const known = await silentSet();
@@ -339,9 +346,13 @@ export function createTabSweep({
     return found;
   }
 
-  // One sweep at a time; a caller that arrives meanwhile gets the same answer.
+  // One sweep at a time; a caller that arrives meanwhile with the same plan gets
+  // the same answer. One with another plan waits its turn: a clean check of the
+  // AI tabs says nothing about the rest.
   function sweep(plan) {
-    if (running) return running;
+    const key = JSON.stringify(plan ?? null);
+    if (running) return runningFor === key ? running : running.then(() => sweep(plan));
+    runningFor = key;
     const work = run(plan);
     const timeout = new Promise((resolve) => {
       const timer = setTimer(() => resolve({ ok: false, reason: 'deadline', counts: {} }), deadlineMs);

@@ -24,6 +24,7 @@ import { dirname, join, relative, sep } from 'node:path';
 // The per-target manifest edits are textual, not a reserialisation — see
 // lib/manifest-splice.mjs, and scripts/lib/version.mjs for the convention.
 import { deletePath } from './lib/manifest-splice.mjs';
+import { AI_TAB_HOSTS } from '../shared/ai-tabs.js';
 
 export const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -42,11 +43,12 @@ export function readManifest() {
 // never enter a store zip.
 const DIRS = ['background', 'content', 'popup', 'screen', 'shared'];
 
-// The only non-loopback host permissions allowed (see validate, A1/R-01):
-// hosts whose prompt-carrying navigations the extension redirects to
+// With AI_TAB_PERMISSIONS, the only non-loopback host permissions allowed (see
+// validate, A1/R-01): hosts whose prompt-carrying navigations the extension redirects to
 // screen/navigation.html. Exact match patterns, kept equal to the catalog's
 // query-qualified capture paths by tests/navigation-screen.test.js.
 export const NAVIGATION_SCREEN_HOSTS = Object.freeze(['https://www.google.com/*']);
+export const AI_TAB_PERMISSIONS = Object.freeze(AI_TAB_HOSTS.map((h) => `https://${h}/*`));
 
 // Build inputs that live inside a staged directory but have no runtime
 // consumer. `shared/ai-surfaces.json` is the vendored catalog that
@@ -295,7 +297,10 @@ export function validate(target, stagedDir) {
   // Anything other than loopback in host_permissions breaks that promise —
   // and would be invisible in a diff that only added one line.
   //
-  // ONE named exception, NAVIGATION_SCREEN_HOSTS: a host whose top-level
+  // TWO named exceptions. AI_TAB_PERMISSIONS (shared/ai-tabs.js): the AI sites whose
+  // open tabs are reloaded when the extension is switched on; the browser finds
+  // tabs by site only with a host permission. It sends nothing there, for the
+  // same reason as the next one. NAVIGATION_SCREEN_HOSTS: a host whose top-level
   // navigations carry a prompt the catalog names (a query-qualified capture
   // path — Google AI Mode's `/search?udm=50`). declarativeNetRequest needs a
   // host permission to REDIRECT such a navigation to screen/navigation.html;
@@ -304,7 +309,7 @@ export function validate(target, stagedDir) {
   // The list is exact (no wildcard host, no scheme other than https) and
   // tests/navigation-screen.test.js pins it to the catalog both ways.
   for (const host of manifest.host_permissions ?? []) {
-    if (NAVIGATION_SCREEN_HOSTS.includes(host)) continue;
+    if (NAVIGATION_SCREEN_HOSTS.includes(host) || AI_TAB_PERMISSIONS.includes(host)) continue;
     if (!/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?\//.test(host)) {
       fail(`host_permissions entry '${host}' is not loopback-only — see SECURITY.md A1 and RISK-REGISTER.md R-01`);
     }

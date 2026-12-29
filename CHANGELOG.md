@@ -12,13 +12,19 @@ strict SemVer.
   Safari 18.4 and later, with the small Mac app extension that connects it to
   the Locke app (`safari/`). It reaches people only when the Mac app carries it.
   Chrome, Edge and Firefox behave as before.
+- **Project chats and Code sessions on claude.ai are screened.** Messages,
+  edits and unsent drafts in a project chat, and the messages of a Code
+  session, went out unread before.
+- **Open AI tabs are reloaded when the extension is switched on.** A tab that
+  was open while the extension was off has no page script, so its messages went
+  out unmasked until it was reloaded. Only AI tabs that are not masking reload,
+  once; unsent text in them is lost. The manifest now names the AI sites in
+  `host_permissions`, to find those tabs. Chrome shows the same permission
+  warnings as before.
 - **No more number on the toolbar icon.** The icon showed how many requests had
   been blocked for ten seconds after each block, which read as a notification.
   The count is in the popup only. The icon still shows `!`, `off` and `?` when
   masking is down, disconnected or unknown, and `…` while it starts.
-- **Project chats and Code sessions on claude.ai are screened.** Messages,
-  edits and unsent drafts in a project chat, and the messages of a Code
-  session, went out unread before.
 
 **Added — highlighting follows the switch in the Locke app**
 - Turning off "Highlight masked text" in Locke's Settings also turns off the

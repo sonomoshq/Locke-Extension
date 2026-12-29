@@ -373,3 +373,21 @@ test('tab sweep: the ping carries only the tab id and a run id; the sweep never 
   await createTabSweep(b.deps).sweep(ALL);
   assert.deepEqual(seen, [[5, RUN]]);
 });
+
+// ── open AI tabs (shared/ai-tabs.js) ──
+
+test('sweep: an AI-tabs plan looks only at the tabs on AI sites', async () => {
+  const b = makeBrowser([{ id: 1 }, { id: 2 }, { id: 3, incognito: true }]);
+  const s = createTabSweep({ ...b.deps, listAiTabs: async () => [{ id: 2 }] });
+  await s.sweep({ aiTabs: true });
+  assert.deepEqual(b.reloads(), [2]);
+});
+
+test('sweep: a different plan that arrives during a sweep runs after it, and never takes its answer', async () => {
+  const b = makeBrowser([{ id: 1 }, { id: 2 }]);
+  const s = createTabSweep({ ...b.deps, listAiTabs: async () => [{ id: 2 }] });
+  const [ai, all] = await Promise.all([s.sweep({ aiTabs: true }), s.sweep({ allTabs: true })]);
+  assert.equal(ai.counts.candidates, 1);
+  assert.equal(all.counts.candidates, 2);
+  assert.deepEqual(b.reloads(), [2, 1], 'and no tab is reloaded twice');
+});

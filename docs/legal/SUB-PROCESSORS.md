@@ -30,8 +30,10 @@ statement is:
    over a user-only (`0600`) Unix domain socket. Not loopback HTTP — no
    socket an off-box party could address. See
    `docs/architecture/DATA-FLOW.md`.
-2. **The manifest's `host_permissions` is `http://127.0.0.1/*`** — all
-   loopback ports. Match patterns cannot carry a port at all (Firefox
+2. **The only `host_permissions` entry the extension can send to is
+   `http://127.0.0.1/*`** — all loopback ports. The other entries name AI
+   sites, to reload open AI tabs and to screen Google AI Mode; the CSP in
+   point 3 stops any request to them. Match patterns cannot carry a port at all (Firefox
    treats a ported pattern as matching nothing, Bugzilla 1362809), so
    the port-free spelling is deliberate and the grant is genuinely
    wider than what the extension uses.
@@ -41,7 +43,7 @@ statement is:
    desktop app, fire-and-forget, no Personal Data. It is the only
    `fetch` in the extension.
 4. **The tripwires assert loopback, not a port.**
-   `scripts/store-build.mjs::validate` rejects any non-loopback
+   `scripts/store-build.mjs::validate` rejects any other non-loopback
    `host_permissions` entry and runs locally via `npm run validate`,
    `scripts/package.mjs` and the `scripts/preflight.mjs` pre-push hook.
    `.github/workflows/ci.yml::Host permissions are loopback-only`

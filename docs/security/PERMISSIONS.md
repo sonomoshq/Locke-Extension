@@ -77,7 +77,7 @@ tolerated: it is asked again no more than every five minutes. That file is
 one the member's own account can write, so this closes the easy paths (a
 private window the extension is not allowed in), not a determined member.
 
-**The tab check needs no permission.** A browser puts an extension's page
+**The team-lock tab check needs no permission.** A browser puts an extension's page
 script only into pages that load after it, so a tab that was open before the
 extension arrived has none. On a PC the Locke helper says is team-locked (the
 `team_locked: true` in its answer; on any other PC nothing is looked at), the
@@ -115,6 +115,23 @@ unscreened; MV3 has no other way to hold a navigation.
 
 ## Host permissions
 
+### The AI sites (`https://claude.ai/*`, `https://chatgpt.com/*` and the rest)
+**Why:** a tab that was open while the extension was off has no page script, so
+what is typed there goes out unscreened. When the extension is switched on or
+installed, on any PC, it reloads the open AI tabs whose script does not answer,
+once. The browser finds tabs by site only with a host permission. The list is
+the AI sites in the catalog without the search engines, plus their `www.` names
+(`shared/ai-tabs.js`), and `tests/ai-tabs.test.js` pins the manifest to it.
+
+**What it does not do:** read a tab's address, or send anything to these sites:
+the extension-pages CSP still pins `connect-src` to `http://127.0.0.1:18795`.
+Nothing is reloaded at a browser start, after an update, or when the worker
+wakes. Chromium shows the same two warnings with and without the list, because
+the all-sites content scripts already cover these hosts.
+
+**Could we do without it?** Only by leaving those tabs unscreened until the
+person reloads them, or by reloading every tab.
+
 ### `https://www.google.com/*`
 **Why:** declarativeNetRequest may redirect a request only on a host the
 extension holds a permission for. This is that host, and nothing else: it
@@ -125,8 +142,8 @@ context can fetch Google, and the prompt reaches the guard over native
 messaging. Chrome shows no new install warning (the all-sites content
 scripts already imply access to this host). `screen/navigation.html` is
 web-accessible to this host only, because a redirect target must be.
-`scripts/store-build.mjs` refuses any non-loopback entry not in
-`NAVIGATION_SCREEN_HOSTS`.
+`scripts/store-build.mjs` refuses any non-loopback entry that is not in
+`NAVIGATION_SCREEN_HOSTS` or the AI-site list above.
 
 ### `http://127.0.0.1/*`
 **Why:** the only outbound network endpoint the extension can reach,
@@ -181,8 +198,8 @@ extension exists. Held requests do NOT use this channel; they go
 through native messaging.
 
 **Why this and nothing else?** The extension is loopback-only by
-deliberate design — see `SECURITY.md` A1. There is no remote
-`host_permissions` entry and no HTTP daemon for page data.
+deliberate design — see `SECURITY.md` A1. The remote `host_permissions`
+entries above are not send paths, and there is no HTTP daemon for page data.
 
 **Firefox note.** From Firefox 127 MV3 host permissions are shown in
 the install prompt and granted on install, but a user can revoke them

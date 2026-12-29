@@ -383,7 +383,7 @@ verdict means no send. The residuals we accept and document:
   that moment blocks every in-scope request in that frame until it is reloaded,
   and throws away whatever settings that port gave it ("Locke is not set up",
   "this site is off", a consent answer). The worker only records it: the
-  extension has no host permission, so it cannot block network traffic itself.
+  extension has no permission to block requests, so it cannot stop traffic itself.
   Until the content script gives up (about 4.5 seconds, longer if the page was
   busy) the page's port would still be in charge. A busy page that delays the
   answer for longer than that is blocked too, and a reload fixes it.
@@ -539,6 +539,16 @@ verdict means no send. The residuals we accept and document:
   while that is true. No answer, or an answer from an older Locke that does
   not say, shows nothing. Nothing is drawn in the page, and nothing about
   screening depends on that answer.
+- **AI tabs that were open while the extension was off are reloaded once when it
+  is switched on or installed, on any PC.** `[added 2026-12-29]` Until then such
+  a tab sent its messages unmasked. Only tabs on the AI sites in
+  `shared/ai-tabs.js` whose page script does not answer are reloaded, about two
+  seconds after the extension starts, and unsent text in them is lost. Tried in
+  Chromium. *Not covered:* a message sent in those first seconds; AI answers on
+  a search engine's own page (Google, Bing, DuckDuckGo, Brave, Kagi); an AI
+  frame inside another site; a page the member keeps open by answering No to
+  "leave this page?"; and an update that was installed while the extension was
+  off, because nothing is reloaded after an update.
 - **A tab that was open before the extension arrived has no page script. On a
   team-locked PC the extension reloads the ones that need it, once, before it
   says private windows are allowed.** `[added 2026-12-16, redesigned the same
@@ -584,8 +594,7 @@ verdict means no send. The residuals we accept and document:
     the browser closes or the extension itself is reloaded or updated. A
     restart of the worker reloads nothing.
   - *No address, no permission.* The extension never reads a tab's address,
-    title or icon, and the manifest asks for nothing it did not ask for
-    before. That is why it works from what changed, not from which sites a tab
+    title or icon, and this check needs no permission. That is why it works from what changed, not from which sites a tab
     is on, so it also pings tabs that are on pages we do not screen.
   - *Pages the browser will not script.* A settings page, the new-tab page, a
     store page, a PDF viewer, `view-source:`, an error page, an extension page,
@@ -602,7 +611,7 @@ verdict means no send. The residuals we accept and document:
     screened site inside an iframe of a page that was already open is not. The
     back/forward cache: a page frozen there from before the extension arrived
     comes back without our script. A copy the member turns off and on again:
-    a tab opened while it was off has no script and nothing triggers a check.
+    only AI tabs are checked then (above).
     A copy the member installed themself before the PC was locked: covered only
     when the lock is first seen. Tabs the browser has discarded are left alone;
     they load fresh when they wake.
@@ -1293,7 +1302,7 @@ evolves. Re-rated each quarterly review.
 
 | Area | Rating | Why |
 |---|---|---|
-| Least privilege | 9 | loopback-only `host_permissions` and a `connect-src` CSP pinned to one origin; the capture path is native messaging, not the network; no off-machine egress. `[re-rated 2026-09-01, was 10]` — the old cell claimed "no host permissions" (there is one, loopback) and credited a "CI-tripwired host name" check that was withdrawn on 2026-08-31 when the native-messaging host left this repository. What replaces it is stronger than either: `quality.yml::payload-audit` fails the build on any non-loopback endpoint anywhere in the shipped payload, not just in the manifest |
+| Least privilege | 9 | `host_permissions` for loopback and named AI sites only and a `connect-src` CSP pinned to one origin; the capture path is native messaging, not the network; no off-machine egress. `[re-rated 2026-09-01, was 10]` — the old cell claimed "no host permissions" (there is one, loopback) and credited a "CI-tripwired host name" check that was withdrawn on 2026-08-31 when the native-messaging host left this repository. What replaces it is stronger than either: `quality.yml::payload-audit` fails the build on any non-loopback endpoint anywhere in the shipped payload, not just in the manifest |
 | Capture scoping | 8 | content scripts pinned to the AI web-surface list, not `<all_urls>`; generated from a single catalog; cross-origin attachment uploads now screened by initiator without widening that catalog or asking for a host permission. Still short of 9: only recognisable upload shapes are covered, and **no navigation-borne prompt is screened on any surface** — an address-bar query, a default-search-engine query, a `?q=` link or a `<form>` submit reaches the provider unscreened, deferred to 1.x; see the residuals above |
 | Transport isolation | 9 | native messaging → the same-user native host → `0600` UDS; no HTTP daemon, no URL a policy can redirect |
 | Page-page defenses | 9 | extension-page CSP, `frame-ancestors 'none'`; no injected page UI |
