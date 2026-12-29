@@ -151,6 +151,11 @@
 
   const supported = () => typeof CSS !== 'undefined' && CSS.highlights && typeof Highlight === 'function';
 
+  // The user's switch in the desktop app, off only once the shim says so
+  // (`__lockeSetHighlight`). While off nothing is drawn and no text is swapped.
+  let off = false;
+  let repaint = null; // the running watcher's pass, once there is one
+
   let styled = false;
   function ensureStyle() {
     if (styled) return;
@@ -479,6 +484,7 @@
     if (watching || !TOKEN_RE) return;
     watching = true;
     const paint = () => {
+      if (off) return;
       try { reswap(document.body); } catch { /* cosmetic only */ }
       try {
         const ranges = placeholderRanges(document.body);
@@ -494,6 +500,7 @@
       if (timer) return;
       timer = setTimeout(() => { timer = 0; paint(); }, SCAN_MS);
     }).observe(document.body, { childList: true, subtree: true, characterData: true });
+    repaint = paint;
     paint();
   }
 
@@ -565,7 +572,7 @@
     let last = key(findFieldHits(pairs));
     const t = setInterval(() => {
       try {
-        const hits = findFieldHits(pairs);
+        const hits = off ? [] : findFieldHits(pairs);
         if (!hits.length) throw 0;
         const k = key(hits);
         if (k === last) return;
@@ -583,7 +590,7 @@
   // `done` tells the shim the show is over; it does not await our promise.
   async function showSwap(origBytes, newBytes, heldAt, guardSwaps, done) {
     try {
-      if (!supported()) return;
+      if (off || !supported()) return;
       // The guard's positions when it sent them; our own diff otherwise.
       let pairs = isArray(guardSwaps) && guardSwaps.length ? resolveSwaps(origBytes, guardSwaps) : [];
       if (!pairs.length) pairs = diffBodies(origBytes, newBytes);
@@ -620,6 +627,7 @@
       CSS.highlights.delete(RED);
       badges?.remove();
       boxes?.remove();
+      if (off) { releaseGreen(pairs); return; } // switched off mid-show
       pin(pairs);
       const green = swap(hits);
       if (green.length) CSS.highlights.set(GREEN, new Highlight(...green));
@@ -642,6 +650,22 @@
   Object.defineProperty(globalThis, '__lockeTypeOf', { value: typeOf, configurable: true });
   Object.defineProperty(globalThis, '__lockeMarkAiPage', {
     value: () => { try { if (supported() && window.top === window.self && document.body) { ensureStyle(); watchPlaceholders(); } } catch { /* cosmetic only */ } },
+    configurable: true,
+  });
+  // Off takes everything drawn down at once and forgets the values it would
+  // have swapped again; text already swapped stays until the page redraws it.
+  Object.defineProperty(globalThis, '__lockeSetHighlight', {
+    value: (on) => {
+      off = on === false;
+      try {
+        if (!off) { repaint?.(); return; }
+        pinned.length = 0;
+        if (!supported()) return;
+        CSS.highlights.delete(RED);
+        CSS.highlights.delete(GREEN);
+        document.querySelectorAll('[data-locke-badges],[data-locke-fields]').forEach((n) => n.remove());
+      } catch { /* cosmetic only */ }
+    },
     configurable: true,
   });
   // Watch from the start, on every page: chat sites load the conversation
