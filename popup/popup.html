@@ -13,7 +13,20 @@
   <div class="popup-container" aria-live="polite">
     <div class="popup-card">
 
-      <p class="popup-title">LOCKE</p>
+      <p class="popup-title">
+        <!-- The traffic light of icons/action.svg, without its white tile. -->
+        <svg viewBox="37.78 43.86 303.93 650.73" aria-hidden="true">
+          <g fill="currentColor">
+          <path d="M 300.68 694.59 L 81.92 694.59 C 57.58 694.59 37.78 674.78 37.78 650.44 L 37.78 88.02 C 37.78 63.68 57.58 43.88 81.92 43.88 L 186.77 43.88 L 186.77 84.67 L 81.92 84.67 C 80.07 84.67 78.56 86.18 78.56 88.02 L 78.56 650.45 C 78.56 652.3 80.07 653.8 81.92 653.8 L 300.68 653.8 L 300.68 694.59 Z"/>
+          <path d="M 341.7 88.03 L 341.7 157.12 L 300.91 157.12 L 300.91 88.03 C 300.91 86.16 299.41 84.64 297.53 84.64 L 227.66 84.64 L 227.66 43.86 L 297.53 43.86 C 321.88 43.86 341.7 63.68 341.7 88.03 Z"/>
+          <path d="M 300.91 198.24 L 341.7 198.24 L 341.7 655.11 L 300.91 655.11 Z"/>
+          </g>
+          <circle cx="189.63" cy="194.72" r="72.51" fill="#ff3131"/>
+          <circle cx="189.63" cy="373.33" r="72.51" fill="#ffda43"/>
+          <circle cx="189.63" cy="551.93" r="72.51" fill="#06b45d"/>
+        </svg>
+        Locke
+      </p>
 
       <h1 class="status-title" id="statusTitle" data-connection="checking">Checking…</h1>
       <p class="status-text" id="statusText"></p>
@@ -35,6 +48,16 @@
         <p class="private-hint-title" id="privateHintTitle"></p>
         <p id="privateHintBody"></p>
         <ol id="privateHintSteps"></ol>
+      </div>
+
+      <div class="help">
+        <p class="label">Need help?</p>
+        <div class="help-links">
+          <a href="https://sonomos.ai/support/ticket/" target="_blank" rel="noopener noreferrer">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11v7.5H7l-3 2.5V11H2.5z"/></svg>Submit a ticket</a>
+          <a href="https://sonomos.ai/support/" target="_blank" rel="noopener noreferrer">
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 4.2C6.5 3.1 4.6 2.8 2.5 3v9.3c2.1-.2 4 .1 5.5 1.2 1.5-1.1 3.4-1.4 5.5-1.2V3c-2.1-.2-4 .1-5.5 1.2zM8 4.2v9.3"/></svg>Support center</a>
+        </div>
       </div>
 
       <div class="popup-disclaimer">
