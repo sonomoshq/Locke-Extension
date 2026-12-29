@@ -52,8 +52,19 @@ try {
   // Only the native host repeats the callId. The relay's own failures do not.
   assert.deepEqual([answer.type, answer.callId], ['status', 7]);
   console.log("ok: Locke's native host answers the sandboxed extension");
-} finally {
+
+  // macOS can also hold up whatever touches the folder while a question to the
+  // person is open. Stopping the process that listens there stands in for that:
+  // Locke still has to quit.
+  const listener = Number(run('lsof', '-t', socket));
+  assert.notEqual(listener, locke.pid, 'Locke itself has the folder open');
+  process.kill(listener, 'SIGSTOP');
+  const ended = new Promise((r) => locke.once('exit', () => r(true)));
   locke.kill();
+  assert.ok(await Promise.race([ended, new Promise((r) => setTimeout(() => r(false), 60_000))]), 'Locke did not quit');
+  console.log('ok: Locke quits while its listener is stuck');
+} finally {
+  locke.kill('SIGKILL');
   rmSync(dir, { recursive: true, force: true });
 }
 process.exit(0);
