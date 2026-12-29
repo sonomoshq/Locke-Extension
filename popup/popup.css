@@ -43,21 +43,26 @@ html.theme-dark .popup-card {
 
 .popup-title {
   display: flex;
-  align-items: center;
+  align-items: baseline;
   gap: 9px;
   font-family: 'Jost', system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;
   font-weight: 600;
-  font-size: 1.05rem;
-  letter-spacing: 0.01em;
+  font-size: 1.7rem;
+  line-height: 1;
+  letter-spacing: -0.01em;
 }
 
-.popup-title svg { height: 30px; }
+/* The logo is exactly as tall as the capital L, in whatever font is used. */
+.popup-title svg {
+  height: 0.72em;
+  height: 1cap;
+}
 
 .status-title {
   display: flex;
   align-items: center;
   gap: 9px;
-  margin-top: 16px;
+  margin-top: 20px;
   font-size: 1.1rem;
   font-weight: 600;
   line-height: 1.3;
