@@ -4,7 +4,8 @@
 // Job: make a redaction VISIBLE. When the guard answers `redact`, the shim
 // holds the request and hands us the body it captured and the body the guard
 // rebuilt. We diff them into {from, to} pairs, paint every `from` on the page
-// red, hold for a beat so a human can actually see it, swap the text to `to`
+// red or yellow by severity (YELLOW_LABELS below), hold for a beat so a human
+// can actually see it, swap the text to `to`
 // and paint it green — then the shim releases the rebuilt request.
 //
 // Painting uses the CSS Custom Highlight API: ranges over existing text nodes,
@@ -16,6 +17,7 @@
 // case is "no highlight".
 (() => {
   const RED = 'locke-pii';
+  const YELLOW = 'locke-pii-yellow';
   const GREEN = 'locke-redacted';
   // Timings from sonomos-vocab (content/vocab.generated.js), shared with the
   // desktop Proxy. The fallbacks only matter if that file failed to load.
@@ -28,6 +30,20 @@
   // over a second). Wait for it as long as the cap allows while still
   // leaving the full red hold, so every send gets its red + badge pass.
   const FIND_WAIT_MS = Math.max(400, PACE.cap - PACE.target);
+  // Placeholder labels painted yellow: they say who, where or which, but do
+  // little harm on their own. Everything else is red (IDs, cards, bank details,
+  // keys, health, birth dates, children), and so is a label we don't know.
+  // Same list as the desktop highlighter, Proxy highlighting/src/severity.rs:
+  // change both. `__proto__: null` so a page can't add to it.
+  const YELLOW_LABELS = {
+    __proto__: null,
+    Name: 1, Email: 1, PhoneNumber: 1, Location: 1, ZipCode: 1, Coordinates: 1, Organization: 1,
+    EmployeeID: 1, IPAddress: 1, MACAddress: 1, IMEI: 1, ICCID: 1, SerialNumber: 1, AndroidID: 1,
+    DeviceUDID: 1, UUID: 1, VIN: 1, BitcoinAddress: 1, EthereumAddress: 1, MoneroAddress: 1,
+    SolanaAddress: 1, RippleAddress: 1, TronAddress: 1, TransactionID: 1, NPI: 1, BarNumber: 1,
+    PatentNumber: 1, DocketNumber: 1, CaseCaption: 1, LegalCitation: 1, ContractRef: 1, VATID: 1,
+    CUSIP: 1, ISIN: 1,
+  };
   const MAX_BODY = 2_000_000;  // bigger bodies (uploads) are not worth diffing
   const MAX_TOKENS = 6000;     // per string leaf; LCS is O(n*m)
 
@@ -165,6 +181,7 @@
     const sheet = new CSSStyleSheet();
     sheet.replaceSync(
       `::highlight(${RED}){background-color:rgba(239,68,68,.35);text-decoration:underline wavy rgb(220,38,38);}` +
+      `::highlight(${YELLOW}){background-color:rgba(250,204,21,.45);text-decoration:underline wavy rgb(202,138,4);}` +
       `::highlight(${GREEN}){background-color:rgba(34,197,94,.35);}`
     );
     document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
@@ -299,8 +316,8 @@
         Object.assign(b.style, {
           position: 'fixed', left: q.left + 'px', top: q.top + 'px', minWidth: q.width + 'px',
           height: q.height + 'px', borderRadius: '2px', boxSizing: 'border-box',
-          background: green ? 'rgb(220,252,231)' : 'rgba(239,68,68,.35)',
-          borderBottom: green ? '0' : '2px wavy rgb(220,38,38)',
+          background: green ? 'rgb(220,252,231)' : isYellow(h.pair.to) ? 'rgba(250,204,21,.45)' : 'rgba(239,68,68,.35)',
+          borderBottom: green ? '0' : isYellow(h.pair.to) ? '2px wavy rgb(202,138,4)' : '2px wavy rgb(220,38,38)',
           font: h.font, lineHeight: q.height + 'px',
           color: 'rgb(21,128,61)', whiteSpace: 'nowrap', overflow: 'hidden',
         });
@@ -327,7 +344,19 @@
     return m ? m[1].replace(/([a-z])([A-Z])/g, '$1 $2') : null;
   };
 
-  // A small tag above each red hit naming what was found (the old extension's
+  // Yellow only if every placeholder in the replacement is: the diff can merge
+  // two values into one pair, and the more severe one decides.
+  function isYellow(to) {
+    const re = /\[([A-Za-z]+)#[a-z0-9]{2,16}\]/g;
+    let any = false;
+    for (let m = exec(re, String(to || '')); m; m = exec(re, String(to || ''))) {
+      if (!YELLOW_LABELS[m[1]]) return false;
+      any = true;
+    }
+    return any;
+  }
+
+  // A small tag above each hit naming what was found (the old extension's
   // typescan-tag). position:fixed in one body-level layer, pointer-events
   // none: it never touches the page's own tree or catches a click.
   function showBadges(hits) {
@@ -344,7 +373,8 @@
       Object.assign(tag.style, {
         position: 'fixed', left: r.left + 'px', top: Math.max(0, r.top - 20) + 'px',
         font: '600 11px/16px system-ui,sans-serif', padding: '0 6px', borderRadius: '4px',
-        color: '#fff', background: 'rgb(220,38,38)', boxShadow: '0 1px 2px rgba(0,0,0,.25)',
+        color: isYellow(h.pair.to) ? 'rgb(66,32,6)' : '#fff',
+        background: isYellow(h.pair.to) ? 'rgb(250,204,21)' : 'rgb(220,38,38)', boxShadow: '0 1px 2px rgba(0,0,0,.25)',
       });
       layer.appendChild(tag);
     }
@@ -610,9 +640,13 @@
       if (!hits.length && !fields.length) { releaseGreen(pairs); return; }
       debugHits(hits, fields);
       if (hits.length) {
-        const red = [];
-        for (let i = 0; i < hits.length; i++) put(red, rangeOf(hits[i].node, hits[i].start, hits[i].pair.from.length));
-        CSS.highlights.set(RED, new Highlight(...red));
+        const red = [], yellow = [];
+        for (let i = 0; i < hits.length; i++) {
+          put(isYellow(hits[i].pair.to) ? yellow : red, rangeOf(hits[i].node, hits[i].start, hits[i].pair.from.length));
+        }
+        // Red is set last, so it wins where the two overlap.
+        if (yellow.length) CSS.highlights.set(YELLOW, new Highlight(...yellow));
+        if (red.length) CSS.highlights.set(RED, new Highlight(...red));
       }
       let badges = null, boxes = null;
       try {
@@ -625,6 +659,7 @@
       const sinceEnter = typeof heldAt === 'number' ? performance.now() - heldAt : 0;
       await sleep(Math.max(MIN_RED_MS, PACE.target - sinceEnter));
       CSS.highlights.delete(RED);
+      CSS.highlights.delete(YELLOW);
       badges?.remove();
       boxes?.remove();
       if (off) { releaseGreen(pairs); return; } // switched off mid-show
@@ -636,7 +671,7 @@
         keepUntilRedrawn(paintBoxes(fields, true), pairs);
       }
     } catch {
-      try { CSS.highlights.delete(RED); } catch { /* cosmetic only */ }
+      try { CSS.highlights.delete(RED); CSS.highlights.delete(YELLOW); } catch { /* cosmetic only */ }
       try { document.querySelectorAll('[data-locke-badges],[data-locke-fields]').forEach((n) => n.remove()); } catch { /* cosmetic only */ }
     } finally {
       if (typeof done === 'function') done();
@@ -648,6 +683,7 @@
   Object.defineProperty(globalThis, '__lockeDiffBodies', { value: diffBodies, configurable: true });
   Object.defineProperty(globalThis, '__lockeResolveSwaps', { value: resolveSwaps, configurable: true });
   Object.defineProperty(globalThis, '__lockeTypeOf', { value: typeOf, configurable: true });
+  Object.defineProperty(globalThis, '__lockeIsYellow', { value: isYellow, configurable: true });
   Object.defineProperty(globalThis, '__lockeMarkAiPage', {
     value: () => { try { if (supported() && window.top === window.self && document.body) { ensureStyle(); watchPlaceholders(); } } catch { /* cosmetic only */ } },
     configurable: true,

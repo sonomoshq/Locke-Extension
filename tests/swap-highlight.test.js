@@ -52,6 +52,27 @@ test('the badge reads the type off the placeholder', async () => {
   assert.equal(typeOf('not a token'), null);
 });
 
+// Every label is red unless listed yellow, so a new label is never quietly
+// under-marked. This pins the red half: a label added to the vocab lands here
+// and somebody has to choose. Keep in step with Proxy highlighting/src/severity.rs.
+test('severity: what is red, what is yellow, and the more severe value decides', async () => {
+  const { __lockeIsYellow: isYellow } = await load();
+  const vocab = JSON.parse(await readFile(new URL('../shared/vocab.json', import.meta.url), 'utf8'));
+  const labels = [...new Set(vocab.pii_placeholder_labels.map((p) => p[1]))];
+  assert.deepEqual(labels.filter((l) => !isYellow(`[${l}#a7f2]`)).sort(), [
+    'AWSKey', 'AccountNumber', 'ApiKey', 'AzureKey', 'BearerToken', 'CPTCode', 'CVV', 'Child', 'CreditCard',
+    'DEANumber', 'DatabaseURL', 'DateOfBirth', 'DiscordToken', 'DriversLicense', 'EIN', 'ExchangeKey', 'GCPKey',
+    'HCPCSCode', 'Health', 'HealthDate', 'HealthPlanID', 'IBAN', 'ICDCode', 'IFSC', 'ITIN', 'JWT',
+    'LightningInvoice', 'MedicalRecord', 'NDCCode', 'NHSNumber', 'NINO', 'Passport', 'PrivateKey', 'RoutingNumber',
+    'SIN', 'SSN', 'SWIFT', 'Secret', 'SeedPhrase', 'SortCode', 'WalletKey', 'XPub'
+  ]);
+  assert.equal(isYellow('[Name#k3m9] Doe'), true);
+  assert.equal(isYellow('[Name#k3m9], [SSN#ow4z]'), false);
+  assert.equal(isYellow('[BrandNew#a7f2]'), false);
+  assert.equal(isYellow('[toString#a7f2]'), false);
+  assert.equal(isYellow('not a token'), false);
+});
+
 test('the highlight timings come from the vendored vocab, and the generated file is current', async () => {
   const vocab = JSON.parse(await readFile(new URL('../shared/vocab.json', import.meta.url), 'utf8'));
   const gen = await readFile(new URL('../content/vocab.generated.js', import.meta.url), 'utf8');
