@@ -18,7 +18,7 @@ globalThis.document = {
 let answer;
 let storageChanged;
 globalThis.chrome = {
-  runtime: { sendMessage: () => answer(), onMessage: { addListener() {} } },
+  runtime: { getManifest: () => ({ version: '1.2.3' }), sendMessage: () => answer(), onMessage: { addListener() {} } },
   storage: {
     session: { get: async () => ({ connectionState: { status: 'connected', screening: 'available' } }) },
     onChanged: { addListener(fn) { storageChanged = fn; } }
@@ -32,6 +32,7 @@ test('popup starts with a fresh check, never a cached connection while worker is
   await import('../popup/popup.js?pending');
   await flush();
   assert.equal(elements.get('statusTitle').textContent, 'Checking…');
+  assert.equal(elements.get('version').textContent, 'v1.2.3');
   t.mock.timers.tick(10_001);
   await flush();
   assert.equal(elements.get('statusTitle').textContent, 'Locke is disconnected');
