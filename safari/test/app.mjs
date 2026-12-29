@@ -60,7 +60,8 @@ try {
   assert.notEqual(listener, locke.pid, 'Locke itself has the folder open');
   process.kill(listener, 'SIGSTOP');
   const ended = new Promise((r) => locke.once('exit', () => r(true)));
-  locke.kill();
+  // The way the Dock and a logout ask. Locke ignores SIGTERM on a Mac.
+  run('osascript', '-e', `ignoring application responses\ntell application "${app}" to quit\nend ignoring`);
   assert.ok(await Promise.race([ended, new Promise((r) => setTimeout(() => r(false), 60_000))]), 'Locke did not quit');
   console.log('ok: Locke quits while its listener is stuck');
 } finally {
