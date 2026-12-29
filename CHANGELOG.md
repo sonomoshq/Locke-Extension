@@ -26,6 +26,12 @@ strict SemVer.
   its own address, which the browser then sent to Google with later requests.
   The address bar still shows it as typed.
 
+**Changed — highlights are red or yellow by severity**
+- Before a message is masked, IDs, card and bank details, passwords and keys,
+  health details, birth dates and children are marked red. Names, contact
+  details, places, companies and device numbers are marked yellow. Everything
+  still turns green once it is masked. What gets masked is unchanged.
+
 **Added — highlighting follows the switch in the Locke app**
 - Turning off "Highlight masked text" in Locke's Settings also turns off the
   red-to-green highlight in the browser, within about 30 seconds. Masking is

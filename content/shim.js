@@ -634,7 +634,7 @@
     try {
       delete g.__lockeShowSwap; delete g.__lockeMarkAiPage; delete g.__lockeSetHighlight;
       // Test seams of the highlight; nothing here calls them.
-      delete g.__lockeDiffBodies; delete g.__lockeResolveSwaps; delete g.__lockeTypeOf;
+      delete g.__lockeDiffBodies; delete g.__lockeResolveSwaps; delete g.__lockeTypeOf; delete g.__lockeIsYellow;
     } catch { /* absent */ }
     const refuse = () => { throw new Error('private channel unavailable'); };
     for (const name of ['listen', 'unlisten', 'stopEvent', 'eventData', 'eventPorts', 'eventSource', 'eventTrusted',
