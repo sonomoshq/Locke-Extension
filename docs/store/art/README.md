@@ -13,12 +13,22 @@ and nothing in this folder ships in the extension.
 
 ## Rules
 
-- One idea in each picture, a few big words, one thing to look at. People see
-  these small and for a second. No app windows, no small text, no product words.
+- One idea in each picture, few words, one real piece of the product shown
+  large. People see these small and for a second.
+- Flat, and made of what sonomos.ai and the app are made of: the site's black
+  and green horizon and headline face, the app's white cards. No 3D, no
+  illustrations, no props, no grain.
 - One logo: the Sonomos traffic light. Not the old padlock.
 - The extension needs the Locke app, and the set says so.
-- The popup in the fourth picture is the real one (`popup/`, running). Only the
-  browser's and the app's answers are supplied. The message with green labels is
-  an illustration: in a chat, a hidden name reads like `[Name#k3m9]`.
-- The second picture says which computers Locke runs on. When that changes,
-  change the line in `art.js` and draw again.
+
+## What is real
+
+- The popup in picture 2 is `popup/`, running. Only the browser's and the app's
+  answers are supplied.
+- The list in picture 4 is `app-latest.png`, a picture of the "Latest" list in
+  the app's demo build (Desktop-Frontend, `npm run demo:dev`,
+  `/?app=1&as=individual&show=everyday#locke/home`, 920 px wide, scale 4).
+- The messages are simplified. In a chat a hidden name reads `[Name#k3m9]`; here
+  it reads `Name`. The colours are the extension's own.
+- Picture 2 says which computers Locke runs on. When that changes, change the
+  line in `art.js` and draw again.

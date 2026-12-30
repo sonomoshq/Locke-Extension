@@ -248,12 +248,11 @@ Captions, for the stores that take them (Firefox does):
 
 1. Hide your secrets from AI. Locke replaces names, card numbers and other
    private details in your message.
-2. You need both: the Locke app on your computer, and this extension in your
-   browser.
-3. Locke catches your message, hides what is private, and sends the rest.
-4. The extension shows how many private details were masked.
+2. First, get the Locke app. This extension can't work without it.
+3. What you type, and what the AI sees.
+4. The Locke app lists what it hid, and where.
 
-- [ ] **[HUMAN]** Upload screenshot 4 **with the next version, not before**. It
+- [ ] **[HUMAN]** Upload screenshot 2 **with the next version, not before**. It
       shows the popup in this repository; version 2.2.0, the one people can
       install today, still has the old popup. The rest can go up now.
 - [ ] **[HUMAN]** Replace the listing icon on Edge and Firefox. Checked on

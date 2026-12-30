@@ -15,7 +15,7 @@ const OUT = join(ROOT, 'docs/store/assets');
 const require = createRequire(join(process.env.NODE_PATH || execSync('npm root -g').toString().trim(), 'x.js'));
 const { chromium } = require('playwright');
 
-const SHOTS = { hide: '1-hide-your-secrets', both: '2-you-need-both', light: '3-stop-mask-go', count: '4-see-it-working' };
+const SHOTS = { hide: '1-hide-your-secrets', app: '2-get-the-app', sees: '3-what-ai-sees', hid: '4-see-what-it-hid' };
 const JOBS = [
   // Chrome, Edge and Firefox take the same pictures. App Store Connect takes
   // 2880x1800.
@@ -42,13 +42,15 @@ await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
 const base = `http://127.0.0.1:${server.address().port}/docs/store/art/index.html`;
 
 // The popup's own code draws the popup. Only what the browser and the Locke app
-// would answer is supplied: connected, and three values masked.
+// would answer is supplied: Locke was never on this computer, or is closed.
 function answers(version) {
-  if (!location.search.includes('art=')) return;
+  const art = new URLSearchParams(location.search).get('art');
+  if (!art) return;
+  const state = art === 'new' ? { status: 'no-bridge', notSetUp: true } : { status: 'no-bridge' };
   const none = { addListener() {}, removeListener() {} };
   const area = { get: async () => ({}), set: async () => {} };
   globalThis.chrome = {
-    runtime: { id: 'art', getURL: (p) => `/${p}`, getManifest: () => ({ version }), sendMessage: async () => ({ state: { status: 'connected', redactedItems: 3 } }), onMessage: none },
+    runtime: { id: 'art', getURL: (p) => `/${p}`, getManifest: () => ({ version }), sendMessage: async () => ({ state }), onMessage: none },
     storage: { onChanged: none, local: area, session: area, managed: area },
     tabs: { query: async () => [] }
   };
