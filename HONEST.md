@@ -966,7 +966,7 @@ verdict means no send. The residuals we accept and document:
   requests are blocked and the toolbar icon shows the red alert.
 - **"Connected" is not "protected", and the popup does not say it is.**
   `[changed 2026-12-29]` The popup used to show connection and screening as
-  two rows. It now shows one plain sentence: **Connected to Locke** says the
+  two rows. It now shows one word: **Connected** says the
   app answered, and claims no more. The screening evidence described below is
   still collected, and decides two things: evidence that screening is down
   turns the popup and icon to **disconnected**, and evidence that one message
@@ -1092,9 +1092,9 @@ verdict means no send. The residuals we accept and document:
   arrives as a top-level navigation is not screened on any host — the
   gap documented at the top of this file. So a user reading that during
   an outage concluded nothing of theirs was leaving, while an address-bar
-  search left anyway. The sentences now name the subset — "AI messages are held" and
-  "Some websites may not work" — which is the difference between a true
-  sentence and a comfortable one. `popup/copy.js` is pure and every state it shows is
+  search left anyway. The popup no longer says what is held during an outage
+  (`[changed 2026-12-30]`, for a shorter popup): it says Disconnected
+  and how to fix it, and makes no claim about what leaves. `popup/copy.js` is pure and every state it shows is
   pinned by test in `tests/connection.test.js`.
 - **A blocked send says which KIND of block it is.** "We refused your
   content" and "our screener is down" are different sentences, and

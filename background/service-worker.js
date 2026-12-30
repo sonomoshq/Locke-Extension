@@ -551,12 +551,13 @@ async function applyBadge(state) {
   const connection = connectionFor(state);
   const alert = isDisconnected(connection);
   flash(alert);
+  const { status, title } = copyFor(state);
   try {
     await ext.action.setBadgeBackgroundColor({ color: ALERT.color });
     await ext.action.setBadgeText({ text: alert ? ALERT.text : '' });
     await ext.action.setTitle({
       title: alert
-        ? `${copyFor(state).title}. Click to fix it.`
+        ? `${status === 'Disconnected' ? 'Locke is disconnected' : title}. Click to fix it.`
         : (ext.runtime.getManifest?.()?.action?.default_title ?? 'Locke Extension')
     });
   } catch {

@@ -114,8 +114,6 @@ test('store: every file a page names is in the payload', () => {
       const named = [...text.matchAll(/(?:src|href)="([^":?]+)"|url\('?([\w./-]+)'?\)/g)].map((m) => m[1] ?? m[2]);
       for (const file of named) assert.ok(existsSync(join(dir, name, '..', file)), `${name}: ${file}`);
     }
-    // popup/added.js picks one of these by browser.
-    for (const id of ['chrome', 'brave']) assert.ok(existsSync(join(dir, `shared/logos/${id}.svg`)), id);
   });
 });
 

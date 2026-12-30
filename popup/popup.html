@@ -1,6 +1,5 @@
 <!DOCTYPE html>
 <!-- Copyright © 2026 Sonomos, Inc. All rights reserved. -->
-
 <html lang="en">
 <head>
   <meta charset="UTF-8">
@@ -11,47 +10,33 @@
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
-  <main aria-live="polite">
-    <section class="stage hero">
+  <main>
+    <header>
       <p class="brand">
-        <!-- The traffic light of icons/action.svg, without its white tile. -->
-        <svg viewBox="37.78 43.86 303.93 650.73" aria-hidden="true">
+        <svg class="logo" viewBox="37.78 43.86 303.93 650.73" aria-hidden="true">
           <g fill="currentColor">
-          <path d="M 300.68 694.59 L 81.92 694.59 C 57.58 694.59 37.78 674.78 37.78 650.44 L 37.78 88.02 C 37.78 63.68 57.58 43.88 81.92 43.88 L 186.77 43.88 L 186.77 84.67 L 81.92 84.67 C 80.07 84.67 78.56 86.18 78.56 88.02 L 78.56 650.45 C 78.56 652.3 80.07 653.8 81.92 653.8 L 300.68 653.8 L 300.68 694.59 Z"/>
-          <path d="M 341.7 88.03 L 341.7 157.12 L 300.91 157.12 L 300.91 88.03 C 300.91 86.16 299.41 84.64 297.53 84.64 L 227.66 84.64 L 227.66 43.86 L 297.53 43.86 C 321.88 43.86 341.7 63.68 341.7 88.03 Z"/>
-          <path d="M 300.91 198.24 L 341.7 198.24 L 341.7 655.11 L 300.91 655.11 Z"/>
+            <path d="M 300.68 694.59 L 81.92 694.59 C 57.58 694.59 37.78 674.78 37.78 650.44 L 37.78 88.02 C 37.78 63.68 57.58 43.88 81.92 43.88 L 186.77 43.88 L 186.77 84.67 L 81.92 84.67 C 80.07 84.67 78.56 86.18 78.56 88.02 L 78.56 650.45 C 78.56 652.3 80.07 653.8 81.92 653.8 L 300.68 653.8 L 300.68 694.59 Z"/>
+            <path d="M 341.7 88.03 L 341.7 157.12 L 300.91 157.12 L 300.91 88.03 C 300.91 86.16 299.41 84.64 297.53 84.64 L 227.66 84.64 L 227.66 43.86 L 297.53 43.86 C 321.88 43.86 341.7 63.68 341.7 88.03 Z"/>
+            <path d="M 300.91 198.24 L 341.7 198.24 L 341.7 655.11 L 300.91 655.11 Z"/>
           </g>
           <circle cx="189.63" cy="194.72" r="72.51" fill="#ff3131"/>
           <circle cx="189.63" cy="373.33" r="72.51" fill="#ffda43"/>
           <circle cx="189.63" cy="551.93" r="72.51" fill="#06b45d"/>
         </svg>
-        Locke
+        <b>Locke</b> <span>by Sonomos</span>
       </p>
+      <p id="status" class="status" data-sign="idle"></p>
+    </header>
 
-      <!-- This browser, the connection, the Locke app. The heading says the same in words. -->
-      <div class="link" id="link" data-sign="wait" aria-hidden="true">
-        <span class="tile"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M14 4v4"/><path d="M18 4v4"/><path d="M2 8h20"/></svg></span>
-        <span class="wire"><span class="badge"></span></span>
-        <span class="tile"><img src="../shared/logos/locke.svg" alt=""></span>
-      </div>
-
+    <section id="card" class="card" data-sign="idle" aria-live="polite">
       <h1 id="statusTitle" data-connection="checking">Checking…</h1>
-      <p class="sub" id="statusText"></p>
-
-      <div class="actions">
-        <a id="primaryAction" class="btn" href="open.html" target="_blank" rel="noopener noreferrer">Open Locke</a>
-        <a id="secondaryAction" class="btn glass" href="https://sonomos.ai/downloads/" target="_blank" rel="noopener noreferrer" hidden>Download Locke</a>
-      </div>
+      <p id="statusText"></p>
+      <p id="statusNote" hidden></p>
+      <a id="primaryAction" class="btn green" href="open.html" target="_blank" rel="noopener noreferrer">Open Locke</a>
+      <button id="reloadPage" class="btn green" type="button" hidden>Reload</button>
     </section>
 
-    <ul class="rows facts" id="facts" hidden></ul>
-
-    <section id="session" hidden>
-      <h2>This session</h2>
-      <ul class="counts" id="sessionList"></ul>
-    </section>
-
-    <section class="rows private-hint" id="privateHint" hidden>
+    <section class="card private-hint" id="privateHint" hidden>
       <div>
         <h2 id="privateHintTitle"></h2>
         <p id="privateHintBody"></p>
@@ -59,10 +44,12 @@
       <ol id="privateHintSteps"></ol>
     </section>
 
-    <nav class="help" aria-label="Help">
-      <a href="https://sonomos.ai/support/ticket/?about=missed" target="_blank" rel="noopener noreferrer"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/></svg>Not masked?</a>
-      <a href="https://sonomos.ai/support/ticket/" target="_blank" rel="noopener noreferrer"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M2.992 16.342a2 2 0 0 1 .094 1.167l-1.065 3.29a1 1 0 0 0 1.236 1.168l3.413-.998a2 2 0 0 1 1.099.092 10 10 0 1 0-4.777-4.719"/></svg>Submit a ticket</a>
-      <a href="https://sonomos.ai/support/" target="_blank" rel="noopener noreferrer"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m4.93 4.93 4.24 4.24"/><path d="m14.83 9.17 4.24-4.24"/><path d="m14.83 14.83 4.24 4.24"/><path d="m9.17 14.83-4.24 4.24"/><circle cx="12" cy="12" r="4"/></svg>Support center</a>
+    <nav class="card rows" aria-label="More">
+      <!-- The AI site behind this popup, when there is one (page-check.js). -->
+      <p id="page" class="row" data-icon="page" hidden><span><b id="pageName"></b><small id="pageText"></small></span></p>
+      <a id="secondaryAction" class="row" data-icon="download" href="https://sonomos.ai/downloads/" target="_blank" rel="noopener noreferrer" hidden>Download Locke</a>
+      <a class="row" data-icon="eye" href="https://sonomos.ai/support/ticket/?about=missed" target="_blank" rel="noopener noreferrer">Something not masked?</a>
+      <a class="row" data-icon="support" href="https://sonomos.ai/support/" target="_blank" rel="noopener noreferrer">Get help</a>
     </nav>
 
     <footer>

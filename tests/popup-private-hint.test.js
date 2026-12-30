@@ -54,7 +54,8 @@ const elements = new Map();
 function makeElement() {
   return {
     dataset: {}, textContent: '', hidden: false, children: [],
-    replaceChildren(...nodes) { this.children = nodes; }
+    replaceChildren(...nodes) { this.children = nodes; },
+    addEventListener() {}
   };
 }
 globalThis.document = {

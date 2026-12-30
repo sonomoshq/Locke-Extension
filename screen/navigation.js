@@ -9,7 +9,7 @@ import { MSG } from '../shared/constants.js';
 
 // Nothing left the browser: say so, and why.
 function stop(title, text) {
-  document.getElementById('link').dataset.sign = 'off';
+  document.getElementById('card').dataset.sign = 'off';
   document.getElementById('status').textContent = title;
   const detail = document.getElementById('detail');
   detail.textContent = text;

@@ -1,66 +1,32 @@
 /* Copyright © 2026 Sonomos, Inc. All rights reserved. */
-/* The extension's full-page tabs. Colours, type, buttons and the green panel
-   are in shared/theme.css. */
-body { min-height: 100vh; padding: 15px; }
+/* The extension's full-page tabs. Colours, type, buttons and cards are
+   in shared/theme.css. */
+body { min-height: 100vh; padding: 24px; }
 
-/* ── One green panel, filling the tab ─────────────────────────── */
+/* ── One card, in the middle of the tab ───────────────────────── */
 
-body:has(> .panel) { display: flex; }
-.panel {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 40px 24px;
-  border-radius: 18px;
-  text-align: center;
-}
-.panel h1 { font-size: 37px; }
-.panel .sub { margin-top: 12px; font-size: 17px; }
-.panel .link { margin-bottom: 34px; }
-.panel .tile { width: 84px; height: 84px; border-radius: 21px; }
-.panel .tile .icon { width: 38px; height: 38px; stroke-width: 1.5; }
-.panel .tile img { height: 54px; }
-.panel .wire { width: 126px; }
-.panel .tile.big { margin-bottom: 30px; }
-.actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 11px; }
-.panel .actions { margin-top: 34px; }
+body:has(> .panel) { display: grid; place-items: center; }
+.panel { width: min(440px, 100%); padding-bottom: 6vh; }
+.panel .brand { padding: 0 8px 16px; }
+.brand b, .brand .logo { font-size: 21px; }
+.brand span { font-size: 14.5px; }
+.panel .card { padding: 34px 32px 32px; border-radius: 18px; }
+.panel h1 { font-size: 34px; }
+.panel h1::after { width: 38px; height: 4px; margin: 18px 0 15px; }
+.panel .sub { font-size: 16.5px; color: var(--mute); }
+.actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.panel .actions { margin-top: 26px; }
 .panel .btn { min-height: 46px; padding-inline: 22px; font-size: 15.5px; }
 
 /* Most searches are checked before this shows, so the tab does not flash. */
 .slow { animation: appear 200ms 400ms both; }
 @keyframes appear { from { opacity: 0; } }
 
-.steps { display: flex; margin-top: 38px; }
-.steps li { position: relative; width: 124px; font-size: 14.5px; font-weight: 540; }
-.steps .icon {
-  display: block;
-  width: 52px;
-  height: 52px;
-  margin: 0 auto 10px;
-  padding: 14px;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.12);
-}
-.steps li:last-child .icon { background: #1fa268; stroke-width: 2.4; }
-.steps li + li::before {
-  content: '';
-  position: absolute;
-  top: 24px;
-  left: -28px;
-  width: 56px;
-  height: 4px;
-  background: radial-gradient(circle, rgba(255, 255, 255, 0.55) 1.5px, transparent 2px) 0 50% / 9px 100% repeat-x;
-}
-
 /* ── Data sharing: the text a browser store requires, in full ─── */
 
 .disclosure { max-width: 760px; margin: 25px auto; font-size: 15.5px; line-height: 1.6; }
-.disclosure header { padding: 34px 28px 32px; border-radius: 18px; text-align: center; }
-.disclosure header h1 { margin-top: 24px; font-size: 27px; }
+.disclosure header h1 { margin-top: 26px; font-size: 27px; }
 .disclosure > p, .disclosure > section, .disclosure > .actions { margin-top: 20px; }
-.disclosure > p { padding: 0 4px; }
 .disclosure section {
   padding: 20px 22px;
   border-radius: 15px;
@@ -73,12 +39,9 @@ body:has(> .panel) { display: flex; }
 .disclosure .choice { display: flex; align-items: flex-start; gap: 12px; font-weight: 560; }
 .disclosure input[type="checkbox"] { flex: none; width: 19px; height: 19px; margin: 3px 0 0; accent-color: var(--green); }
 .disclosure .hint { font-size: 14px; color: var(--mute); }
-.disclosure .actions { justify-content: flex-start; }
 #consentStatus { min-height: 2em; font-weight: 560; }
 
 @media (max-width: 600px) {
-  .panel h1 { font-size: 31px; }
-  .steps li { width: 98px; }
-  .steps li + li::before { width: 36px; left: -18px; }
+  .panel h1 { font-size: 28px; }
   .disclosure .actions { flex-direction: column; }
 }

@@ -10,14 +10,18 @@ strict SemVer.
 
 **Changed — the extension looks like the Locke app**
 - The popup, the setup and data-sharing pages and the "checking this search"
-  page share the app's colours, typeface, buttons and dark green panel, in
-  light and dark. The Geist typeface is in the package (`shared/fonts/`);
-  nothing is downloaded. The pages' content security policy gained
-  `font-src 'self'` for it.
-- The popup shows the connection as a picture: this browser, a green tick or a
-  red cross, and the Locke app. Sentences became icons with a few words, and
-  the session's counts became numbers. **Something not masked?** is now **Not
-  masked?**. What the popup reports is unchanged.
+  page share the app's colours, typeface and buttons, in light and dark. The
+  Geist typeface is in the package (`shared/fonts/`); nothing is downloaded.
+  The pages' content security policy gained `font-src 'self'` for it.
+- The popup says **Locke by Sonomos** and the connection at the top, then one
+  thing to know (this session's masked count, or what needs fixing) with one
+  button, then a short list of links. The notes about held messages while
+  disconnected are gone. **Get help** opens the support center and replaces
+  **Submit a ticket** and **Support center**.
+- On an AI site, the popup says whether that page is connected to Locke. If it
+  is not, for example because it was open before the extension started, a
+  **Reload** button fixes it. No new permission, and the page's address is
+  never read.
 - The data-sharing page's text is unchanged.
 - Highlights in a chat use the app's own red, yellow and green, with dark text
   so they read on dark pages.
