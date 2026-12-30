@@ -13,6 +13,13 @@
   font-weight: 100 900;
   font-display: swap;
 }
+/* The five letters of the wordmark, in the face sonomos.ai sets SONOMOS in. */
+@font-face {
+  font-family: 'Jost Locke';
+  src: url('fonts/jost-locke.woff2') format('woff2');
+  font-weight: 700;
+  font-display: block;
+}
 
 :root {
   color-scheme: light;
@@ -57,12 +64,14 @@ ul, ol { list-style: none; }
 [hidden] { display: none !important; }
 :focus-visible { outline: 2px solid var(--green-deep); outline-offset: 2px; }
 
-/* ── "Locke by Sonomos": the logo is exactly as tall as the L ──── */
+/* ── The wordmark: LOCKE in capitals beside the logo, and only there; in a
+   sentence it is Locke. The logo is exactly as tall as the L (--l; this
+   face's capitals are .7 of its size). ───────────────────────── */
 
-.brand { display: flex; align-items: baseline; gap: 6px; line-height: 1.4; }
-.brand b { font-size: 17px; font-weight: 600; letter-spacing: -0.02em; }
+.brand { --l: 12px; display: flex; align-items: baseline; gap: 6px; line-height: 1.4; }
+.brand b { margin-right: -0.03em; font: 700 calc(var(--l) / 0.7) / 1.4 'Jost Locke', 'Geist', system-ui, sans-serif; letter-spacing: 0.1em; text-transform: uppercase; }
 .brand span { font-size: 12.5px; color: var(--mute); }
-.brand .logo { flex: none; height: 12px; height: 1cap; font-size: 17px; }
+.brand .logo { flex: none; height: var(--l); }
 
 /* ── Cards ────────────────────────────────────────────────────── */
 

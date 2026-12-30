@@ -159,6 +159,16 @@ test('pages: every one has the shared look', () => {
   }
 });
 
+test('pages: LOCKE in capitals is the wordmark, and the logo is as tall as its L', () => {
+  const css = readFileSync(new URL('../shared/theme.css', import.meta.url), 'utf8');
+  assert.match(css, /\.brand b \{[^}]*calc\(var\(--l\) \/ 0\.7\)[^}]*text-transform: uppercase/);
+  assert.match(css, /\.brand \.logo \{[^}]*height: var\(--l\)/);
+  // The words themselves stay "Locke", for a screen reader and in sentences.
+  for (const name of ['popup/popup.html', 'popup/open.html', 'popup/welcome.html', 'popup/added.html', 'popup/consent.html', 'popup/copy.js', 'screen/navigation.html']) {
+    assert.doesNotMatch(readFileSync(new URL(`../${name}`, import.meta.url), 'utf8'), /LOCKE\b(?!_)/, name);
+  }
+});
+
 test('popup: no page calls Locke free', () => {
   for (const name of ['popup.html', 'welcome.html', 'consent.html', 'open.html', 'added.html', 'copy.js']) {
     assert.doesNotMatch(readFileSync(new URL(`../popup/${name}`, import.meta.url), 'utf8'), /\bfree\b/i, name);
