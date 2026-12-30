@@ -8,6 +8,18 @@ strict SemVer.
 
 ## [Unreleased]
 
+**Changed — plain store descriptions**
+- The short description in the manifest and the text for each store
+  (`docs/store/listing/`) are rewritten in plain words. They say that the
+  extension runs on every website, which the published text gets wrong, and that
+  closing the app stops sending on every website.
+
+**Added — new store pictures**
+- Four simple screenshots, promo tiles and icons for Chrome, Edge, Firefox and
+  Safari, in `docs/store/assets/`. They carry only the Sonomos traffic light and
+  say that the extension needs the Locke app. `docs/store/art/render.mjs` draws
+  them.
+
 **Fixed — red stays with the text it marks**
 - ChatGPT clears its message box and draws the sent message while Locke is
   showing what it found. The red mark went with the box and left only its label

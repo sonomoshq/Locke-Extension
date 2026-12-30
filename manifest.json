@@ -3,7 +3,7 @@
   "name": "Locke Extension",
   "short_name": "Locke",
   "version": "2.2.0",
-  "description": "Connects your browser to the Locke desktop app so web requests are checked on-device for AI traffic and screened before they leave.",
+  "description": "The Privacy Layer for AI. Hides names, card numbers and other private details before AI sees them. Needs the Locke app.",
   "author": "Sonomos, Inc.",
   "minimum_chrome_version": "120",
   "icons": {
