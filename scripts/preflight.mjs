@@ -79,7 +79,7 @@ function checkManifest(report) {
 // The check exists so a missing one is stated at release time rather than
 // discovered in a submission form.
 const REQUIRED_ASSETS = [
-  { path: 'docs/store/assets/chrome-edge-firefox/1-hide-your-secrets.png', why: 'the Chrome Web Store requires at least one 1280x800 screenshot' },
+  { path: 'docs/store/assets/chrome-edge-firefox/1-privacy-layer.png', why: 'the Chrome Web Store requires at least one 1280x800 screenshot' },
   { path: 'docs/store/assets/chrome-edge-firefox/promo-small-440x280.png', why: 'Chrome Web Store small promo tile' },
   { path: 'docs/store/assets/icons/edge-300.png', why: 'Edge Add-ons requires a store logo per language' }
 ];

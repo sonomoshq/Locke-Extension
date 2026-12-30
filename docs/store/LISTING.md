@@ -246,7 +246,7 @@ else that wants a large logo.
 
 Captions, for the stores that take them (Firefox does):
 
-1. Hide your secrets from AI. Locke replaces names, card numbers and other
+1. The Privacy Layer for AI. Locke replaces names, card numbers and other
    private details in your message.
 2. First, get the Locke app. This extension can't work without it.
 3. What you type, and what the AI sees.

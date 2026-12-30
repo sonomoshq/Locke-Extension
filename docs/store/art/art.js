@@ -20,9 +20,9 @@ const CHAT = (left, top, w, u) => `<div class="box" style="left:${left}px;top:${
 
 const SHOTS = {
   // 1. What it is for.
-  hide: [1280, 800, 'dawn', '--top:352px', () => `
+  layer: [1280, 800, 'dawn', '--top:352px', () => `
     ${BRAND('top:64px', undefined, 'mid')}
-    <h1 class="mid" style="top:124px;font-size:92px">Hide your secrets<br>from AI</h1>
+    <h1 class="mid" style="top:124px;font-size:92px">The Privacy Layer<br>for AI</h1>
     ${CHAT(200, 392, 880, 1)}
     <p class="mid sub" style="bottom:52px;font-size:28px;font-weight:600;color:#0a2f20">Needs the Locke app</p>`],
 
@@ -48,13 +48,13 @@ const SHOTS = {
   // The small tile, often seen at half this size.
   tile: [440, 280, 'dawn', '--top:196px;--k:.5;--r:620px', () => `
     ${BRAND('top:82px;font-size:74px;letter-spacing:-.04em', undefined, 'mid')}
-    <p class="mid sub" style="top:164px;font-size:25px">Hide your secrets from AI</p>`],
+    <p class="mid sub" style="top:164px;font-size:25px">The Privacy Layer for AI</p>`],
 
   // The wide tile.
   wide: [1400, 560, 'dawn', '--top:440px;--k:.9;--r:2100px', () => `
     ${BRAND('left:80px;top:70px')}
-    <h1 style="left:77px;top:138px;font-size:86px">Hide your<br>secrets<br>from AI</h1>
-    <p class="sub" style="left:80px;top:432px;font-size:28px">Needs the Locke app</p>
+    <h1 style="left:77px;top:182px;font-size:88px">The Privacy<br>Layer for AI</h1>
+    <p class="sub" style="left:80px;top:390px;font-size:28px">Needs the Locke app</p>
     ${CHAT(680, 148, 640, .95)}`],
 
   // Listing icons.

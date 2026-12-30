@@ -15,7 +15,7 @@ const OUT = join(ROOT, 'docs/store/assets');
 const require = createRequire(join(process.env.NODE_PATH || execSync('npm root -g').toString().trim(), 'x.js'));
 const { chromium } = require('playwright');
 
-const SHOTS = { hide: '1-hide-your-secrets', app: '2-get-the-app', sees: '3-what-ai-sees', hid: '4-see-what-it-hid' };
+const SHOTS = { layer: '1-privacy-layer', app: '2-get-the-app', sees: '3-what-ai-sees', hid: '4-see-what-it-hid' };
 const JOBS = [
   // Chrome, Edge and Firefox take the same pictures. App Store Connect takes
   // 2880x1800.
