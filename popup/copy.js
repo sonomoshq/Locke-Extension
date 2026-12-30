@@ -106,8 +106,8 @@ const COUNTS = [
   ['withheldItems', 'held back (files)']
 ];
 export function sessionFor(state) {
-  return COUNTS.map(([key, label, sign = 'ok']) => ({ count: (Number(state?.[key]) || 0).toLocaleString(), label, sign }))
-    .filter(({ count }) => count !== '0');
+  return COUNTS.filter(([key]) => Number(state?.[key]) > 0)
+    .map(([key, label, sign = 'ok']) => ({ count: Number(state[key]).toLocaleString(), label, sign }));
 }
 
 // What "Connected" goes on to say. First, something that just happened to one

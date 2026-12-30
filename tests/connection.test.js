@@ -118,6 +118,11 @@ test('popup: the session counts list only what happened, in plain counts', () =>
   assert.equal(linesOf({ ...up, redactedItems: 3, blockedSends: 2, uncheckedSends: 1 }), '3 | masked this session | 2 blocked · 1 sent, not fully checked');
 });
 
+test('popup: a zero is left out in every language\'s digits', (t) => {
+  t.mock.method(Number.prototype, 'toLocaleString', function () { return new Intl.NumberFormat('ar-EG').format(this); });
+  assert.deepEqual(sessionFor({ redactedItems: 0, uncheckedSends: 1 }).map(({ count }) => count), ['١']);
+});
+
 test('popup: the light never looks better than the words', () => {
   assert.equal(copyFor(up).sign, 'ok');
   assert.equal(copyFor(null).sign, 'idle');
