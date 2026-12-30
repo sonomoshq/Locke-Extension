@@ -195,13 +195,15 @@ async function recordNotSetUp(requested) {
   return value;
 }
 
-// The one-time "Locke isn't connected yet" tab (popup/welcome.html). Armed by
+// The one-time tab after a fresh install: "get the Locke app"
+// (popup/welcome.html), or, when Locke answered, "go back to it"
+// (popup/added.html; the app comes forward by itself too). Armed by
 // onInstalled on a FRESH install, on browsers with no data-sharing page
 // (Firefox and Edge open that page instead, and it carries the same link).
 // The first answer about set-up decides it and disarms it, whichever way it
-// goes: not set up → the tab opens; Locke already there, or an IT-managed
-// install → nothing opens. So it can only ever appear once per install. The
-// in-memory promise stops a capture and a health check racing to open two.
+// goes; an IT-managed install opens nothing. So it can only ever appear once
+// per install. The in-memory promise stops a capture and a health check racing
+// to open two.
 // WELCOME_DONE_KEY is permanent: once the decision is made it is never armed
 // again, even if the browser fires `install` again (Chromium does, on every
 // launch, for an extension loaded with --load-extension).
@@ -215,7 +217,8 @@ function maybeShowNotConnectedTab(notSetUp) {
       if (got?.[WELCOME_PENDING_KEY] !== true) return;
       await ext.storage.local.remove(WELCOME_PENDING_KEY);
       await ext.storage.local.set({ [WELCOME_DONE_KEY]: true });
-      if (notSetUp) await ext.tabs.create({ url: ext.runtime.getURL('popup/welcome.html'), active: true });
+      const page = notSetUp ? 'welcome' : (await everConnected()) && !(await isManagedInstall()) ? 'added' : null;
+      if (page) await ext.tabs.create({ url: ext.runtime.getURL(`popup/${page}.html`), active: true });
     } catch { /* cosmetic: the popup and toolbar still say it */ }
   })();
   return welcomeDecision;

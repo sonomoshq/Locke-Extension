@@ -8,6 +8,11 @@ strict SemVer.
 
 ## [Unreleased]
 
+- **A way back to Locke after installing.** When the Locke app is already on
+  the computer, a fresh install opens one tab that says Locke is in the browser,
+  with a button back to the app, which also comes forward by itself. It opens
+  once, and never on a browser managed by IT.
+
 - **Safari, in preparation (not released).** The extension now builds for
   Safari 18.4 and later, with the small Mac app extension that connects it to
   the Locke app (`safari/`). It reaches people only when the Mac app carries it.

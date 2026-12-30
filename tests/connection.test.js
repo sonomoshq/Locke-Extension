@@ -122,7 +122,7 @@ test('popup: the session counts list only what happened, in plain counts', () =>
 });
 
 test('popup: no page calls Locke free', () => {
-  for (const name of ['popup.html', 'welcome.html', 'consent.html', 'open.html', 'copy.js']) {
+  for (const name of ['popup.html', 'welcome.html', 'consent.html', 'open.html', 'added.html', 'copy.js']) {
     assert.doesNotMatch(readFileSync(new URL(`../popup/${name}`, import.meta.url), 'utf8'), /\bfree\b/i, name);
   }
 });
@@ -134,6 +134,6 @@ test('popup: each page opens the app and links the fixed downloads page', () => 
   }
   for (const name of ['popup.html', 'welcome.html']) assert.match(page(name), /href="open\.html"/, name);
   for (const address of ['support/ticket/', 'support/ticket/?about=missed', 'support/']) assert.ok(page('popup.html').includes(`href="https://sonomos.ai/${address}"`), address);
-  assert.match(page('open.html'), /href="sonomos:\/\/open"/);
+  for (const name of ['open.html', 'added.html']) assert.match(page(name), /href="sonomos:\/\/open"/, name);
   assert.match(page('popup.html'), /data-connection="checking">Checking…</, 'the placeholder claims nothing');
 });
