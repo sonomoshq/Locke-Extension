@@ -8,6 +8,31 @@ strict SemVer.
 
 ## [Unreleased]
 
+## [2.3.0] — 2026-12-30
+
+**Summary.** 2.3.0 makes the toolbar icon and popup simpler, and closes gaps in
+what is screened on claude.ai, Google AI Mode and already open tabs.
+
+- **Clearer toolbar icon.** No more count. The only alert is a red flashing `!`
+  when the extension is not connected to the Locke app.
+- **Shorter popup** that says what to do next, with a button to open Locke and
+  links to support. The extension sends nothing when these are used.
+- **Highlights by severity.** Before it is masked, the most sensitive data shows
+  in red, and names and contact details in yellow. Both turn green once masked.
+  A switch in the Locke app turns highlighting off.
+- **More of claude.ai is screened:** project chats and Code sessions.
+- **Google AI Mode:** a masked question no longer stays readable in the page's
+  own address.
+- **AI tabs that were already open** when the extension is switched on reload
+  once, so they are screened too.
+- **Host permissions now name the AI sites** already covered by the content
+  scripts. They are used only to find those open tabs. There are no new
+  permission warnings. Request content still goes only to the Locke app on the
+  same computer.
+- **New logo.**
+
+<!-- store-notes-end -->
+
 - **Safari, in preparation (not released).** The extension now builds for
   Safari 18.4 and later, with the small Mac app extension that connects it to
   the Locke app (`safari/`). It reaches people only when the Mac app carries it.
