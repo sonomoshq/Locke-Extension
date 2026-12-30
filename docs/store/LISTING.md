@@ -21,60 +21,35 @@ remains below is copy and human judgement.
 
 ## Summary (short description)
 
-Reused from the manifest `description` (131 chars, within every store's
-132-char limit):
+The manifest `description` (119 characters; Chrome's limit is 132). Chrome and Edge
+read it from the uploaded package, so it changes with the next version. On
+Firefox it is a field in the listing and can be changed any time.
 
-> Connects your browser to the Locke desktop app so web requests are checked
-> on-device for AI traffic and screened before they leave.
+> The Privacy Layer for AI. Hides names, card numbers and other private details before AI sees them. Needs the Locke app.
 
 ## Long description
 
-Locke Extension connects your browser to the Locke desktop app for on-device
-AI-traffic screening. On every website, for fetch/XHR requests with a body, it
-holds the request and transfers the body (including conversation text and
-supported uploaded files), method, destination, path/query and page-set headers
-to the local app through native messaging. The app first classifies the
-request locally — is this AI traffic? — and screens it only if it is, or if it
-targets a known AI service's prompt path (ChatGPT, Claude, Gemini, Grok,
-Perplexity and others in the built-in catalog), where it is always screened.
-The app returns a verdict:
+Ready to paste, one file for each store:
 
-- **allow** — send the held request to the website (also the answer for a
-  request classified as not AI, which is released unchanged without being
-  screened).
-- **redact** — send the desktop app's rebuilt body to the website.
-- **block** — do not send the request; the page sees a network error.
+- [`listing/chrome.txt`](listing/chrome.txt)
+- [`listing/edge.txt`](listing/edge.txt): the same, plus that the extension asks
+  for permission first
+- [`listing/firefox.txt`](listing/firefox.txt): as Edge, with the Markdown that
+  Firefox allows
 
-No clean verdict means an in-scope request is blocked. A user's explicit
-time-boxed fail-open setting in the desktop app can return an unchecked
-verdict; the extension reports those sends in its popup.
+They are written for someone who has never heard of us: short sentences, no
+technical words. Keep them that way, and keep these in, because leaving one out
+would mislead:
 
-Content scripts run on every http/https page (never `file://`; no
-`<all_urls>`), because the extension no longer decides in the browser which
-sites are AI sites — the desktop app's classifier does. Provider policy and
-disabled-site settings can take sites back out. Cross-origin uploads started
-by a known AI service's page are always screened. Not every action is
-covered: navigation/address-bar search prompts, WebSockets, worker traffic,
-and beacons or synchronous requests off known AI prompt paths (which cannot
-be held, so cannot be classified) are outside this screening path. See https://github.com/sonomoshq/Locke-Extension/blob/main/HONEST.md.
+- it needs the app, and does not protect anyone without it;
+- it runs on every website, and what it hands to the app can be sensitive;
+- with the app closed, sending is blocked on every website, not only AI chats;
+- what is not checked, and that no tool catches everything.
 
-Scanning happens in the local desktop app. The extension does not send
-screening copies to a Sonomos cloud service; allowed/redacted page requests
-still reach the user's chosen website. Browser-added Cookie headers are not
-captured, but page-set headers may include authentication information. The
-cross-origin upload screening copy omits presigned URL query credentials.
-
-The extension does not persist request bodies. It stores local settings,
-disabled-site configuration and a 100-entry diagnostic audit buffer, plus
-session-only connection/screening state and counters. Diagnostic metadata may
-include URLs or paths. Local connection requests carry browser/version and,
-for Chromium host registration, the extension ID. See
-https://sonomos.ai/locke/privacy for local processing and desktop retention.
-
-**Requires the Locke desktop app.** Without a working connection, requests
-with a body are blocked — on every website — and the toolbar icon shows a red
-alert, unless the user has opened a time-boxed fail-open window
-in the desktop app.
+- [ ] **[HUMAN]** Replace the text on all three stores now, without waiting for a
+      version. Checked on 2026-12-30: Chrome and Firefox say content scripts "run
+      only on catalog-listed hosts" and Edge says other sites are "never touched".
+      Both are false: the extension runs on every http and https page.
 
 ## Category
 

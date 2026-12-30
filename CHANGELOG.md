@@ -8,6 +8,12 @@ strict SemVer.
 
 ## [Unreleased]
 
+**Changed — plain store descriptions**
+- The short description in the manifest and the text for each store
+  (`docs/store/listing/`) are rewritten in plain words. They say that the
+  extension runs on every website, which the published text gets wrong, and that
+  closing the app stops sending on every website.
+
 **Added — new store pictures**
 - Four simple screenshots, promo tiles and icons for Chrome, Edge, Firefox and
   Safari, in `docs/store/assets/`. They carry only the Sonomos traffic light and
