@@ -8,6 +8,11 @@ strict SemVer.
 
 ## [Unreleased]
 
+**Fixed — red stays with the text it marks**
+- ChatGPT clears its message box and draws the sent message while Locke is
+  showing what it found. The red mark went with the box and left only its label
+  floating, then green appeared. Red now moves to the sent message.
+
 **Changed — the extension looks like the Locke app**
 - The popup, the setup and data-sharing pages and the "checking this search"
   page share the app's colours, typeface and buttons, in light and dark. The

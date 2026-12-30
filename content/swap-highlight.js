@@ -25,6 +25,7 @@
   // Red stays until PACE.target after Enter (a fast screening is padded up
   // to it), never under PACE.min_red (the badge always gets read).
   const MIN_RED_MS = PACE.min_red;
+  const FOLLOW_MS = 50;        // how often red checks that what it marks is still there
   const FIELD_CHECK_MS = 200;  // how often a field's green boxes check the field is unchanged
   // The page may still be rendering the sent bubble (ChatGPT often takes
   // over a second). Wait for it as long as the cap allows while still
@@ -617,6 +618,50 @@
     }, FIELD_CHECK_MS);
   }
 
+  // Paints red or yellow and the badges over what was found; returns the undo.
+  function drawFound(hits, fields) {
+    const red = [], yellow = [];
+    for (let i = 0; i < hits.length; i++) {
+      put(isYellow(hits[i].pair.to) ? yellow : red, rangeOf(hits[i].node, hits[i].start, hits[i].pair.from.length));
+    }
+    // Red is set last, so it wins where the two overlap.
+    if (yellow.length) CSS.highlights.set(YELLOW, new Highlight(...yellow));
+    if (red.length) CSS.highlights.set(RED, new Highlight(...red));
+    let badges = null, boxes = null;
+    try {
+      const all = [];
+      for (let i = 0; i < hits.length; i++) put(all, hits[i]);
+      for (let i = 0; i < fields.length; i++) put(all, fields[i]);
+      badges = showBadges(all);
+      if (fields.length) boxes = paintBoxes(fields, false);
+    } catch { /* cosmetic only */ }
+    return () => {
+      CSS.highlights.delete(RED);
+      CSS.highlights.delete(YELLOW);
+      badges?.remove();
+      boxes?.remove();
+    };
+  }
+
+  // Whether everything drawn is still where it was drawn. Nothing drawn is
+  // never in place: the value may be back.
+  function inPlace(hits, fields) {
+    for (let i = 0; i < hits.length; i++) {
+      const h = hits[i];
+      if (!h.node.isConnected || slice(h.node.data, h.start, h.start + h.pair.from.length) !== h.pair.from) return false;
+      const r = rangeOf(h.node, h.start, h.pair.from.length).getClientRects()[0];
+      if (!r) return false;
+      h.top ??= r.top;
+      h.left ??= r.left;
+      if (r.top !== h.top || r.left !== h.left || !r.width) return false;
+    }
+    for (let i = 0; i < fields.length; i++) {
+      const f = fields[i];
+      if (!f.el.isConnected || slice(f.el.value, f.at, f.at + f.pair.from.length) !== f.pair.from) return false;
+    }
+    return hits.length + fields.length > 0;
+  }
+
   // `done` tells the shim the show is over; it does not await our promise.
   async function showSwap(origBytes, newBytes, heldAt, guardSwaps, done) {
     try {
@@ -639,29 +684,25 @@
       try { fields = findFieldHits(pairs); } catch { /* cosmetic only */ }
       if (!hits.length && !fields.length) { releaseGreen(pairs); return; }
       debugHits(hits, fields);
-      if (hits.length) {
-        const red = [], yellow = [];
-        for (let i = 0; i < hits.length; i++) {
-          put(isYellow(hits[i].pair.to) ? yellow : red, rangeOf(hits[i].node, hits[i].start, hits[i].pair.from.length));
-        }
-        // Red is set last, so it wins where the two overlap.
-        if (yellow.length) CSS.highlights.set(YELLOW, new Highlight(...yellow));
-        if (red.length) CSS.highlights.set(RED, new Highlight(...red));
-      }
-      let badges = null, boxes = null;
-      try {
-        const all = [];
-        for (let i = 0; i < hits.length; i++) put(all, hits[i]);
-        for (let i = 0; i < fields.length; i++) put(all, fields[i]);
-        badges = showBadges(all);
-        if (fields.length) boxes = paintBoxes(fields, false);
-      } catch { /* cosmetic only */ }
+      let undraw = drawFound(hits, fields);
       const sinceEnter = typeof heldAt === 'number' ? performance.now() - heldAt : 0;
-      await sleep(Math.max(MIN_RED_MS, PACE.target - sinceEnter));
-      CSS.highlights.delete(RED);
-      CSS.highlights.delete(YELLOW);
-      badges?.remove();
-      boxes?.remove();
+      const start = performance.now();
+      const latest = start + Math.max(MIN_RED_MS, PACE.cap - sinceEnter);
+      let end = start + Math.max(MIN_RED_MS, PACE.target - sinceEnter);
+      // A chat clears its message box and draws the sent bubble while red is
+      // up, which takes the marked text away and leaves the badge over nothing.
+      // So red moves to wherever the value is now, and still gets its time.
+      while (!off && performance.now() < end) {
+        await sleep(Math.min(FOLLOW_MS, Math.max(0, end - performance.now())));
+        if (inPlace(hits, fields)) continue;
+        const before = hits.length + fields.length;
+        hits = findHits(pairs);
+        try { fields = findFieldHits(pairs); } catch { fields = []; }
+        undraw();
+        undraw = drawFound(hits, fields);
+        if (!before && hits.length + fields.length) end = Math.min(latest, Math.max(end, performance.now() + MIN_RED_MS));
+      }
+      undraw();
       if (off) { releaseGreen(pairs); return; } // switched off mid-show
       pin(pairs);
       const green = swap(hits);
@@ -698,6 +739,7 @@
         pinned.length = 0;
         if (!supported()) return;
         CSS.highlights.delete(RED);
+        CSS.highlights.delete(YELLOW);
         CSS.highlights.delete(GREEN);
         document.querySelectorAll('[data-locke-badges],[data-locke-fields]').forEach((n) => n.remove());
       } catch { /* cosmetic only */ }
