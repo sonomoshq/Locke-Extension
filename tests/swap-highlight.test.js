@@ -119,3 +119,44 @@ test('the guard positions resolve to values from our own copy, through any wrapp
   // Garbage positions are skipped, not thrown.
   assert.deepEqual(JSON.parse(JSON.stringify(resolve(enc.encode('x'), [{ leaf: [0, 9], codec: ['nope'], at: [0, 2], to: 'x' }]))), []);
 });
+
+// A chat clears its box and draws the sent bubble while the value is red.
+test('red follows the value from the message box to the sent bubble', async () => {
+  const text = (data) => {
+    const el = { closest: () => null, parentElement: null, getBoundingClientRect: () => ({ width: 9, height: 9 }) };
+    return { data, isConnected: true, parentElement: el, replaceData(s, n, t) { this.data = this.data.slice(0, s) + t + this.data.slice(s + n); } };
+  };
+  const page = [text('my ssn is 123-45-6789')];
+  const drawn = new Map();
+  const red = () => (drawn.get('locke-pii') ?? []).filter((r) => r.node.isConnected).map((r) => page.indexOf(r.node));
+  const src = await readFile(new URL('../content/swap-highlight.js', import.meta.url), 'utf8');
+  const ctx = {
+    TextDecoder, TextEncoder, setTimeout, setInterval, clearInterval, performance, URL, URLSearchParams, atob,
+    location: { hostname: 'chat.test' }, innerWidth: 99, innerHeight: 99, NodeFilter: { SHOW_TEXT: 4 },
+    getComputedStyle: () => ({ overflow: '', overflowX: '', overflowY: '' }),
+    CSSStyleSheet: class { replaceSync() {} }, Highlight: class extends Array { static get [Symbol.species]() { return Array; } },
+    CSS: { highlights: { set: (k, v) => drawn.set(k, [...v]), delete: (k) => drawn.delete(k) } },
+    SONOMOS_HIGHLIGHT_MS: { min_red: 200, target: 400, cap: 800 },
+    document: {
+      body: { appendChild() {} }, adoptedStyleSheets: [], querySelectorAll: () => [],
+      createTreeWalker: () => { const left = page.filter((n) => n.isConnected); return { nextNode: () => left.shift() ?? null }; },
+      createElement: () => ({ style: {}, setAttribute() {}, appendChild() {}, remove() {} }),
+      createRange: () => ({ setStart(n) { this.node = n; }, setEnd() {}, getClientRects: () => [{ top: 1, left: 1, bottom: 5, right: 5, width: 4, height: 4 }] })
+    }
+  };
+  ctx.globalThis = ctx; ctx.window = { top: 1, self: 2 };
+  vm.createContext(ctx);
+  vm.runInContext(src, ctx);
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const show = ctx.__lockeShowSwap(bytes('my ssn is 123-45-6789'), bytes('my ssn is [SSN#ow4z]'), performance.now(), null, () => {});
+  await wait(20);
+  assert.deepEqual(red(), [0], 'red in the message box');
+  page[0].isConnected = false;
+  await wait(100);
+  page.push(text('my ssn is 123-45-6789'));
+  await wait(120);
+  assert.deepEqual(red(), [1], 'red in the bubble');
+  await show;
+  assert.deepEqual(red(), []);
+  assert.equal(page[1].data, 'my ssn is [SSN#ow4z]');
+});
