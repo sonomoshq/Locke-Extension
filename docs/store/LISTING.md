@@ -25,7 +25,7 @@ The manifest `description` (119 characters; Chrome's limit is 132). Chrome and E
 read it from the uploaded package, so it changes with the next version. On
 Firefox it is a field in the listing and can be changed any time.
 
-> The Privacy Layer for AI. Hides names, card numbers and other private details before AI sees them. Needs the Locke app.
+> The Privacy Layer for AI. Hides names, card numbers and other private details before AI sees them. Needs the LOCKE app.
 
 ## Long description
 
@@ -37,7 +37,8 @@ Ready to paste, one file for each store:
 - [`listing/firefox.txt`](listing/firefox.txt): as Edge, with the Markdown that
   Firefox allows
 
-They are written for someone who has never heard of us: short sentences, no
+The name is LOCKE, in capitals, in this text and in the pictures. They are
+written for someone who has never heard of us: short sentences, no
 technical words. Keep them that way, and keep these in, because leaving one out
 would mislead:
 

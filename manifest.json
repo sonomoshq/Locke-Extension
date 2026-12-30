@@ -3,7 +3,7 @@
   "name": "Locke Extension",
   "short_name": "Locke",
   "version": "2.2.0",
-  "description": "The Privacy Layer for AI. Hides names, card numbers and other private details before AI sees them. Needs the Locke app.",
+  "description": "The Privacy Layer for AI. Hides names, card numbers and other private details before AI sees them. Needs the LOCKE app.",
   "author": "Sonomos, Inc.",
   "minimum_chrome_version": "120",
   "icons": {

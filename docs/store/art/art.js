@@ -4,7 +4,7 @@ const q = new URLSearchParams(location.search);
 const safari = q.has('safari');
 
 const MARK = (ink = '#1a1a1a', style = '') => `<svg style="${style}" viewBox="37.78 43.86 303.93 650.73"><g fill="${ink}"><path d="M 300.68 694.59 L 81.92 694.59 C 57.58 694.59 37.78 674.78 37.78 650.44 L 37.78 88.02 C 37.78 63.68 57.58 43.88 81.92 43.88 L 186.77 43.88 L 186.77 84.67 L 81.92 84.67 C 80.07 84.67 78.56 86.18 78.56 88.02 L 78.56 650.45 C 78.56 652.3 80.07 653.8 81.92 653.8 L 300.68 653.8 L 300.68 694.59 Z"/><path d="M 341.7 88.03 L 341.7 157.12 L 300.91 157.12 L 300.91 88.03 C 300.91 86.16 299.41 84.64 297.53 84.64 L 227.66 84.64 L 227.66 43.86 L 297.53 43.86 C 321.88 43.86 341.7 63.68 341.7 88.03 Z"/><path d="M 300.91 198.24 L 341.7 198.24 L 341.7 655.11 L 300.91 655.11 Z"/></g><circle cx="189.63" cy="194.72" r="72.51" fill="#ff3131"/><circle cx="189.63" cy="373.33" r="72.51" fill="#ffda43"/><circle cx="189.63" cy="551.93" r="72.51" fill="#06b45d"/></svg>`;
-const BRAND = (style, ink = '#f3f4f1', cls = '') => `<p class="brand ${cls}" style="${style}">${MARK(ink)}<span>Locke</span></p>`;
+const BRAND = (style, ink = '#f3f4f1', cls = '') => `<p class="brand ${cls}" style="${style}">${MARK(ink)}<span>LOCKE</span></p>`;
 const line = (d, size, color, w = 2) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="${color}" stroke-width="${w}" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
 
 // One message, as typed and as sent. 4111 1111 1111 1111 is the card
@@ -21,14 +21,14 @@ const CHAT = (left, top, w, u) => `<div class="box" style="left:${left}px;top:${
 const SHOTS = {
   // 1. What it is for.
   layer: [1280, 800, 'dawn', '--top:352px', () => `
-    ${BRAND('top:64px', undefined, 'mid')}
+    ${BRAND('top:46px', undefined, 'mid')}
     <h1 class="mid" style="top:124px;font-size:92px">The Privacy Layer<br>for AI</h1>
     ${CHAT(200, 392, 880, 1)}
-    <p class="mid sub" style="bottom:52px;font-size:28px;font-weight:600;color:#0a2f20">Needs the Locke app</p>`],
+    <p class="mid sub" style="bottom:52px;font-size:28px;font-weight:600;color:#0a2f20">Needs the LOCKE app</p>`],
 
   // 2. The app comes first. The popup says so itself.
   app: [1280, 800, 'day', '', () => `
-    <h1 style="left:86px;top:${safari ? 262 : 250}px;font-size:84px">First, get the<br>Locke app</h1>
+    <h1 style="left:86px;top:${safari ? 262 : 250}px;font-size:84px">First, get the<br><span class="caps">LOCKE</span> app</h1>
     <p class="sub" style="left:90px;top:${safari ? 464 : 452}px;font-size:28px;color:var(--mute)">${safari ? 'This extension comes with it.' : 'This extension can’t work without it.<br>For Windows and Linux, at sonomos.ai'}</p>
     <div class="pop" style="left:682px;top:94px;width:320px;height:382px;transform:scale(1.6)"><iframe src="/popup/popup.html?art=${safari ? 'closed' : 'new'}" width="320" height="416"></iframe></div>`],
 
@@ -41,20 +41,20 @@ const SHOTS = {
 
   // 4. The app's own list.
   hid: [1280, 800, 'dawn', '--top:300px', () => `
-    ${BRAND('top:64px', undefined, 'mid')}
+    ${BRAND('top:46px', undefined, 'mid')}
     <h1 class="mid" style="top:124px;font-size:92px">See what it hid</h1>
     <img src="app-latest.png" style="left:120px;top:312px;width:1040px;border-radius:25px;box-shadow:0 24px 48px -32px rgb(4 40 26 / .55)">`],
 
   // The small tile, often seen at half this size.
   tile: [440, 280, 'dawn', '--top:196px;--k:.5;--r:620px', () => `
-    ${BRAND('top:82px;font-size:74px;letter-spacing:-.04em', undefined, 'mid')}
-    <p class="mid sub" style="top:164px;font-size:25px">The Privacy Layer for AI</p>`],
+    ${BRAND('top:70px;font-size:66px', undefined, 'mid')}
+    <p class="mid sub" style="top:166px;font-size:25px">The Privacy Layer for AI</p>`],
 
   // The wide tile.
   wide: [1400, 560, 'dawn', '--top:440px;--k:.9;--r:2100px', () => `
     ${BRAND('left:80px;top:70px')}
     <h1 style="left:77px;top:182px;font-size:88px">The Privacy<br>Layer for AI</h1>
-    <p class="sub" style="left:80px;top:390px;font-size:28px">Needs the Locke app</p>
+    <p class="sub" style="left:80px;top:390px;font-size:28px">Needs the LOCKE app</p>
     ${CHAT(680, 148, 640, .95)}`],
 
   // Listing icons.

@@ -18,6 +18,8 @@ and nothing in this folder ships in the extension.
 - Flat, and made of what sonomos.ai and the app are made of: the site's black
   and green horizon and headline face, the app's white cards. No 3D, no
   illustrations, no props, no grain.
+- The name is LOCKE, in capitals. The popup in picture 2 says Locke, because the
+  extension does.
 - One logo: the Sonomos traffic light. Not the old padlock.
 - The extension needs the Locke app, and the set says so.
 
