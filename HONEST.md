@@ -404,6 +404,17 @@ verdict means no send. The residuals we accept and document:
   nothing is drawn, and the page keeps showing what was typed although the
   placeholder is what was sent.
 
+  **Highlighting while you type** is the same file and only paints. On an AI
+  site, the text in the message box goes to the desktop app after a short pause
+  in typing, before Send, so **text you delete and never send has been read by
+  Locke on this computer** (not recorded, not sent anywhere else). It is a
+  preview, not a promise: an uncoloured word is not proof that nothing will be
+  masked, and a coloured one is not yet masked. It shows nothing when the app is
+  missing, too old or slow, in Firefox and the Edge Add-ons copy, in fields
+  inside a shadow root (except plain text areas), and past 60,000 characters.
+  The page can already read its own message box and, by making requests, could
+  already learn what Locke masks, so it gains nothing new from this.
+
   What this does **not** do:
   - *DevTools can still reach the extension's own context.* In Chrome, Edge
     and Firefox the DevTools console can switch to the extension's content

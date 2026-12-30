@@ -951,3 +951,22 @@ test('on www.google.com, and nowhere else, the page sends Google only its origin
   assert.deepEqual(policyOn('www.google.com'), [{ tag: 'meta', name: 'referrer', content: 'strict-origin' }]);
   for (const host of ['claude.ai', 'mail.google.com', 'www.google.com.example.net']) assert.deepEqual(policyOn(host), []);
 });
+
+test('content-script: typed text is relayed for highlighting, except where consent does not cover it', async () => {
+  const spans = [[0, 3, '[Name#a1b2]']];
+  const chrome = makeWorld({ dialect: 'chromium', relay: async () => ({ ok: true, spans }) });
+  await settle();
+  chrome.fromPage({ type: 'SONOMOS_PREVIEW', callId: 3, text: 'Ann' });
+  chrome.fromPage({ type: 'SONOMOS_PREVIEW', callId: 4, text: 7 });
+  await settle();
+  assert.deepEqual(plain(chrome.relayed), [{ type: 'preview', text: 'Ann' }]);
+  const answers = (w) => plain(w.posted.filter((p) => p.data?.type === 'SONOMOS_PREVIEW').map((p) => p.data));
+  assert.deepEqual(answers(chrome), [{ type: 'SONOMOS_PREVIEW', callId: 3, spans }]);
+
+  const firefox = makeWorld({ dialect: 'firefox' });
+  await settle();
+  firefox.fromPage({ type: 'SONOMOS_PREVIEW', callId: 3, text: 'Ann' });
+  await settle();
+  assert.equal(firefox.relayed.length, 0);
+  assert.deepEqual(answers(firefox), [{ type: 'SONOMOS_PREVIEW', callId: 3, code: 'preview-unsupported' }]);
+});

@@ -26,6 +26,15 @@ strict SemVer.
   its own address, which the browser then sent to Google with later requests.
   The address bar still shows it as typed.
 
+**Added — sensitive data is highlighted while you type**
+- On AI sites, names, card numbers and the like turn red or yellow in the
+  message box as soon as you pause, before you press Send. The text is checked
+  by the Locke app on this computer; nothing is recorded for it and it goes
+  nowhere else. It is only a preview: masking still happens when you send.
+- Needs a Locke app that supports it; with an older one nothing changes. The
+  switch "Highlight masked text" in Locke turns it off too. Not yet in Firefox
+  or the Edge Add-ons copy, whose data-sharing page does not mention unsent text.
+
 **Changed — highlights are red or yellow by severity**
 - Before a message is masked, IDs, card and bank details, passwords and keys,
   health details, birth dates and children are marked red. Names, contact

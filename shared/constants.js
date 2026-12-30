@@ -527,7 +527,11 @@ export const MSG = Object.freeze({
   // is made up per start and is not stored anywhere in the page, so a script
   // that is alive answers every worker that ever asks, however many times the
   // worker has slept. Nothing else rides it (shared/tab-sweep.js).
-  LIVE_PING: 'liveTabPing'
+  LIVE_PING: 'liveTabPing',
+  // Content script → service worker: text a person is typing on an AI site and
+  // has not sent, to be highlighted. Carries `text` (sensitive; relayed, never
+  // logged or counted). Answered with `{ ok, spans }` or `{ ok: false, code }`.
+  PREVIEW: 'preview'
 });
 
 // The catalog's say in a capture decision, carried on every capture as
@@ -547,13 +551,17 @@ export const COVERAGE = Object.freeze({
 export const COVERAGE_WORDS = new Set(Object.values(COVERAGE));
 
 // Native-messaging host message `type`s. A current host knows exactly these
-// four. `extension-live` is the newest; an older host does not know it, and the
-// extension must keep working against one (shared/extension-live.js).
+// five. `extension-live` and `preview` are the newest; an older host does not
+// know them, and the extension must keep working against one
+// (shared/extension-live.js, shared/native-client.js).
 export const BRIDGE_MSG = Object.freeze({
   HELLO: 'hello',
   STATUS: 'status',
   CAPTURE: 'capture',
-  EXTENSION_LIVE: 'extension-live'
+  EXTENSION_LIVE: 'extension-live',
+  // Where are the sensitive values in this unsent text? Display only. An older
+  // host answers `bad-request` with no `callId` (shared/native-client.js).
+  PREVIEW: 'preview'
 });
 
 // ── "this extension is running, here, now" ──────────────────────────
@@ -655,6 +663,8 @@ export const TAB_SILENT_KEY = 'tabSweepSilent';
 export const PAGE_MSG = Object.freeze({
   CAPTURE: 'SONOMOS_CAPTURE',
   VERDICT: 'SONOMOS_VERDICT',
+  // Both ways: text being typed, and where its sensitive values are. Display only.
+  PREVIEW: 'SONOMOS_PREVIEW',
   // Content script → shim, one-way: the SHIM_SETTING_KEYS values, pushed at
   // document_start and re-pushed whenever they change. The shim holds working
   // defaults until (and if) this ever arrives — it must never wait on config

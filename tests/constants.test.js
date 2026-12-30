@@ -144,12 +144,20 @@ test('constants: MSG / BRIDGE_MSG / PAGE_MSG are frozen', () => {
 });
 
 test('constants: BRIDGE_MSG matches the native messaging protocol', () => {
-  // A current native messaging host knows exactly these four types.
-  // `extension-live` is the newest; older hosts know the first three.
+  // A current native messaging host knows exactly these five types.
+  // `extension-live` and `preview` are the newest; older hosts know the rest.
   assert.deepEqual(
     new Set(Object.values(BRIDGE_MSG)),
-    new Set(['hello', 'status', 'capture', 'extension-live'])
+    new Set(['hello', 'status', 'capture', 'extension-live', 'preview'])
   );
+});
+
+test('constants: the preview names match the inline copies', async () => {
+  const read = (p) => readFile(new URL(p, import.meta.url), 'utf8');
+  const contentScript = await read('../content/content-script.js');
+  assert.ok(contentScript.includes(`const PREVIEW = '${PAGE_MSG.PREVIEW}';`));
+  assert.ok(contentScript.includes(`type: '${MSG.PREVIEW}', text: data.text`));
+  assert.ok((await read('../content/shim.js')).includes(`const LIVE_PREVIEW = '${PAGE_MSG.PREVIEW}';`));
 });
 
 test('constants: message-map values are non-empty strings', () => {

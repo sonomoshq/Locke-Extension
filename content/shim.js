@@ -631,8 +631,9 @@
     out.showSwapFn = g.__lockeShowSwap;
     out.markAiFn = g.__lockeMarkAiPage;
     out.setHighlightFn = g.__lockeSetHighlight;
+    out.startLiveFn = g.__lockeLive;
     try {
-      delete g.__lockeShowSwap; delete g.__lockeMarkAiPage; delete g.__lockeSetHighlight;
+      delete g.__lockeShowSwap; delete g.__lockeMarkAiPage; delete g.__lockeSetHighlight; delete g.__lockeLive;
       // Test seams of the highlight; nothing here calls them.
       delete g.__lockeDiffBodies; delete g.__lockeResolveSwaps; delete g.__lockeTypeOf; delete g.__lockeIsYellow;
     } catch { /* absent */ }
@@ -672,7 +673,7 @@
     parseUrl, HeadersEach, MapEach, RespGet, NodeGet, DvGet, reqBodyImplemented, ViewBuffer, ViewOffset, ViewLength,
     TaEvery, BytesFrom, At,
     pin, NewPromise, resolved, rec,
-    perfNow, hasFocus, topFrame, swapCapMs, showSwapFn, markAiFn, setHighlightFn
+    perfNow, hasFocus, topFrame, swapCapMs, showSwapFn, markAiFn, setHighlightFn, startLiveFn
   } = PRIM;
   // @@PRIMORDIALS-END@@
 
@@ -2021,6 +2022,7 @@
     try { d = scrub(eventData(event), 0); } catch { return; }
     if (!d || typeof d !== 'object') return;
     if (d.type === 'SONOMOS_CONFIG') { applyConfig(d.config); return; }
+    if (d.type === LIVE_PREVIEW) { if (typeof d.callId === 'number') settleLive(d.callId, d); return; }
     if (d.type !== 'SONOMOS_VERDICT' || typeof d.callId !== 'number') return;
     const resolve = pending[d.callId];
     if (resolve) resolve(d.verdict ?? null);
@@ -2086,6 +2088,52 @@
   if (channelUsable) {
     try { listen('message', onWindowMessage, true); } catch { /* no listener: never binds — closed */ }
   }
+
+  // ── highlighting while the person types ─────────────────────────────────
+  //
+  // content/swap-highlight.js asks through here where the sensitive values are
+  // in text that has not been sent. Display only, and one way: the answer goes
+  // back to the highlight and nowhere else. It is not a capture, it holds
+  // nothing, and no request is ever decided by it.
+  //
+  // Asked only where a send would be screened: a catalog AI site that the user
+  // and the admin left on, once the settings have arrived, with highlighting
+  // on. Not while a request is held (the desktop app checks that one first).
+  const LIVE_PREVIEW = 'SONOMOS_PREVIEW';
+  const LIVE_TIMEOUT_MS = 12_000;
+  const liveCalls = Object.create(null); // callId → answer(reply)
+
+  // A search site's ordinary pages leave as navigations nobody masks, so only
+  // its AI mode counts (Google's `/search?udm=50`).
+  function isLiveSurface() {
+    const host = location.hostname;
+    if (!isCatalogSurface(host)) return false;
+    if (providerForHost(host) !== 'search') return true;
+    return !!allowlistFor(host) && !isUnscreenedSurface(host) && isScreenedPath(host, location.pathname + location.search);
+  }
+  function mayPreview() {
+    return highlightOn && configArrived && dataSharingAllowed && !lockeNotSetUp && !distrusted &&
+      workerPort !== null && isLiveSurface();
+  }
+  function settleLive(callId, reply) {
+    const answer = liveCalls[callId];
+    if (!answer) return;
+    delete liveCalls[callId];
+    answer(isArray(reply.spans) ? { spans: reply.spans } : { code: String(reply.code || 'preview-failed') });
+  }
+  function askLive(text, answer) {
+    try {
+      if (!mayPreview()) { answer({ refused: true }); return; }
+      if (ObjKeys(pending).length > 0) { answer({ code: 'preview-busy' }); return; }
+      const callId = nextCallId++;
+      liveCalls[callId] = answer;
+      setTimeout(() => settleLive(callId, { code: 'preview-timeout' }), LIVE_TIMEOUT_MS);
+      portSend(workerPort, { type: LIVE_PREVIEW, callId, text: String(text) });
+    } catch { /* cosmetic only */ }
+  }
+  try {
+    if (topFrame && typeof startLiveFn === 'function' && isAiHost(location.hostname)) startLiveFn(askLive);
+  } catch { /* cosmetic only */ }
 
   function applyConfig(config) {
     // `config` came through `scrub`: own properties only, no prototype.

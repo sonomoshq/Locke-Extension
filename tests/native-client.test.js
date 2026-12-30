@@ -86,3 +86,30 @@ test('a protocol mismatch is actionable without claiming a connection or screeni
   assert.equal(copy.connection, 'update');
   assert.match(copy.text, /Update Locke/);
 });
+
+// ── text being typed ────────────────────────────────────────────────
+
+test('preview: questions share one port and are matched by callId', async () => {
+  const { previewText } = await import('../shared/native-client.js');
+  const before = ports.length;
+  const a = previewText('one'), port = ports.at(-1), idA = port.payload.callId;
+  const b = previewText('two'), idB = port.payload.callId;
+  assert.equal(ports.length, before + 1);
+  assert.deepEqual(port.payload, { type: 'preview', callId: idB, text: 'two' });
+  port.reply({ type: 'preview', callId: idB, spans: [[0, 3, '[Name#a1b2]']] });
+  port.reply({ type: 'error', callId: idA, code: 'preview-too-large' });
+  assert.deepEqual(await b, [[0, 3, '[Name#a1b2]']]);
+  await assert.rejects(a, /preview-too-large/);
+  assert.equal(port.closed, undefined);
+
+  // The host goes away: what waits fails, and the next question opens a new port.
+  const c = previewText('three');
+  port.crash();
+  await assert.rejects(c, /preview-unavailable/);
+  const d = previewText('four');
+  assert.equal(ports.length, before + 2);
+  // An older host cannot say which call it refuses.
+  ports.at(-1).reply({ type: 'error', code: 'bad-request' });
+  await assert.rejects(d, /preview-unsupported/);
+  assert.equal(ports.at(-1).closed, true);
+});

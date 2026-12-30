@@ -40,6 +40,7 @@
   const CAPTURE = 'SONOMOS_CAPTURE';
   const VERDICT = 'SONOMOS_VERDICT';
   const CONFIG = 'SONOMOS_CONFIG';
+  const PREVIEW = 'SONOMOS_PREVIEW';
   const PORT_OFFER = 'SONOMOS_PORT_OFFER';
   const PORT_BOUND = 'SONOMOS_BOUND';
   const PORT_GIVE_UP = 'SONOMOS_GIVE_UP';
@@ -228,6 +229,22 @@
     });
   }
 
+  // Highlighting while the person types: where are the sensitive values in this
+  // unsent text? Display only; any failure is "no highlight". Off in the copies
+  // that ask for consent first (Firefox, Edge Add-ons): the choice made there
+  // names requests that are sent, not text still being typed.
+  function relayPreview(port, data) {
+    if (typeof data.callId !== 'number' || typeof data.text !== 'string') return;
+    const reply = (answer) => {
+      try {
+        port.postMessage({ type: PREVIEW, callId: data.callId,
+          ...(Array.isArray(answer?.spans) ? { spans: answer.spans } : { code: answer?.code || 'preview-failed' }) });
+      } catch { /* page gone */ }
+    };
+    if (requiresConsent) { reply({ code: 'preview-unsupported' }); return; }
+    try { askWorker({ type: 'preview', text: data.text }).then(reply, () => reply(null)); } catch { reply(null); }
+  }
+
   // One message from the shim, received on the private port `port` (never on
   // `window`: a page can post there, so nothing on it is trusted or read).
   function handleShimMessage(port, data) {
@@ -241,6 +258,7 @@
       } catch { /* nothing to tell */ }
       return;
     }
+    if (data && data.type === PREVIEW) { relayPreview(port, data); return; }
     if (!data || data.type !== CAPTURE || typeof data.callId !== 'number' ||
         typeof data.requestB64 !== 'string') return;
 

@@ -92,8 +92,8 @@ const screenedBody = (raw) => raw.slice(raw.indexOf('\r\n\r\n') + 4);
 
 test('A1 entry points not reachable from the page global after load', () => {
   const w = makeWorld(allow);
-  const s = vm.runInContext('[typeof __lockeShowSwap, typeof __lockeMarkAiPage, typeof __lockeSetHighlight, typeof __lockeDiffBodies, typeof __lockeResolveSwaps]', w.sandbox);
-  assert.deepEqual([...s], ['undefined', 'undefined', 'undefined', 'undefined', 'undefined']);
+  const s = vm.runInContext('[typeof __lockeShowSwap, typeof __lockeMarkAiPage, typeof __lockeSetHighlight, typeof __lockeDiffBodies, typeof __lockeResolveSwaps, typeof __lockeLive]', w.sandbox);
+  assert.deepEqual([...s], ['undefined', 'undefined', 'undefined', 'undefined', 'undefined', 'undefined']);
 });
 
 test('A2 no page getter runs between the call and the release; the page buffer is never re-read', async () => {

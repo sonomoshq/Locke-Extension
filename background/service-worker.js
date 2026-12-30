@@ -1,6 +1,6 @@
 // Copyright © 2026 Sonomos, Inc. All rights reserved.
 import { ext, isSafari } from '../shared/browser.js';
-import { nativeRequest } from '../shared/native-client.js';
+import { nativeRequest, previewText } from '../shared/native-client.js';
 import { consentIsCurrent, DATA_CONSENT_REQUIRED, isEdgeAddonsCopy, isFirefox, requiresDataConsent, onDataConsentChanged, readDataConsent, showDataConsentIfNeeded } from '../shared/data-consent.js';
 import { detectBrowser, liveBrowserName } from '../shared/browser-info.js';
 import { createExtensionLive } from '../shared/extension-live.js';
@@ -1423,6 +1423,15 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
         noteScreening(evidenceFromRelayFailure('capture-error'), null);
         sendResponse({ ok: false, code: 'capture-error' });
       });
+    return true;
+  }
+  // Text being typed, to be highlighted. Not a capture: no evidence, no tally,
+  // no audit entry, and a failure says nothing about screening.
+  if (message?.type === MSG.PREVIEW && typeof message.text === 'string') {
+    previewText(message.text).then(
+      (spans) => sendResponse({ ok: true, spans }),
+      (e) => sendResponse({ ok: false, code: clip(e?.message) || 'preview-failed' })
+    );
     return true;
   }
   // A top-level navigation whose URL carries a prompt (Google AI Mode from

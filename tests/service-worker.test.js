@@ -1671,3 +1671,20 @@ test('service-worker: a fresh install says justInstalled for a while, and only t
     delete store.local.freshInstallAt;
   }
 });
+
+// ── text being typed ───────────────────────────────────────────────
+
+test('service-worker: typed text is relayed for highlighting and leaves no trace', async () => {
+  const text = 'ssn 123-45-6789';
+  nativeHandler = (p) => (p.type === 'preview' ? { type: 'preview', callId: p.callId, spans: [[4, 15, '[SSN#a1b2]']] } : HANG);
+  const before = JSON.stringify(store);
+  const { value, lines } = await captureConsole(() => deliver({ type: 'preview', text }, TRUSTED));
+  assert.deepEqual(value, { ok: true, spans: [[4, 15, '[SSN#a1b2]']] });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(JSON.stringify(store), before, 'no evidence, tally or audit entry');
+  assert.ok(!lines.join().includes('123-45'));
+
+  nativeHandler = (p) => ({ type: 'error', callId: p.callId, code: 'preview-unavailable' });
+  assert.deepEqual(await deliver({ type: 'preview', text }, TRUSTED), { ok: false, code: 'preview-unavailable' });
+  assert.equal(await deliver({ type: 'preview', text }, { id: 'some-other-extension' }), NO_ANSWER);
+});

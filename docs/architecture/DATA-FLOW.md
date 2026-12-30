@@ -110,9 +110,28 @@ and the app starts the same native messaging host
 | `shim.js` page-world | yes | Holds the outbound request; synthesizes method, destination, path/query, page-set headers and body/file bytes as base64. |
 | `content-script.js` → service worker | yes | Relays `requestB64` via `chrome.runtime.sendMessage` and returns the verdict. |
 | `service-worker.js` | yes (passes through) | Relays `requestB64` to the native host. Never logs bodies — only the receipt metadata and shape-only audit events. |
+| Highlighting while typing | yes (unsent text) | See "Text that has not been sent" below. |
 | Native messaging host | yes | Receives the base64 request, optional provider ID and `coverage` hint for the desktop app. Host implementation and retention are outside this repository. |
 | Locke desktop app | yes | Classification, then parse + scan + redaction, happen here — never in the extension. A request classified not-AI is answered `allow` without being scanned. |
 | Page → LLM provider | yes | Only after an `allow` (as held) or `redact` (the app's rebuilt body, as bytes). Blocked requests never leave. |
+
+## Text that has not been sent
+
+On a catalog AI site, after a pause in typing, `swap-highlight.js` asks where
+the sensitive values are in the message box, up to about 4,000 characters at a
+time: shim → private port → content script → service worker
+(`previewText`) → native host (`{ type: "preview", callId, text }`) → the
+desktop app's detection engine. The answer is `[start, end, placeholder]`
+positions, and it is used for painting only. It never holds, changes or
+releases a request, and it is not evidence that screening works.
+
+It starts only on a person's own typing, pasting or dropping in an editable box
+or `<textarea>`, never in an `<input>`. Nothing is asked before the settings
+arrive, when Locke was never set up, when highlighting is off, on a site the
+user or admin switched off, on ordinary search pages, or in a browser copy
+that requires data-sharing consent (its disclosure covers sent requests only).
+Answers are held in the page's memory while the text is in the box. The
+extension stores, counts and logs nothing for it.
 
 ## Local processing and remote destinations
 

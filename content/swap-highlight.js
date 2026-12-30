@@ -12,6 +12,9 @@
 // no wrapper elements, so React / ProseMirror trees are never restructured.
 // The one mutation is the swap itself (Text.replaceData on the matched span).
 //
+// While the person is still typing on an AI site, the same red and yellow show
+// in the message box (see "while typing"). That part only paints.
+//
 // Purely cosmetic and strictly best-effort: every path is try/caught and time-
 // boxed, and nothing here can change a verdict or what gets sent. The worst
 // case is "no highlight".
@@ -182,6 +185,8 @@
     sheet.replaceSync(
       `::highlight(${RED}){background-color:rgba(239,68,68,.35);text-decoration:underline wavy rgb(220,38,38);}` +
       `::highlight(${YELLOW}){background-color:rgba(250,204,21,.45);text-decoration:underline wavy rgb(202,138,4);}` +
+      `::highlight(${LIVE_RED}){background-color:rgba(239,68,68,.35);text-decoration:underline wavy rgb(220,38,38);}` +
+      `::highlight(${LIVE_YELLOW}){background-color:rgba(250,204,21,.45);text-decoration:underline wavy rgb(202,138,4);}` +
       `::highlight(${GREEN}){background-color:rgba(34,197,94,.35);}`
     );
     document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
@@ -317,7 +322,7 @@
           position: 'fixed', left: q.left + 'px', top: q.top + 'px', minWidth: q.width + 'px',
           height: q.height + 'px', borderRadius: '2px', boxSizing: 'border-box',
           background: green ? 'rgb(220,252,231)' : isYellow(h.pair.to) ? 'rgba(250,204,21,.45)' : 'rgba(239,68,68,.35)',
-          borderBottom: green ? '0' : isYellow(h.pair.to) ? '2px wavy rgb(202,138,4)' : '2px wavy rgb(220,38,38)',
+          borderBottom: green ? '0' : isYellow(h.pair.to) ? '2px solid rgb(202,138,4)' : '2px solid rgb(220,38,38)',
           font: h.font, lineHeight: q.height + 'px',
           color: 'rgb(21,128,61)', whiteSpace: 'nowrap', overflow: 'hidden',
         });
@@ -617,8 +622,302 @@
     }, FIELD_CHECK_MS);
   }
 
+  // ---- while typing: the same colours before Send ---------------------------
+  //
+  // On an AI site, once the person types or pastes into the message box (a
+  // contenteditable or a <textarea>), its text goes to the desktop app in
+  // pieces through `ask` (content/shim.js askLive, over the private port) and
+  // the values that come back are painted red or yellow. Looking only: nothing
+  // here writes in the box, and what is sent is still held and screened as
+  // always, whatever was or was not painted. No answer means no paint.
+  //
+  // Answers are kept only for text still in the box, in memory; an empty box
+  // forgets them all.
+  const LIVE_RED = 'locke-live';
+  const LIVE_YELLOW = 'locke-live-yellow';
+  const LIVE_PAUSE_MS = 350;       // typing must stop this long before a check
+  const LIVE_MAX_WAIT_MS = 1500;   // but someone who never stops still gets one
+  const LIVE_PIECE_MIN = 1200;     // a piece ends at the first line end after this
+  const LIVE_PIECE_MAX = 4000;
+  const LIVE_MAX_TEXT = 60_000;    // a pasted book is not highlighted
+  const LIVE_MAX_KNOWN = 200;
+  const LIVE_RETRY_MS = 15_000;    // after a failure, doubling up to the next
+  const LIVE_RETRY_MAX_MS = 300_000;
+  const LIVE_UNSUPPORTED_MS = 600_000; // the installed desktop app is too old
+  const BLOCK = /^(?:P|DIV|LI|UL|OL|PRE|BLOCKQUOTE|H[1-6]|TABLE|TR|TD|TH|SECTION|ARTICLE)$/;
+
+  const live = { ask: null, box: null, observer: null, answers: objCreate(null), known: [], asking: false,
+    timer: 0, firstEdit: 0, notBefore: 0, retryMs: LIVE_RETRY_MS, painting: 0, layer: null, boxKey: '', poll: 0, held: 0 };
+
+  // The box's text, with where each text node of an editor starts in it.
+  function readBox(el) {
+    if (el.tagName === 'TEXTAREA') return { text: String(el.value || ''), nodes: null };
+    let text = '';
+    const nodes = [];
+    const walk = (node) => {
+      for (let c = node.firstChild; c && text.length <= LIVE_MAX_TEXT; c = c.nextSibling) {
+        if (c.nodeType === 3) { put(nodes, { node: c, at: text.length }); text += c.data; continue; }
+        if (c.nodeType !== 1) continue;
+        if (c.tagName === 'BR') { text += '\n'; continue; }
+        if (c.getAttribute('contenteditable') === 'false') { text += ' '; continue; }
+        const block = BLOCK.test(c.tagName);
+        if (block && text && text[text.length - 1] !== '\n') text += '\n';
+        walk(c);
+        if (block && text && text[text.length - 1] !== '\n') text += '\n';
+      }
+    };
+    walk(el);
+    return { text, nodes };
+  }
+
+  // Cut at line ends, so an edit re-checks its own piece and not the rest.
+  function piecesOf(text) {
+    const out = [];
+    for (let at = 0; at < text.length;) {
+      let end = text.length;
+      if (end - at > LIVE_PIECE_MIN) {
+        const line = indexOf(text, '\n', at + LIVE_PIECE_MIN);
+        if (line !== -1) end = line + 1;
+        if (end - at > LIVE_PIECE_MAX) {
+          end = at + LIVE_PIECE_MAX;
+          const space = text.lastIndexOf(' ', end);
+          if (space > at + LIVE_PIECE_MIN) end = space + 1;
+        }
+      }
+      put(out, { at, text: slice(text, at, end) });
+      at = end;
+    }
+    return out;
+  }
+
+  // A piece not checked yet still shows the values already found, so an edit
+  // does not blink every colour off until the next answer.
+  function knownIn(text) {
+    const out = [];
+    for (let i = 0; i < live.known.length; i++) {
+      const { from, to } = live.known[i];
+      for (let at = indexOf(text, from); at !== -1; at = indexOf(text, from, at + from.length)) {
+        if (isWord(text[at - 1]) && isWord(from[0])) continue;
+        if (isWord(text[at + from.length]) && isWord(from[from.length - 1])) continue;
+        put(out, { start: at, end: at + from.length, to });
+      }
+    }
+    return out;
+  }
+
+  // The shim's answer, kept only where it fits the text it is about.
+  function checkedSpans(spans, text) {
+    const out = [];
+    for (let i = 0; i < (isArray(spans) ? spans.length : 0); i++) {
+      const s = spans[i];
+      if (!isArray(s) || !(s[0] >= 0 && s[1] > s[0] && s[1] <= text.length) || !typeOf(s[2])) continue;
+      put(out, { start: s[0], end: s[1], to: s[2] });
+    }
+    return out;
+  }
+
+  function clearLive() {
+    try { CSS.highlights.delete(LIVE_RED); CSS.highlights.delete(LIVE_YELLOW); } catch { /* cosmetic only */ }
+    live.layer?.remove();
+    live.layer = null;
+    live.boxKey = '';
+  }
+  function forgetLive() {
+    clearLive();
+    clearTimeout(live.timer);
+    clearInterval(live.poll);
+    live.timer = live.poll = live.firstEdit = 0;
+    live.answers = objCreate(null);
+    live.known = [];
+  }
+
+  // Two places in the box's text → a Range (a value may cross text nodes).
+  function liveRange(nodes, start, end) {
+    let a = null, b = null;
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i], stop = n.at + n.node.data.length;
+      if (!a && start >= n.at && start < stop) a = n;
+      if (end > n.at && end <= stop) { b = n; break; }
+    }
+    if (!a || !b) return null;
+    const r = document.createRange();
+    r.setStart(a.node, start - a.at);
+    r.setEnd(b.node, end - b.at);
+    return r;
+  }
+
+  function paintLive() {
+    const el = live.box;
+    if (off || live.held || !el) return;
+    if (!el.isConnected) { forgetLive(); return; }
+    const { text, nodes } = readBox(el);
+    if (!text.trim() || text.length > LIVE_MAX_TEXT) { forgetLive(); return; }
+    const answers = objCreate(null), found = [];
+    const pieces = piecesOf(text);
+    for (let i = 0; i < pieces.length; i++) {
+      const p = pieces[i];
+      if (live.answers[p.text]) answers[p.text] = live.answers[p.text];
+      const spans = live.answers[p.text] || knownIn(p.text);
+      for (let j = 0; j < spans.length; j++) {
+        put(found, { start: p.at + spans[j].start, end: p.at + spans[j].end, to: spans[j].to });
+      }
+    }
+    live.answers = answers;
+    if (!nodes) { paintLiveField(el, text, found); return; }
+    const red = [], yellow = [];
+    for (let i = 0; i < found.length; i++) {
+      const r = liveRange(nodes, found[i].start, found[i].end);
+      if (r) put(isYellow(found[i].to) ? yellow : red, r);
+    }
+    if (yellow.length) CSS.highlights.set(LIVE_YELLOW, new Highlight(...yellow)); else CSS.highlights.delete(LIVE_YELLOW);
+    if (red.length) CSS.highlights.set(LIVE_RED, new Highlight(...red)); else CSS.highlights.delete(LIVE_RED);
+  }
+
+  // A <textarea> has no text nodes to paint, so it gets the tinted boxes, and
+  // they are redrawn when it moves, scrolls or changes.
+  function paintLiveField(el, text, found) {
+    const r = el.getBoundingClientRect();
+    const hidden = r.width <= 0 || r.height <= 0 || underDialog(el, r);
+    const hits = [];
+    for (let i = 0; !hidden && i < found.length; i++) {
+      const rects = fieldRects(el, found[i].start, found[i].end - found[i].start);
+      if (rects.length) put(hits, { rects, pair: { to: found[i].to }, font: '' });
+    }
+    const next = hits.length ? paintBoxes(hits, false) : null;
+    live.layer?.remove();
+    live.layer = next;
+    live.boxKey = fieldKey(el);
+    if (!live.poll) live.poll = setInterval(watchLiveField, FIELD_CHECK_MS);
+  }
+  // Our layer sits above everything: never paint over a dialog the page opened.
+  function underDialog(el, r) {
+    const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    const dialog = top?.closest?.('dialog,[role="dialog"],[aria-modal="true"]');
+    return !!dialog && !dialog.contains(el);
+  }
+  const fieldKey = (el) => {
+    const r = el.getBoundingClientRect();
+    return `${underDialog(el, r)}|${r.left}|${r.top}|${r.width}|${r.height}|${el.scrollTop}|${el.scrollLeft}|${el.value}`;
+  };
+  function watchLiveField() {
+    try {
+      const el = live.box;
+      if (!el || el.tagName !== 'TEXTAREA') { clearInterval(live.poll); live.poll = 0; return; }
+      if (live.held) return;
+      if (el.isConnected && fieldKey(el) === live.boxKey) return;
+      const typed = !live.boxKey.endsWith(`|${el.value}`);
+      paintLive();
+      if (typed && live.poll) scheduleLive();
+    } catch { /* cosmetic only */ }
+  }
+
+  function onLiveEdit() {
+    if (off) return;
+    if (!live.painting) {
+      live.painting = setTimeout(() => {
+        live.painting = 0;
+        try { paintLive(); } catch { /* cosmetic only */ }
+      }, 30);
+    }
+    scheduleLive();
+  }
+
+  function scheduleLive() {
+    const now = performance.now();
+    if (!live.firstEdit) live.firstEdit = now;
+    const at = Math.max(live.notBefore, Math.min(now + LIVE_PAUSE_MS, live.firstEdit + LIVE_MAX_WAIT_MS));
+    clearTimeout(live.timer);
+    live.timer = setTimeout(() => {
+      live.timer = 0;
+      try { checkLive(); } catch { /* cosmetic only */ }
+    }, Math.max(0, at - now));
+  }
+
+  // One piece at a time, and never more than half the time: a slow computer
+  // spends as long resting as it did checking.
+  function checkLive() {
+    if (off || live.asking || !live.box?.isConnected) return;
+    if (live.held) { scheduleLive(); return; }
+    live.firstEdit = 0;
+    const { text } = readBox(live.box);
+    if (!text.trim() || text.length > LIVE_MAX_TEXT) return;
+    const pieces = piecesOf(text);
+    let piece = null;
+    for (let i = 0; i < pieces.length && !piece; i++) {
+      if (pieces[i].text.trim() && !live.answers[pieces[i].text]) piece = pieces[i];
+    }
+    if (!piece) return;
+    const asked = performance.now();
+    live.asking = true;
+    live.ask(piece.text, (answer) => {
+      live.asking = false;
+      try {
+        const now = performance.now();
+        if (answer?.refused) { forgetLive(); return; }   // not here, or not now
+        if (!answer?.spans) {
+          if (answer?.code === 'preview-busy') { live.notBefore = now + 1000; scheduleLive(); return; }
+          live.notBefore = now + (answer?.code === 'preview-unsupported' ? LIVE_UNSUPPORTED_MS : live.retryMs);
+          live.retryMs = Math.min(live.retryMs * 2, LIVE_RETRY_MAX_MS);
+          return;
+        }
+        live.retryMs = LIVE_RETRY_MS;
+        live.notBefore = now + (now - asked);
+        // Sent or cleared while we waited: nothing to paint, nothing to keep.
+        if (off || !live.box?.isConnected || !readBox(live.box).text.trim()) return;
+        const spans = checkedSpans(answer.spans, piece.text);
+        live.answers[piece.text] = spans;
+        for (let i = 0; i < spans.length; i++) learn(slice(piece.text, spans[i].start, spans[i].end), spans[i].to);
+        paintLive();
+        scheduleLive();
+      } catch { /* cosmetic only */ }
+    });
+  }
+  function learn(from, to) {
+    if (from.length < 2 || live.known.length >= LIVE_MAX_KNOWN) return;
+    for (let i = 0; i < live.known.length; i++) if (live.known[i].from === from) return;
+    put(live.known, { from, to });
+  }
+
+  // The message box an event happened in: the whole editor, not the paragraph.
+  function boxOf(event) {
+    let el = event.target;
+    if (el?.nodeType === 3) el = el.parentElement;
+    if (!el || el.nodeType !== 1) return null;
+    if (el.tagName === 'TEXTAREA') return el;
+    if (el.tagName === 'INPUT' || !el.isContentEditable) return null;
+    while (el.parentElement?.isContentEditable) el = el.parentElement;
+    return el;
+  }
+
+  function startLive(ask) {
+    if (live.ask || !supported()) return;
+    live.ask = ask;
+    const onType = (event) => {
+      try {
+        if (off || event.isTrusted !== true) return; // the page's own events are not a person typing
+        const el = boxOf(event);
+        if (!el) return;
+        if (el !== live.box) {
+          forgetLive();
+          live.observer?.disconnect();
+          live.box = el;
+          if (el.tagName !== 'TEXTAREA') {
+            live.observer = live.observer || new MutationObserver(onLiveEdit);
+            live.observer.observe(el, { childList: true, subtree: true, characterData: true });
+          }
+        }
+        ensureStyle();
+        onLiveEdit();
+      } catch { /* cosmetic only */ }
+    };
+    addEventListener('input', onType, true);
+    addEventListener('paste', onType, true);
+    addEventListener('drop', onType, true);
+  }
+
   // `done` tells the shim the show is over; it does not await our promise.
   async function showSwap(origBytes, newBytes, heldAt, guardSwaps, done) {
+    let held = false;
     try {
       if (off || !supported()) return;
       // The guard's positions when it sent them; our own diff otherwise.
@@ -639,6 +938,9 @@
       try { fields = findFieldHits(pairs); } catch { /* cosmetic only */ }
       if (!hits.length && !fields.length) { releaseGreen(pairs); return; }
       debugHits(hits, fields);
+      live.held++; // the show paints these values itself
+      held = true;
+      clearLive();
       if (hits.length) {
         const red = [], yellow = [];
         for (let i = 0; i < hits.length; i++) {
@@ -674,6 +976,7 @@
       try { CSS.highlights.delete(RED); CSS.highlights.delete(YELLOW); } catch { /* cosmetic only */ }
       try { document.querySelectorAll('[data-locke-badges],[data-locke-fields]').forEach((n) => n.remove()); } catch { /* cosmetic only */ }
     } finally {
+      if (held && --live.held === 0 && live.box) onLiveEdit();
       if (typeof done === 'function') done();
     }
   }
@@ -688,6 +991,7 @@
     value: () => { try { if (supported() && window.top === window.self && document.body) { ensureStyle(); watchPlaceholders(); } } catch { /* cosmetic only */ } },
     configurable: true,
   });
+  Object.defineProperty(globalThis, '__lockeLive', { value: startLive, configurable: true });
   // Off takes everything drawn down at once and forgets the values it would
   // have swapped again; text already swapped stays until the page redraws it.
   Object.defineProperty(globalThis, '__lockeSetHighlight', {
@@ -696,8 +1000,10 @@
       try {
         if (!off) { repaint?.(); return; }
         pinned.length = 0;
+        forgetLive();
         if (!supported()) return;
         CSS.highlights.delete(RED);
+        CSS.highlights.delete(YELLOW);
         CSS.highlights.delete(GREEN);
         document.querySelectorAll('[data-locke-badges],[data-locke-fields]').forEach((n) => n.remove());
       } catch { /* cosmetic only */ }
