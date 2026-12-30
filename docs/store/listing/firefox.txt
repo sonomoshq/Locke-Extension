@@ -1,13 +1,13 @@
 The Privacy Layer for AI.
 
-LOCKE hides private details in your messages before they reach AI chats like ChatGPT, Claude and Gemini.
+Locke hides private details in your messages before they reach AI chats like ChatGPT, Claude and Gemini.
 
 You type: Email Maria Lopez about the charge on 4111 1111 1111 1111.
 AI sees: Email [Name] about the charge on [Card number].
 
-**You need the LOCKE app**
+**You need the app**
 
-This extension can't protect you on its own. The app finds and hides your private details. The extension connects it to your browser.
+This extension can't protect you without the Locke app. The app finds and hides your private details. The extension connects it to your browser.
 
 Get the app at https://sonomos.ai/downloads/. It's free for individuals and runs on Windows and Linux.
 

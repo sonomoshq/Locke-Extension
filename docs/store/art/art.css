@@ -28,12 +28,12 @@ iframe, img { display: block; border: 0; }
 h1 { font-weight: 700; letter-spacing: -0.045em; line-height: 1.04; }
 .sub { font-weight: 500; letter-spacing: -0.015em; line-height: 1.4; }
 .mid { left: 0; right: 0; text-align: center; }
-/* The name, set as SONOMOS is on sonomos.ai. The tracking is taken off the end. */
-.brand { display: flex; align-items: center; gap: .42em; font: 700 32px/1.15 Jost; letter-spacing: .1em; white-space: nowrap; }
+/* The name, set as SONOMOS is on sonomos.ai. The logo is exactly as tall as the
+   L (--l; Jost's capitals are .7 of its size), as in the app and the popup. The tracking is taken off the end. */
+.brand { --l: 24px; display: flex; align-items: baseline; gap: .3em; font: 700 calc(var(--l) / .7)/1.15 Jost; letter-spacing: .1em; white-space: nowrap; }
 .brand span { margin-right: -.1em; }
 .brand.mid { justify-content: center; }
-.brand svg { height: 1.28em; }
-.caps { letter-spacing: -0.02em; }
+.brand svg { height: var(--l); }
 
 /* A chat box, as on sonomos.ai. */
 .box { background: #fff; color: var(--ink); border-radius: 26px; box-shadow: 0 0 0 1px rgb(6 40 27 / .1), 0 24px 48px -32px rgb(4 40 26 / .55); }

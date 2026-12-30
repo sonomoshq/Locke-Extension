@@ -24,11 +24,11 @@ const SHOTS = {
     ${BRAND('top:46px', undefined, 'mid')}
     <h1 class="mid" style="top:124px;font-size:92px">The Privacy Layer<br>for AI</h1>
     ${CHAT(200, 392, 880, 1)}
-    <p class="mid sub" style="bottom:52px;font-size:28px;font-weight:600;color:#0a2f20">Needs the LOCKE app</p>`],
+    <p class="mid sub" style="bottom:52px;font-size:28px;font-weight:600;color:#0a2f20">Needs the Locke app</p>`],
 
   // 2. The app comes first. The popup says so itself.
   app: [1280, 800, 'day', '', () => `
-    <h1 style="left:86px;top:${safari ? 262 : 250}px;font-size:84px">First, get the<br><span class="caps">LOCKE</span> app</h1>
+    <h1 style="left:86px;top:${safari ? 262 : 250}px;font-size:84px">First, get the<br>Locke app</h1>
     <p class="sub" style="left:90px;top:${safari ? 464 : 452}px;font-size:28px;color:var(--mute)">${safari ? 'This extension comes with it.' : 'This extension can’t work without it.<br>For Windows and Linux, at sonomos.ai'}</p>
     <div class="pop" style="left:682px;top:94px;width:320px;height:382px;transform:scale(1.6)"><iframe src="/popup/popup.html?art=${safari ? 'closed' : 'new'}" width="320" height="416"></iframe></div>`],
 
@@ -47,14 +47,14 @@ const SHOTS = {
 
   // The small tile, often seen at half this size.
   tile: [440, 280, 'dawn', '--top:196px;--k:.5;--r:620px', () => `
-    ${BRAND('top:70px;font-size:66px', undefined, 'mid')}
+    ${BRAND('top:68px;--l:52px', undefined, 'mid')}
     <p class="mid sub" style="top:166px;font-size:25px">The Privacy Layer for AI</p>`],
 
   // The wide tile.
   wide: [1400, 560, 'dawn', '--top:440px;--k:.9;--r:2100px', () => `
     ${BRAND('left:80px;top:70px')}
     <h1 style="left:77px;top:182px;font-size:88px">The Privacy<br>Layer for AI</h1>
-    <p class="sub" style="left:80px;top:390px;font-size:28px">Needs the LOCKE app</p>
+    <p class="sub" style="left:80px;top:390px;font-size:28px">Needs the Locke app</p>
     ${CHAT(680, 148, 640, .95)}`],
 
   // Listing icons.
