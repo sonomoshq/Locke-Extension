@@ -8,6 +8,11 @@ strict SemVer.
 
 ## [Unreleased]
 
+**Changed — the wordmark is LOCKE**
+- Beside the logo, at the top of the popup and of every page of the extension,
+  the name is in capitals, in the lettering of SONOMOS, with the logo exactly as
+  tall as the L. In sentences it is still Locke.
+
 **Changed — plain store descriptions**
 - The short description in the manifest and the text for each store
   (`docs/store/listing/`) are rewritten in plain words. They say that the

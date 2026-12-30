@@ -2,7 +2,7 @@
 /* Store pictures. Flat, and made of what sonomos.ai and the app are made of:
    the site's horizon and headline face, the app's white cards and greens. */
 @font-face { font-family: Schibsted; src: url(schibsted-grotesk.woff2); font-weight: 400 900; }
-@font-face { font-family: Jost; src: url(jost.woff2); font-weight: 100 900; }
+@font-face { font-family: Jost; src: url(/shared/fonts/jost-locke.woff2); font-weight: 700; }
 :root { --ink: #14181a; --mute: #5f676b; --line: #e2e5e3; --canvas: #f3f5f4; --green: #0c7146; --mark: #b9ecca; }
 * { box-sizing: border-box; margin: 0; }
 html, body { overflow: hidden; }

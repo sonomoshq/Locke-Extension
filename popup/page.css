@@ -8,7 +8,7 @@ body { min-height: 100vh; padding: 24px; }
 body:has(> .panel) { display: grid; place-items: center; }
 .panel { width: min(440px, 100%); padding-bottom: 6vh; }
 .panel .brand { padding: 0 8px 16px; }
-.brand b, .brand .logo { font-size: 21px; }
+.brand { --l: 15px; }
 .brand span { font-size: 14.5px; }
 .panel .card { padding: 34px 32px 32px; border-radius: 18px; }
 .panel h1 { font-size: 34px; }
