@@ -230,20 +230,37 @@ policy sources, implemented controls and remaining browser verification.
 
 ## Required assets checklist
 
-`scripts/preflight.mjs::checkAssets` warns (it does not fail) when any of
-the three image files below is missing, so drop them at exactly these paths
-— the check is path-literal:
+Every picture is in `docs/store/assets/`, at the size the store asks for,
+drawn by [`art/render.mjs`](art/README.md).
+`scripts/preflight.mjs::checkAssets` warns (it does not fail) when a required
+one is missing.
 
-- [ ] **[HUMAN]** `docs/store/assets/screenshot-1280x800-1.png` — at least
-      one 1280x800 screenshot; all three stores accept this size, CWS allows
-      up to 5. Suggested shots: popup Connected state, popup Disconnected state,
-      desktop app showing the extension connected.
-- [ ] **[HUMAN]** `docs/store/assets/promo-tile-440x280.png` — Chrome Web
-      Store small promo tile.
-- [x] `docs/store/assets/edge-logo-300x300.png` — Edge Add-ons
-      requires a 300x300 store logo per listing language. Downscaled from
-      `docs/store/assets/store-listing-logo.png` (1254 px, the Locke mark),
-      which is also the source for the Chrome Web Store listing logo.
+| | Chrome | Edge | Firefox | Safari |
+|---|---|---|---|---|
+| Icon, in `icons/` | `chrome-128.png` | `edge-300.png` | `firefox-128.png` | `safari-1024.png` |
+| Screenshots 1 to 4, in order | `chrome-edge-firefox/` | `chrome-edge-firefox/` | `chrome-edge-firefox/` | `safari/` |
+| Promo tiles, small and large | `chrome-edge-firefox/promo-*` | `chrome-edge-firefox/promo-*` | not used | not used |
+
+`store-listing-logo.png` (1254 px, the Sonomos traffic light) is for anywhere
+else that wants a large logo.
+
+Captions, for the stores that take them (Firefox does):
+
+1. Hide your secrets from AI. Locke replaces names, card numbers and other
+   private details in your message.
+2. You need both: the Locke app on your computer, and this extension in your
+   browser.
+3. Locke catches your message, hides what is private, and sends the rest.
+4. The extension shows how many private details were masked.
+
+- [ ] **[HUMAN]** Upload screenshot 4 **with the next version, not before**. It
+      shows the popup in this repository; version 2.2.0, the one people can
+      install today, still has the old popup. The rest can go up now.
+- [ ] **[HUMAN]** Replace the listing icon on Edge and Firefox. Checked on
+      2026-12-30, both still showed the Locke padlock. This can be done now.
+- [ ] **[HUMAN]** Safari has no store of its own. Its pictures are for a Mac App
+      Store listing or a launch page, and wait for Locke on the Mac
+      (`safari/README.md`).
 - [x] Icons: shipped in the zip (`icons/icon-128.png` satisfies every
       store's listing-icon requirement). `scripts/package.mjs` stages every
       `icons/*.png` into both artifacts; the SVG design sources are
@@ -260,12 +277,11 @@ the three image files below is missing, so drop them at exactly these paths
       first-publish in Partner Center, because the Update API can update a
       product but can never create one.
 
-> **Screenshots must come from a real running browser.** The shipped
-> extension injects no page UI at all — its only surfaces are the toolbar
-> badge and the popup, so a screenshot showing anything else is a
-> misleading-imagery rejection under Chrome Web Store policy, and a
-> rejection costs a full review cycle at every store you sent it to.
-
+> **Screenshots must show what the extension really does.** Its own surfaces
+> are the toolbar icon, the popup, its setup pages, and the red, yellow and
+> green marks in a chat. Inventing any other is a misleading-imagery rejection
+> under Chrome Web Store policy, and a rejection costs a full review cycle at
+> every store it was sent to. At least one screenshot shows the real popup.
 
 ## Submission runbook
 
@@ -280,7 +296,7 @@ the three image files below is missing, so drop them at exactly these paths
    Partner Center. Upload `…-firefox.zip` to AMO.
 4. Paste the copy above into each listing; answer the privacy/permission
    questions from the sections above.
-5. **[HUMAN]** Attach screenshots and the CWS promo tile.
+5. **[HUMAN]** Attach that store's pictures (the table above).
 
 Do not zip the repo by hand. `scripts/zip.mjs` exists because PowerShell's
 `Compress-Archive` writes backslash entry names, which violates §4.4.17.1 of

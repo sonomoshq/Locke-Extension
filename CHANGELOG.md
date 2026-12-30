@@ -8,6 +8,12 @@ strict SemVer.
 
 ## [Unreleased]
 
+**Added — new store pictures**
+- Four simple screenshots, promo tiles and icons for Chrome, Edge, Firefox and
+  Safari, in `docs/store/assets/`. They carry only the Sonomos traffic light and
+  say that the extension needs the Locke app. `docs/store/art/render.mjs` draws
+  them.
+
 **Changed — the extension looks like the Locke app**
 - The popup, the setup and data-sharing pages and the "checking this search"
   page share the app's colours, typeface and buttons, in light and dark. The
