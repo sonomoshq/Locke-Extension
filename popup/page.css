@@ -16,7 +16,7 @@ body:has(> .panel) { display: flex; }
   border-radius: 18px;
   text-align: center;
 }
-.panel h1 { font-size: 40px; }
+.panel h1 { font-size: 37px; }
 .panel .sub { margin-top: 12px; font-size: 17px; }
 .panel .link { margin-bottom: 34px; }
 .panel .tile { width: 84px; height: 84px; border-radius: 21px; }
