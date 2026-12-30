@@ -8,6 +8,29 @@ strict SemVer.
 
 ## [Unreleased]
 
+**Changed — the extension looks like the Locke app**
+- The popup, the setup and data-sharing pages and the "checking this search"
+  page share the app's colours, typeface and buttons, in light and dark. The
+  Geist typeface is in the package (`shared/fonts/`); nothing is downloaded.
+  The pages' content security policy gained `font-src 'self'` for it.
+- The popup says **Locke by Sonomos** and the connection at the top, then one
+  thing to know (this session's masked count, or what needs fixing) with one
+  button, then a short list of links. The notes about held messages while
+  disconnected are gone. **Get help** opens the support center and replaces
+  **Submit a ticket** and **Support center**.
+- On an AI site, the popup says whether that page is connected to Locke. If it
+  is not, for example because it was open before the extension started, a
+  **Reload** button fixes it. No new permission, and the page's address is
+  never read.
+- The data-sharing page's text is unchanged.
+- Highlights in a chat use the app's own red, yellow and green, with dark text
+  so they read on dark pages.
+
+- **A way back to Locke after installing.** When the Locke app is already on
+  the computer, a fresh install opens one tab that says Locke is in the browser,
+  with a button back to the app, which also comes forward by itself. It opens
+  once, and never on a browser managed by IT.
+
 - **Safari, in preparation (not released).** The extension now builds for
   Safari 18.4 and later, with the small Mac app extension that connects it to
   the Locke app (`safari/`). It reaches people only when the Mac app carries it.

@@ -361,17 +361,18 @@ test('service-worker: a fresh install with no app opens the "not connected" tab 
     await settle();
     assert.equal(opened.length, 1, 'no tab on update');
 
-    // Fresh install where the app is already there: disarmed, nothing opens.
+    // Fresh install where the app is already there: one tab, the way back to it.
     for (const k of keys) delete store.local[k];
-    nativeHandler = () => ({ type: 'receipt', receipt: { decision: 'allow' } });
+    nativeHandler = () => ({ type: 'status', connected: true, screening: 'available' });
     await registered.installed({ reason: 'install' }).catch(() => {});
     await settle();
-    await deliver(captureMsg, TRUSTED);
+    await deliver({ type: 'requestCheck' }, TRUSTED);
     await settle();
     nativeHandler = () => { throw new Error('Specified native messaging host not found.'); };
     await deliver(captureMsg, TRUSTED);
     await settle();
-    assert.equal(opened.length, 1, 'app present at install: no tab, even after it later goes missing');
+    assert.equal(opened.length, 2, 'app present at install: one tab, and no second when it later goes missing');
+    assert.match(opened[1], /popup\/added\.html$/);
 
     // IT-managed install with no app: nothing opens.
     for (const k of keys) delete store.local[k];
@@ -383,7 +384,19 @@ test('service-worker: a fresh install with no app opens the "not connected" tab 
       await deliver(captureMsg, TRUSTED);
       await settle();
     } finally { chrome.storage.managed.get = managedGet; }
-    assert.equal(opened.length, 1, 'no tab on a managed install');
+    assert.equal(opened.length, 2, 'no tab on a managed install');
+
+    // Nor on a managed install with the app there.
+    for (const k of keys) delete store.local[k];
+    chrome.storage.managed.get = async () => ({ debugLogging: false });
+    nativeHandler = () => ({ type: 'status', connected: true, screening: 'available' });
+    try {
+      await registered.installed({ reason: 'install' }).catch(() => {});
+      await settle();
+      await deliver({ type: 'requestCheck' }, TRUSTED);
+      await settle();
+    } finally { chrome.storage.managed.get = managedGet; }
+    assert.equal(opened.length, 2, 'no tab on a managed install that found the app');
   } finally {
     chrome.tabs = savedTabs;
     if (savedGetURL === undefined) delete chrome.runtime.getURL;

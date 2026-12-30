@@ -78,7 +78,7 @@ test('an undecodable-frame block proves it did not — it must not read as an an
   assert.equal(screening, SCREENING.UNAVAILABLE);
   const copy = copyFor({ status: STATUS.CONNECTED, error: null, screening });
   assert.equal(copy.connection, 'stuck');
-  assert.equal(copy.facts.items[0].text, 'AI messages are held');
+  assert.equal(copy.sign, 'off');
 });
 
 // ── THE FIX: blockCause first, string match as fallback ──

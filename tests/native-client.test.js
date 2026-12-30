@@ -84,5 +84,5 @@ test('a protocol mismatch is actionable without claiming a connection or screeni
   const { copyFor } = await import('../popup/copy.js');
   const copy = copyFor(state);
   assert.equal(copy.connection, 'update');
-  assert.match(copy.text, /Update Locke/);
+  assert.match(copy.title, /Update Locke/);
 });

@@ -2,25 +2,37 @@
 import { ext } from '../shared/browser.js';
 import { MSG, SCREENING_KEY, STATE_KEY, STATUS } from '../shared/constants.js';
 import { copyFor, privateHintFor } from './copy.js';
+import { checkPage } from './page-check.js';
 import { readDataConsent, requiresDataConsent } from '../shared/data-consent.js';
 
 const el = Object.fromEntries([
-  'statusTitle', 'statusText', 'primaryAction', 'secondaryAction',
-  'facts', 'factsLabel', 'factsList', 'session', 'sessionList',
+  'status', 'card', 'statusTitle', 'statusText', 'statusNote',
+  'primaryAction', 'reloadPage', 'secondaryAction', 'page', 'pageName', 'pageText',
   'privateHint', 'privateHintTitle', 'privateHintBody', 'privateHintSteps'
 ].map((id) => [id, document.getElementById(id)]));
 
+let shown;        // the last state drawn
+let page = null;  // what is behind the popup (page-check.js)
+
 // All wording lives in copy.js, which is pure and pinned by test.
 function render(state) {
-  const copy = copyFor(state);
+  shown = state;
+  const copy = copyFor(state, page);
+  el.status.textContent = copy.status;
+  el.status.dataset.sign = copy.sign;
+  el.card.dataset.sign = copy.sign;
   el.statusTitle.dataset.connection = copy.connection;
+  el.statusTitle.className = copy.isCount ? 'count' : '';
   el.statusTitle.textContent = copy.title;
   showText(el.statusText, copy.text);
-  showLink(el.primaryAction, copy.primary);
+  showText(el.statusNote, copy.note);
+  showLink(el.primaryAction, copy.primary.reload ? null : copy.primary);
+  el.reloadPage.hidden = !copy.primary.reload;
   showLink(el.secondaryAction, copy.secondary);
-  renderFacts(copy.facts);
-  el.session.hidden = copy.session.length === 0;
-  el.sessionList.replaceChildren(...copy.session.map(listItem));
+  el.page.hidden = copy.page === null;
+  el.page.dataset.page = copy.page?.page ?? '';
+  el.pageName.textContent = copy.page?.name ?? '';
+  el.pageText.textContent = copy.page?.text ?? '';
   renderPrivateHint(privateHintFor(state));
 }
 
@@ -34,22 +46,13 @@ function showLink(node, link) {
   if (!link) return;
   node.textContent = link.label;
   node.href = link.href;
+  node.dataset.icon = link.icon;
 }
 
 function listItem(text) {
   const item = document.createElement('li');
   item.textContent = text;
   return item;
-}
-
-function renderFacts(facts) {
-  el.facts.hidden = facts === null;
-  el.factsLabel.textContent = facts?.label ?? '';
-  el.factsList.replaceChildren(...(facts?.items ?? []).map(({ kind, text }) => {
-    const item = listItem(text);
-    item.dataset.kind = kind;
-    return item;
-  }));
 }
 
 // Fixed text only, set with textContent. Shown while the worker says the
@@ -156,7 +159,17 @@ document.addEventListener('securitypolicyviolation', (e) => {
   } catch { /* context invalidated */ }
 });
 
+// The popup closes itself: the page comes back with our script in it.
+el.reloadPage.addEventListener('click', async () => {
+  try { await ext.tabs.reload(page.id); } catch { /* the tab is gone */ }
+  window.close();
+});
+
 // Cached connection/screening evidence may predate a worker or app restart.
 // Ask now before displaying a positive status.
 render({ status: STATUS.UNKNOWN });
 requestCheck();
+checkPage().then((found) => {
+  page = found;
+  render(shown);
+});

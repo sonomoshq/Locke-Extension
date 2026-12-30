@@ -100,7 +100,7 @@ Notation:
 
 | Req | Status | Evidence |
 |---|---|---|
-| 3.1.1 Strong CSP on extension pages | Met | `manifest.json::content_security_policy.extension_pages = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src http://127.0.0.1:18795; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"`. `[corrected 2026-08-21]` — the quoted string omitted `connect-src`, which is the directive doing the load-bearing work: `host_permissions` grants all loopback ports and this is what narrows egress to one origin (`SECURITY.md` A1). `tests/manifest.test.js` pins it |
+| 3.1.1 Strong CSP on extension pages | Met | `manifest.json::content_security_policy.extension_pages = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src http://127.0.0.1:18795; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"`. `[corrected 2026-08-21]` — the quoted string omitted `connect-src`, which is the directive doing the load-bearing work: `host_permissions` grants all loopback ports and this is what narrows egress to one origin (`SECURITY.md` A1). `tests/manifest.test.js` pins it |
 | 3.1.2 No inline JS | Met | All popup logic in `popup/popup.js`; no `<script>` with inline content |
 | 3.4.1 Anti-clickjacking | Met | Extension pages set `frame-ancestors 'none'` in CSP; in-page toast lives in a closed shadow DOM (`content/content-script.js::ensurePromptRoot`) so a hostile page can't restyle/observe/spoof |
 

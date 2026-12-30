@@ -1,0 +1,116 @@
+/* Copyright © 2026 Sonomos, Inc. All rights reserved. */
+/*
+ * The look of the Locke desktop app and my.sonomos.ai, for every page this
+ * extension shows: the same colours (its locke-tokens.css), the Geist typeface
+ * and pill buttons, white cards and hairline rows. Under a title, a short
+ * coloured line, as on sonomos.ai.
+ * popup/theme-init.js puts theme-light or theme-dark on <html> first.
+ * Icons are Lucide (ISC licence), as in the app.
+ */
+@font-face {
+  font-family: 'Geist';
+  src: url('fonts/geist.woff2') format('woff2');
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light;
+  --ink: #14181a;
+  --mute: #5f676b;
+  --paper: #ffffff;
+  --canvas: #f3f5f4;
+  --line: #e2e5e3;
+  --soft: #f0f2f1;
+  --green: #0c7146;
+  --green-deep: #0b6b42;
+  --shadow: 0 1px 2px rgba(16, 28, 22, 0.05);
+}
+
+:root.theme-dark {
+  color-scheme: dark;
+  --ink: #eef1ef;
+  --mute: #a3aca8;
+  --paper: #1f2422;
+  --canvas: #121514;
+  --line: #363c39;
+  --soft: #2a302d;
+  --green: #178052;
+  --green-deep: #6fd6a0;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+/* Chrome sets extension pages to 75% text, so sizes are in px. */
+body {
+  margin: 0;
+  background: var(--canvas);
+  color: var(--ink);
+  font: 14.5px/1.5 'Geist', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1, h2, p, ul, ol { margin: 0; padding: 0; }
+h1, h2 { font-weight: 600; letter-spacing: -0.02em; line-height: 1.2; text-wrap: balance; }
+ul, ol { list-style: none; }
+[hidden] { display: none !important; }
+:focus-visible { outline: 2px solid var(--green-deep); outline-offset: 2px; }
+
+/* ── "Locke by Sonomos": the logo is exactly as tall as the L ──── */
+
+.brand { display: flex; align-items: baseline; gap: 6px; line-height: 1.4; }
+.brand b { font-size: 17px; font-weight: 600; letter-spacing: -0.02em; }
+.brand span { font-size: 12.5px; color: var(--mute); }
+.brand .logo { flex: none; height: 12px; height: 1cap; font-size: 17px; }
+
+/* ── Cards ────────────────────────────────────────────────────── */
+
+.card {
+  border-radius: 14px;
+  background: var(--paper);
+  box-shadow: 0 0 0 1px var(--line), var(--shadow);
+}
+.card h1 { font-weight: 620; letter-spacing: -0.03em; line-height: 1.1; }
+.card h1::after {
+  content: '';
+  display: block;
+  width: 30px;
+  height: 3px;
+  margin: 13px 0 11px;
+  border-radius: 2px;
+  background: var(--sign);
+}
+[data-sign] { --sign: #b9c1bd; }
+[data-sign="ok"] { --sign: #1fa268; }
+[data-sign="warn"] { --sign: #eab52c; }
+[data-sign="off"] { --sign: #e5342b; }
+
+/* ── Buttons ──────────────────────────────────────────────────── */
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 38px;
+  padding: 6px 17px;
+  border: 0;
+  border-radius: 999px;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 560;
+  line-height: 1.3;
+  letter-spacing: -0.006em;
+  text-align: center;
+  text-decoration: none;
+  color: var(--ink);
+  background: var(--paper);
+  box-shadow: inset 0 0 0 1px var(--line), var(--shadow);
+  cursor: pointer;
+  transition: background-color 150ms ease;
+}
+.btn:hover { background: var(--soft); }
+.btn.green { color: #fff; background: linear-gradient(180deg, rgba(255, 255, 255, 0.12), transparent) var(--green); box-shadow: none; }
+.btn.green:hover { filter: brightness(1.08); }
+.btn:disabled { opacity: 0.5; cursor: default; }

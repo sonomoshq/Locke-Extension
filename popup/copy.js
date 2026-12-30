@@ -2,157 +2,196 @@
 // What the popup says, as pure functions of the background state, pinned by
 // test. Two rules:
 //
-//   - Short. A title, one short line, the button that fixes it, and below that
-//     what it means meanwhile, as separate facts of a few words. No paragraphs.
+//   - Short. A title, one short line, and the button that fixes it. A second
+//     short line only when the first is not the whole answer.
 //   - Never more comfortable than the truth. "Connected" says the app is
-//     reachable and nothing more; when requests are being held, or went out
-//     unchecked, the text says which.
-import { CONNECTION, connectionFor } from '../shared/connection.js';
-import { SCREENING } from '../shared/constants.js';
+//     reachable and nothing more; when a message was held, or went out
+//     unchecked, the title says which.
+import { CONNECTION, connectionFor, isDisconnected } from '../shared/connection.js';
+
+// What page-check.js finds behind the popup when that is an AI site: our script
+// answers there, nothing answers, or the site is switched off in the app.
+export const PAGE = Object.freeze({ ON: 'on', SILENT: 'silent', OFF: 'off' });
 
 // Fixed addresses, never derived from anything. OPEN goes through our own page
 // because a popup closes the moment the browser asks "Open Locke?", and that
 // page can also offer the download when nothing opens.
-export const OPEN = Object.freeze({ label: 'Open Locke', href: 'open.html' });
-export const DOWNLOAD = Object.freeze({ label: 'Download Locke', href: 'https://sonomos.ai/downloads/' });
-export const ACCOUNT = Object.freeze({ label: 'My account', href: 'https://my.sonomos.ai/' });
-export const ALLOW = Object.freeze({ label: 'Review and allow', href: 'consent.html' });
+export const OPEN = Object.freeze({ label: 'Open Locke', href: 'open.html', icon: 'app' });
+const HAVE_IT = Object.freeze({ label: 'I already have it', href: OPEN.href, icon: 'app' });
+export const DOWNLOAD = Object.freeze({ label: 'Download Locke', href: 'https://sonomos.ai/downloads/', icon: 'download' });
+export const ACCOUNT = Object.freeze({ label: 'My account', href: 'https://my.sonomos.ai/', icon: 'account' });
+export const ALLOW = Object.freeze({ label: 'Review and allow', href: 'consent.html', icon: 'allow' });
 
-const DISCONNECTED = 'Locke is disconnected';
+// Not a link: the popup reloads the AI page behind it (popup.js).
+export const RELOAD = Object.freeze({ label: 'Reload', reload: true });
 
-// A fact is a few words with a mark: `hold`, `warn`, `off` or `reload`
-// (popup.css draws them).
-const fact = (kind, text) => ({ kind, text });
-const HELD = fact('hold', 'AI messages are held');
-const facts = (label, ...items) => ({ label, items });
-// Not "everything you send": an address-bar search still goes out (HONEST.md).
-const UNTIL_THEN = facts('Until then', HELD, fact('warn', 'Some websites may not work'));
-const UNPROTECTED = facts('Until then', fact('off', 'This browser isn’t protected'));
+const DISCONNECTED = 'Disconnected';
+const NOT_SET_UP = 'Not set up';
 
+// `status` is the word at the top right; the title says what to know or do.
 const COPY = {
-  [CONNECTION.CHECKING]: { title: 'Checking…', text: '', primary: OPEN },
+  [CONNECTION.CHECKING]: { status: '', title: 'Checking…', text: '', primary: OPEN },
   [CONNECTION.CONNECTED]: {
-    title: 'Connected to Locke',
-    text: 'Works with your Locke desktop app.',
+    status: 'Connected',
+    title: 'Nothing masked yet',
+    text: 'Works with your desktop app',
     primary: OPEN, secondary: ACCOUNT
   },
   [CONNECTION.NEW]: {
+    status: NOT_SET_UP,
     title: 'Get the Locke app',
-    text: 'This extension needs it to work.',
-    primary: DOWNLOAD, secondary: OPEN, facts: UNPROTECTED
+    text: 'This extension needs it to work',
+    primary: DOWNLOAD, secondary: HAVE_IT
   },
   [CONNECTION.REMOVED]: {
-    title: DISCONNECTED,
-    text: 'It’s no longer on this computer.',
-    primary: DOWNLOAD, secondary: OPEN, facts: UNTIL_THEN
+    status: DISCONNECTED,
+    title: 'Locke is gone',
+    text: 'It’s no longer on this computer',
+    primary: DOWNLOAD, secondary: OPEN
   },
   [CONNECTION.CLOSED]: {
-    title: DISCONNECTED,
-    text: 'Open the app to reconnect.',
-    primary: OPEN, secondary: DOWNLOAD, facts: UNTIL_THEN
+    status: DISCONNECTED,
+    title: 'Locke is closed',
+    text: 'Open the app to reconnect',
+    primary: OPEN, secondary: DOWNLOAD
   },
   [CONNECTION.STUCK]: {
-    title: DISCONNECTED,
-    text: 'Quit Locke, then open it again.',
-    primary: OPEN, facts: UNTIL_THEN
+    status: DISCONNECTED,
+    title: 'Restart Locke',
+    text: 'Quit the app, then open it again',
+    primary: OPEN
   },
   [CONNECTION.APPROVE]: {
-    title: DISCONNECTED,
-    text: 'Open Locke and select Allow.',
-    primary: OPEN, facts: UNTIL_THEN
+    status: DISCONNECTED,
+    title: 'Allow this browser',
+    text: 'Open Locke and select Allow',
+    primary: OPEN
   },
-  // Ordinary websites are not held in this state, so it does not say they are.
   [CONNECTION.SIGNED_OUT]: {
-    title: 'Locke is signed out',
-    text: 'Open Locke and sign in.',
-    primary: OPEN, facts: facts('Until then', HELD)
+    status: 'Signed out',
+    title: 'Sign in to Locke',
+    text: 'Open the app and sign in',
+    primary: OPEN
   },
   [CONNECTION.UPDATE]: {
-    title: DISCONNECTED,
-    text: 'Update Locke, then open it again.',
-    primary: OPEN, secondary: DOWNLOAD, facts: UNTIL_THEN
+    status: DISCONNECTED,
+    title: 'Update Locke',
+    text: 'Then open the app again',
+    primary: OPEN, secondary: DOWNLOAD
   },
   [CONNECTION.EXTENSION]: {
-    title: DISCONNECTED,
-    text: 'Close this and open it again.',
-    primary: OPEN, facts: facts('Still disconnected?', fact('reload', 'Reload this extension'))
+    status: DISCONNECTED,
+    title: 'Please try again',
+    text: 'Close this and open it again',
+    primary: OPEN, note: 'Or reload this extension'
   }
 };
 
 const consentCopy = (notSetUp) => ({
-  title: 'Allow Locke to work here',
-  text: 'It needs your OK to check messages.',
+  status: notSetUp ? NOT_SET_UP : DISCONNECTED,
+  title: 'Allow Locke here',
+  text: 'It needs your OK to check messages',
   primary: ALLOW,
-  facts: notSetUp ? UNPROTECTED : UNTIL_THEN,
   ...(notSetUp ? { secondary: DOWNLOAD } : {})
 });
 
-const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
-
-// This session's counts, one entry each; empty when nothing happened. All five come from real answers by the app
-// (shared/screening.js `tallyFromReceipt`). "Sent" and "held back" are opposite
-// outcomes and never share a word.
+// This session's counts, in the order they are said. All five come from real
+// answers by the app (shared/screening.js `tallyFromReceipt`). "Sent" and "held
+// back" are opposite outcomes and never share a word.
+const COUNTS = [
+  ['redactedItems', 'masked'],
+  ['blockedSends', 'blocked'],
+  ['uncheckedSends', 'sent, not fully checked', 'warn'],
+  ['pausedSends', 'sent while paused', 'warn'],
+  ['withheldItems', 'held back (files)']
+];
 export function sessionFor(state) {
-  const count = (key) => Number(state?.[key]) || 0;
-  const parts = [];
-  if (count('blockedSends')) parts.push(`${count('blockedSends')} blocked`);
-  if (count('redactedItems')) parts.push(`${plural(count('redactedItems'), 'detail', 'details')} masked`);
-  if (count('uncheckedSends')) parts.push(`${count('uncheckedSends')} sent without a full check`);
-  if (count('pausedSends')) parts.push(`${count('pausedSends')} sent while Locke was paused`);
-  if (count('withheldItems')) parts.push(`${plural(count('withheldItems'), 'attachment', 'attachments')} held back`);
-  return parts;
+  return COUNTS.filter(([key]) => Number(state?.[key]) > 0)
+    .map(([key, label, sign = 'ok']) => ({ count: Number(state[key]).toLocaleString(), label, sign }));
 }
 
-// Something that just happened to one message, while Locke is connected. The
-// code decides which way round it went: held, or sent without a check. With no
-// such event and nothing checked yet, the standing advice: a page opened before
-// the extension was last started is cut off from it until it is reloaded, and
-// nothing here can see that page.
-function recentFor(state) {
+// What "Connected" goes on to say. First, something that just happened to one
+// message: the code decides which way round it went, held or sent without a
+// check. Then a page behind the popup that is cut off from the extension. Then
+// this session's counts, the first one as the title.
+function connectedCopy(state, page) {
   const failure = state?.lastCaptureFailure;
-  if (!failure || typeof failure !== 'object' || typeof failure.at !== 'number') {
-    return state.screening === SCREENING.AVAILABLE
-      ? null : facts('Pages already open?', fact('reload', 'Reload them once'));
+  if (failure && typeof failure === 'object' && typeof failure.at === 'number') {
+    if (failure.code === 'sent-paused') {
+      return { title: 'Locke is paused', text: 'A message was sent unchecked', sign: 'warn' };
+    }
+    if (failure.code === 'sent-unscreened') {
+      return { title: 'Not fully checked', text: 'Locke let a message through anyway', sign: 'warn' };
+    }
+    return {
+      title: 'Message not sent', text: 'Reload the page and try again', sign: 'warn',
+      ...(page?.page === PAGE.SILENT ? { primary: RELOAD } : {})
+    };
   }
-  if (failure.code === 'sent-paused') {
-    return facts('A recent message', fact('warn', 'Sent without a check'), fact('hold', 'Locke is paused'));
+  if (page?.page === PAGE.SILENT) {
+    return { title: 'Reload this page', text: 'It isn’t connected to Locke yet', sign: 'warn', primary: RELOAD };
   }
-  if (failure.code === 'sent-unscreened') {
-    return facts('A recent message', fact('warn', 'Sent without a full check'), fact('off', 'Locke is set to allow this'));
-  }
-  return facts('A recent message', fact('hold', 'Not sent: Locke couldn’t check it'), fact('reload', 'Reload the page and try again'));
+  const [first, ...rest] = sessionFor(state);
+  if (!first) return {};
+  return {
+    title: first.count,
+    isCount: true,
+    sign: first.sign,
+    text: `${first.label} this session`,
+    note: rest.map(({ count, label }) => `${count} ${label}`).join(' · ')
+  };
+}
+
+// The row about the page behind the popup: only while Locke is connected, and
+// only on an AI site. "Connected", again, and nothing more.
+function pageRow(page) {
+  if (!page || page.page === PAGE.SILENT) return null;
+  return {
+    name: page.name,
+    page: page.page,
+    text: page.page === PAGE.ON ? 'This page is connected' : 'Turned off in Locke'
+  };
 }
 
 // The private-windows hint: on a team-locked PC where this extension is not
 // allowed in private windows, those are not covered. Only the person can switch
 // it on, so these are their browser's own words for the switch.
 const PRIVATE_STEPS = {
-  chrome: ['Open Extensions, choose Locke, then Details.', 'Turn on “Allow in Incognito”.'],
-  edge: ['Open Extensions, choose Locke, then Details.', 'Turn on “Allow in InPrivate”.'],
-  firefox: ['Open Add-ons and themes, then choose Locke.', 'Next to “Run in Private Windows”, choose Allow.']
+  chrome: ['Extensions, then Locke, then Details', 'Turn on “Allow in Incognito”'],
+  edge: ['Extensions, then Locke, then Details', 'Turn on “Allow in InPrivate”'],
+  firefox: ['Add-ons and themes, then Locke', 'Next to “Run in Private Windows”, choose Allow']
 };
 
 export function privateHintFor(state) {
   const hint = state?.privateWindows;
   if (!hint || typeof hint !== 'object') return null;
   return {
-    title: 'Private windows aren’t covered yet',
-    body: 'AI sites may not load properly until you allow Locke there.',
+    title: 'Private windows aren’t covered',
+    body: 'AI sites may not load there until you allow Locke.',
     steps: PRIVATE_STEPS[hint.browser] ?? PRIVATE_STEPS.chrome
   };
 }
 
-// Everything the popup renders, from one state object.
-export function copyFor(state) {
+// The colour of the dot and of the line under the title; `idle` is grey.
+function signFor(connection, state) {
+  if (connection === CONNECTION.CHECKING || connection === CONNECTION.NEW) return 'idle';
+  if (connection === CONNECTION.CONSENT && state.notSetUp === true) return 'idle';
+  return isDisconnected(connection) ? 'off' : 'ok';
+}
+
+// Everything the popup renders, from one state object and what page-check.js
+// found behind the popup.
+export function copyFor(state, page = null) {
   const connection = connectionFor(state);
-  const copy = connection === CONNECTION.CONSENT ? consentCopy(state.notSetUp === true) : COPY[connection];
+  const connected = connection === CONNECTION.CONNECTED;
   return {
     connection,
-    title: copy.title,
-    text: copy.text,
-    primary: copy.primary,
-    secondary: copy.secondary ?? null,
-    facts: connection === CONNECTION.CONNECTED ? recentFor(state) : copy.facts ?? null,
-    session: sessionFor(state)
+    note: '',
+    secondary: null,
+    isCount: false,
+    sign: signFor(connection, state),
+    ...(connection === CONNECTION.CONSENT ? consentCopy(state.notSetUp === true) : COPY[connection]),
+    ...(connected ? connectedCopy(state, page) : {}),
+    page: connected ? pageRow(page) : null
   };
 }

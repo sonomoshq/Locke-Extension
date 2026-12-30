@@ -6,11 +6,31 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="referrer" content="no-referrer">
   <title>Checking with Locke…</title>
-  <link rel="stylesheet" href="navigation.css">
+  <script src="../popup/theme-init.js"></script>
+  <link rel="stylesheet" href="../shared/theme.css">
+  <link rel="stylesheet" href="../popup/page.css">
 </head>
 <body>
-  <main>
-    <p id="status">Checking this search with Locke…</p>
+  <main class="panel slow">
+    <p class="brand">
+      <svg class="logo" viewBox="37.78 43.86 303.93 650.73" aria-hidden="true">
+        <g fill="currentColor">
+          <path d="M 300.68 694.59 L 81.92 694.59 C 57.58 694.59 37.78 674.78 37.78 650.44 L 37.78 88.02 C 37.78 63.68 57.58 43.88 81.92 43.88 L 186.77 43.88 L 186.77 84.67 L 81.92 84.67 C 80.07 84.67 78.56 86.18 78.56 88.02 L 78.56 650.45 C 78.56 652.3 80.07 653.8 81.92 653.8 L 300.68 653.8 L 300.68 694.59 Z"/>
+          <path d="M 341.7 88.03 L 341.7 157.12 L 300.91 157.12 L 300.91 88.03 C 300.91 86.16 299.41 84.64 297.53 84.64 L 227.66 84.64 L 227.66 43.86 L 297.53 43.86 C 321.88 43.86 341.7 63.68 341.7 88.03 Z"/>
+          <path d="M 300.91 198.24 L 341.7 198.24 L 341.7 655.11 L 300.91 655.11 Z"/>
+        </g>
+        <circle cx="189.63" cy="194.72" r="72.51" fill="#ff3131"/>
+        <circle cx="189.63" cy="373.33" r="72.51" fill="#ffda43"/>
+        <circle cx="189.63" cy="551.93" r="72.51" fill="#06b45d"/>
+      </svg>
+      <b>Locke</b> <span>by Sonomos</span>
+    </p>
+    <section id="card" class="card" data-sign="idle">
+      <div aria-live="polite">
+        <h1 id="status">Checking this search…</h1>
+        <p class="sub" id="detail" hidden></p>
+      </div>
+    </section>
   </main>
   <script type="module" src="navigation.js"></script>
 </body>

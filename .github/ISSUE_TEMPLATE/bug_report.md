@@ -59,7 +59,7 @@ assignees: []
 
 - Red alert on the icon? yes / no
 - Popup status text:
-- Did it ever say "Connected to Locke" on this install? yes / no
+- Did it ever say "Connected" on this install? yes / no
 
 ## Which AI surface
 

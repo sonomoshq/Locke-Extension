@@ -20,7 +20,7 @@ test('private hint: no state, no field, or a null field means no hint', () => {
 test('private hint: says private windows are not covered, and that AI sites may not load', () => {
   const hint = privateHintFor({ privateWindows: { browser: 'chrome' } });
   assert.match(hint.title, /Private windows aren’t covered/);
-  assert.match(hint.body, /AI sites may not load properly until you allow Locke there\./);
+  assert.match(hint.body, /AI sites may not load there until you allow Locke\./);
   assert.equal(hint.steps.length, 2, 'two steps');
 });
 
@@ -54,7 +54,8 @@ const elements = new Map();
 function makeElement() {
   return {
     dataset: {}, textContent: '', hidden: false, children: [],
-    replaceChildren(...nodes) { this.children = nodes; }
+    replaceChildren(...nodes) { this.children = nodes; },
+    addEventListener() {}
   };
 }
 globalThis.document = {
@@ -84,7 +85,7 @@ test('private hint: popup.js draws it while the state has it and removes it when
   const block = elements.get('privateHint');
   assert.equal(block.hidden, false, 'shown');
   assert.match(elements.get('privateHintTitle').textContent, /aren’t covered/i);
-  assert.match(elements.get('privateHintBody').textContent, /AI sites may not load properly/);
+  assert.match(elements.get('privateHintBody').textContent, /AI sites may not load there/);
   assert.equal(block.hidden === false && elements.get('privateHintSteps').children.length, 2);
   assert.match(elements.get('privateHintSteps').children[1].textContent, /Run in Private Windows/);
 
