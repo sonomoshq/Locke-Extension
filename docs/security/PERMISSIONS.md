@@ -123,6 +123,10 @@ once. The browser finds tabs by site only with a host permission. The list is
 the AI sites in the catalog without the search engines, plus their `www.` names
 (`shared/ai-tabs.js`), and `tests/ai-tabs.test.js` pins the manifest to it.
 
+The popup uses the same list: it asks the browser whether the tab in front is on
+one of these sites, pings it, and says whether that page is connected, with a
+Reload button when it is not (`popup/page-check.js`).
+
 **What it does not do:** read a tab's address, or send anything to these sites:
 the extension-pages CSP still pins `connect-src` to `http://127.0.0.1:18795`.
 Nothing is reloaded at a browser start, after an update, or when the worker

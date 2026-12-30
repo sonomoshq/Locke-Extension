@@ -1,0 +1,47 @@
+/* Copyright © 2026 Sonomos, Inc. All rights reserved. */
+/* The extension's full-page tabs. Colours, type, buttons and cards are
+   in shared/theme.css. */
+body { min-height: 100vh; padding: 24px; }
+
+/* ── One card, in the middle of the tab ───────────────────────── */
+
+body:has(> .panel) { display: grid; place-items: center; }
+.panel { width: min(440px, 100%); padding-bottom: 6vh; }
+.panel .brand { padding: 0 8px 16px; }
+.brand b, .brand .logo { font-size: 21px; }
+.brand span { font-size: 14.5px; }
+.panel .card { padding: 34px 32px 32px; border-radius: 18px; }
+.panel h1 { font-size: 34px; }
+.panel h1::after { width: 38px; height: 4px; margin: 18px 0 15px; }
+.panel .sub { font-size: 16.5px; color: var(--mute); }
+.actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.panel .actions { margin-top: 26px; }
+.panel .btn { min-height: 46px; padding-inline: 22px; font-size: 15.5px; }
+
+/* Most searches are checked before this shows, so the tab does not flash. */
+.slow { animation: appear 200ms 400ms both; }
+@keyframes appear { from { opacity: 0; } }
+
+/* ── Data sharing: the text a browser store requires, in full ─── */
+
+.disclosure { max-width: 760px; margin: 25px auto; font-size: 15.5px; line-height: 1.6; }
+.disclosure header h1 { margin-top: 26px; font-size: 27px; }
+.disclosure > p, .disclosure > section, .disclosure > .actions { margin-top: 20px; }
+.disclosure section {
+  padding: 20px 22px;
+  border-radius: 15px;
+  background: var(--paper);
+  box-shadow: 0 0 0 1px var(--line), var(--shadow);
+}
+.disclosure h2 { font-size: 18px; }
+.disclosure section > * + * { margin-top: 12px; }
+.disclosure p a { color: var(--green-deep); text-underline-offset: 3px; }
+.disclosure .choice { display: flex; align-items: flex-start; gap: 12px; font-weight: 560; }
+.disclosure input[type="checkbox"] { flex: none; width: 19px; height: 19px; margin: 3px 0 0; accent-color: var(--green); }
+.disclosure .hint { font-size: 14px; color: var(--mute); }
+#consentStatus { min-height: 2em; font-weight: 560; }
+
+@media (max-width: 600px) {
+  .panel h1 { font-size: 28px; }
+  .disclosure .actions { flex-direction: column; }
+}

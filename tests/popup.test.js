@@ -5,6 +5,7 @@ import { strict as assert } from 'node:assert';
 const elements = new Map();
 const makeElement = () => ({
   dataset: {}, textContent: '', hidden: false, children: [],
+  addEventListener() {},
   replaceChildren(...nodes) { this.children = nodes; }
 });
 globalThis.document = {
@@ -35,15 +36,15 @@ test('popup starts with a fresh check, never a cached connection while worker is
   assert.equal(elements.get('version').textContent, 'v1.2.3');
   t.mock.timers.tick(10_001);
   await flush();
-  assert.equal(elements.get('statusTitle').textContent, 'Locke is disconnected');
+  assert.equal(elements.get('status').textContent, 'Disconnected');
 });
 
 test('popup makes an unavailable worker actionable instead of retaining the connection', async () => {
   answer = () => Promise.reject(new Error('extension context invalidated'));
   await import('../popup/popup.js?restart');
   await flush();
-  assert.equal(elements.get('statusTitle').textContent, 'Locke is disconnected');
-  assert.match(elements.get('factsList').children[0].textContent, /reload/i);
+  assert.equal(elements.get('status').textContent, 'Disconnected');
+  assert.match(elements.get('statusNote').textContent, /reload/i);
 });
 
 
@@ -60,5 +61,5 @@ test('screening changes during a pending check trigger a fresh follow-up, never 
   assert.equal(elements.get('statusTitle').textContent, 'Checking…');
   responses[1]({ state: { status: 'connected', screening: 'unconfirmed', lastCaptureFailure: { code: 'native-timeout', at: Date.now() } } });
   await flush();
-  assert.match(elements.get('factsList').children[0].textContent, /^Not sent/);
+  assert.match(elements.get('statusTitle').textContent, /^Message not sent/);
 });

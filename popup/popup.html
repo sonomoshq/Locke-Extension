@@ -1,90 +1,64 @@
 <!DOCTYPE html>
 <!-- Copyright © 2026 Sonomos, Inc. All rights reserved. -->
-
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Locke Extension</title>
   <script src="theme-init.js"></script>
+  <link rel="stylesheet" href="../shared/theme.css">
   <link rel="stylesheet" href="popup.css">
 </head>
 <body>
-  <div class="popup-container" aria-live="polite">
-    <div class="popup-card">
-
-      <p class="popup-title">
-        <!-- The traffic light of icons/action.svg, without its white tile. -->
-        <svg viewBox="37.78 43.86 303.93 650.73" aria-hidden="true">
+  <main>
+    <header>
+      <p class="brand">
+        <svg class="logo" viewBox="37.78 43.86 303.93 650.73" aria-hidden="true">
           <g fill="currentColor">
-          <path d="M 300.68 694.59 L 81.92 694.59 C 57.58 694.59 37.78 674.78 37.78 650.44 L 37.78 88.02 C 37.78 63.68 57.58 43.88 81.92 43.88 L 186.77 43.88 L 186.77 84.67 L 81.92 84.67 C 80.07 84.67 78.56 86.18 78.56 88.02 L 78.56 650.45 C 78.56 652.3 80.07 653.8 81.92 653.8 L 300.68 653.8 L 300.68 694.59 Z"/>
-          <path d="M 341.7 88.03 L 341.7 157.12 L 300.91 157.12 L 300.91 88.03 C 300.91 86.16 299.41 84.64 297.53 84.64 L 227.66 84.64 L 227.66 43.86 L 297.53 43.86 C 321.88 43.86 341.7 63.68 341.7 88.03 Z"/>
-          <path d="M 300.91 198.24 L 341.7 198.24 L 341.7 655.11 L 300.91 655.11 Z"/>
+            <path d="M 300.68 694.59 L 81.92 694.59 C 57.58 694.59 37.78 674.78 37.78 650.44 L 37.78 88.02 C 37.78 63.68 57.58 43.88 81.92 43.88 L 186.77 43.88 L 186.77 84.67 L 81.92 84.67 C 80.07 84.67 78.56 86.18 78.56 88.02 L 78.56 650.45 C 78.56 652.3 80.07 653.8 81.92 653.8 L 300.68 653.8 L 300.68 694.59 Z"/>
+            <path d="M 341.7 88.03 L 341.7 157.12 L 300.91 157.12 L 300.91 88.03 C 300.91 86.16 299.41 84.64 297.53 84.64 L 227.66 84.64 L 227.66 43.86 L 297.53 43.86 C 321.88 43.86 341.7 63.68 341.7 88.03 Z"/>
+            <path d="M 300.91 198.24 L 341.7 198.24 L 341.7 655.11 L 300.91 655.11 Z"/>
           </g>
           <circle cx="189.63" cy="194.72" r="72.51" fill="#ff3131"/>
           <circle cx="189.63" cy="373.33" r="72.51" fill="#ffda43"/>
           <circle cx="189.63" cy="551.93" r="72.51" fill="#06b45d"/>
         </svg>
-        Locke
+        <b>Locke</b> <span>by Sonomos</span>
       </p>
+      <p id="status" class="status" data-sign="idle"></p>
+    </header>
 
-      <h1 class="status-title" id="statusTitle" data-connection="checking">Checking…</h1>
-      <p class="status-text" id="statusText"></p>
+    <section id="card" class="card" data-sign="idle" aria-live="polite">
+      <h1 id="statusTitle" data-connection="checking">Checking…</h1>
+      <p id="statusText"></p>
+      <p id="statusNote" hidden></p>
+      <a id="primaryAction" class="btn green" href="open.html" target="_blank" rel="noopener noreferrer">Open Locke</a>
+      <button id="reloadPage" class="btn green" type="button" hidden>Reload</button>
+    </section>
 
-      <a id="primaryAction" class="btn-primary" href="open.html" target="_blank" rel="noopener noreferrer">Open Locke</a>
-      <a id="secondaryAction" class="btn-secondary" href="https://sonomos.ai/downloads/" target="_blank" rel="noopener noreferrer" hidden>Download Locke</a>
-
-      <div class="facts" id="facts" hidden>
-        <p class="label" id="factsLabel"></p>
-        <ul id="factsList"></ul>
-      </div>
-
-      <div class="session" id="session" hidden>
-        <p class="label">This session</p>
-        <ul id="sessionList"></ul>
-      </div>
-
-      <div class="private-hint" id="privateHint" hidden>
-        <p class="private-hint-title" id="privateHintTitle"></p>
+    <section class="card private-hint" id="privateHint" hidden>
+      <div>
+        <h2 id="privateHintTitle"></h2>
         <p id="privateHintBody"></p>
-        <ol id="privateHintSteps"></ol>
       </div>
+      <ol id="privateHintSteps"></ol>
+    </section>
 
-      <div class="help">
-        <p class="label">Need help?</p>
-        <div class="help-links">
-          <a href="https://sonomos.ai/support/ticket/" target="_blank" rel="noopener noreferrer">
-            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11v7.5H7l-3 2.5V11H2.5z"/></svg>Submit a ticket</a>
-          <a href="https://sonomos.ai/support/" target="_blank" rel="noopener noreferrer">
-            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 4.2C6.5 3.1 4.6 2.8 2.5 3v9.3c2.1-.2 4 .1 5.5 1.2 1.5-1.1 3.4-1.4 5.5-1.2V3c-2.1-.2-4 .1-5.5 1.2zM8 4.2v9.3"/></svg>Support center</a>
-          <a class="help-wide" href="https://sonomos.ai/support/ticket/?about=missed" target="_blank" rel="noopener noreferrer">
-            <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8S4 3.7 8 3.7 14.5 8 14.5 8 12 12.3 8 12.3 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="1.9"/></svg>Something not masked?</a>
-        </div>
-      </div>
+    <nav class="card rows" aria-label="More">
+      <!-- The AI site behind this popup, when there is one (page-check.js). -->
+      <p id="page" class="row" data-icon="page" hidden><span><b id="pageName"></b><small id="pageText"></small></span></p>
+      <a id="secondaryAction" class="row" data-icon="download" href="https://sonomos.ai/downloads/" target="_blank" rel="noopener noreferrer" hidden>Download Locke</a>
+      <a class="row" data-icon="eye" href="https://sonomos.ai/support/ticket/?about=missed" target="_blank" rel="noopener noreferrer">Something not masked?</a>
+      <a class="row" data-icon="support" href="https://sonomos.ai/support/" target="_blank" rel="noopener noreferrer">Get help</a>
+    </nav>
 
-      <div class="popup-disclaimer">
-        <a id="dataSharingLink" class="popup-link" href="consent.html" target="_blank" rel="noopener" hidden>Data sharing</a>
-        <a
-          id="privacyLink"
-          class="popup-link"
-          href="https://sonomos.ai/locke/privacy"
-          target="_blank"
-          rel="noopener noreferrer"
-        >Privacy</a>
-        <span class="popup-disclaimer-sep" aria-hidden="true">·</span>
-        <a
-          id="eulaLink"
-          class="popup-link"
-          href="https://sonomos.ai/eula"
-          target="_blank"
-          rel="noopener noreferrer"
-        >EULA</a>
-        <span class="popup-disclaimer-sep" aria-hidden="true">·</span>
-        <span id="version" class="popup-version"></span>
-      </div>
-
-    </div>
-  </div>
+    <footer>
+      <a id="dataSharingLink" href="consent.html" target="_blank" rel="noopener" hidden>Data sharing</a>
+      <a id="privacyLink" href="https://sonomos.ai/locke/privacy" target="_blank" rel="noopener noreferrer">Privacy</a>
+      <a id="eulaLink" href="https://sonomos.ai/eula" target="_blank" rel="noopener noreferrer">EULA</a>
+      <span id="version"></span>
+    </footer>
+  </main>
   <script type="module" src="popup.js"></script>
 </body>
 </html>

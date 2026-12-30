@@ -1,7 +1,7 @@
 // Copyright © 2026 Sonomos, Inc. All rights reserved.
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { inflateRawSync } from 'node:zlib';
 import { join, posix } from 'node:path';
@@ -92,7 +92,7 @@ test('store: staged payload is runtime-only, PNG icons, no build inputs', () => 
     const names = entries(stage('chromium', dist)).map((e) => e.name);
     assert.ok(names.includes('manifest.json'));
     assert.ok(names.includes('managed-schema.json'));
-    assert.equal(names.filter((n) => n.endsWith('.svg')).length, 0, 'design-master SVGs must not ship');
+    assert.equal(names.filter((n) => n.startsWith('icons/') && n.endsWith('.svg')).length, 0, 'design-master SVGs must not ship');
     assert.ok(!names.includes('shared/ai-surfaces.json'), 'build-input catalog must not ship');
     assert.ok(!names.includes('shared/vocab.json'), 'vendored vocab is a build input, not payload');
     assert.ok(names.includes('shared/vocab.generated.js'), 'the GENERATED vocab is payload and must ship');
@@ -102,6 +102,17 @@ test('store: staged payload is runtime-only, PNG icons, no build inputs', () => 
     for (const name of names) {
       assert.ok(!name.includes('\\'), `entry '${name}' must use forward slashes`);
       assert.ok(!name.startsWith('/'), `entry '${name}' must be relative`);
+    }
+  });
+});
+
+test('store: every file a page names is in the payload', () => {
+  withStage((dist) => {
+    const dir = stage('chromium', dist);
+    for (const name of entries(dir).map((e) => e.name).filter((n) => /\.(?:html|css)$/.test(n))) {
+      const text = readFileSync(join(dir, name), 'utf8');
+      const named = [...text.matchAll(/(?:src|href)="([^":?]+)"|url\('?([\w./-]+)'?\)/g)].map((m) => m[1] ?? m[2]);
+      for (const file of named) assert.ok(existsSync(join(dir, name, '..', file)), `${name}: ${file}`);
     }
   });
 });

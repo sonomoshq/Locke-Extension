@@ -176,13 +176,14 @@
   function ensureStyle() {
     if (styled) return;
     styled = true;
-    // A constructed sheet is CSSOM, not an inline <style>, so page CSP that
+    // The Locke app's own three marks (its locke-tokens.css), with dark text so
+    // they read on a dark page too. A constructed sheet is CSSOM, not an inline <style>, so page CSP that
     // forbids inline styles does not stop it.
     const sheet = new CSSStyleSheet();
     sheet.replaceSync(
-      `::highlight(${RED}){background-color:rgba(239,68,68,.35);text-decoration:underline wavy rgb(220,38,38);}` +
-      `::highlight(${YELLOW}){background-color:rgba(250,204,21,.45);text-decoration:underline wavy rgb(202,138,4);}` +
-      `::highlight(${GREEN}){background-color:rgba(34,197,94,.35);}`
+      `::highlight(${RED}){background-color:#ffcfc9;color:#202327;}` +
+      `::highlight(${YELLOW}){background-color:#ffe596;color:#202327;}` +
+      `::highlight(${GREEN}){background-color:#b9ecca;color:#202327;}`
     );
     document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
   }
@@ -315,11 +316,10 @@
         const b = document.createElement('div');
         Object.assign(b.style, {
           position: 'fixed', left: q.left + 'px', top: q.top + 'px', minWidth: q.width + 'px',
-          height: q.height + 'px', borderRadius: '2px', boxSizing: 'border-box',
-          background: green ? 'rgb(220,252,231)' : isYellow(h.pair.to) ? 'rgba(250,204,21,.45)' : 'rgba(239,68,68,.35)',
-          borderBottom: green ? '0' : isYellow(h.pair.to) ? '2px wavy rgb(202,138,4)' : '2px wavy rgb(220,38,38)',
+          height: q.height + 'px', borderRadius: '4px', boxSizing: 'border-box',
+          background: green ? '#b9ecca' : isYellow(h.pair.to) ? 'rgba(233,185,47,.45)' : 'rgba(226,96,79,.38)',
           font: h.font, lineHeight: q.height + 'px',
-          color: 'rgb(21,128,61)', whiteSpace: 'nowrap', overflow: 'hidden',
+          color: '#202327', whiteSpace: 'nowrap', overflow: 'hidden',
         });
         if (green && i === 0) b.textContent = h.pair.to;
         layer.appendChild(b);
@@ -372,9 +372,9 @@
       tag.textContent = label;
       Object.assign(tag.style, {
         position: 'fixed', left: r.left + 'px', top: Math.max(0, r.top - 20) + 'px',
-        font: '600 11px/16px system-ui,sans-serif', padding: '0 6px', borderRadius: '4px',
-        color: isYellow(h.pair.to) ? 'rgb(66,32,6)' : '#fff',
-        background: isYellow(h.pair.to) ? 'rgb(250,204,21)' : 'rgb(220,38,38)', boxShadow: '0 1px 2px rgba(0,0,0,.25)',
+        font: '600 11px/16px system-ui,sans-serif', padding: '0 7px', borderRadius: '999px',
+        color: isYellow(h.pair.to) ? '#202327' : '#fff',
+        background: isYellow(h.pair.to) ? '#e9b92f' : '#b3342b', boxShadow: '0 1px 2px rgba(0,0,0,.25)',
       });
       layer.appendChild(tag);
     }
