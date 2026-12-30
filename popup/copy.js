@@ -3,11 +3,11 @@
 // test. Two rules:
 //
 //   - Short. A title, one short line, the button that fixes it, and below that
-//     what it means meanwhile, as separate facts of a few words. No paragraphs.
+//     what it means meanwhile, as pictures with a few words. No paragraphs.
 //   - Never more comfortable than the truth. "Connected" says the app is
 //     reachable and nothing more; when requests are being held, or went out
 //     unchecked, the text says which.
-import { CONNECTION, connectionFor } from '../shared/connection.js';
+import { CONNECTION, connectionFor, isDisconnected } from '../shared/connection.js';
 import { SCREENING } from '../shared/constants.js';
 
 // Fixed addresses, never derived from anything. OPEN goes through our own page
@@ -20,87 +20,85 @@ export const ALLOW = Object.freeze({ label: 'Review and allow', href: 'consent.h
 
 const DISCONNECTED = 'Locke is disconnected';
 
-// A fact is a few words with a mark: `hold`, `warn`, `off` or `reload`
+// A fact is a few words with a picture: `hold`, `warn`, `off` or `reload`
 // (popup.css draws them).
 const fact = (kind, text) => ({ kind, text });
 const HELD = fact('hold', 'AI messages are held');
-const facts = (label, ...items) => ({ label, items });
 // Not "everything you send": an address-bar search still goes out (HONEST.md).
-const UNTIL_THEN = facts('Until then', HELD, fact('warn', 'Some websites may not work'));
-const UNPROTECTED = facts('Until then', fact('off', 'This browser isn’t protected'));
+const HOLDING = [HELD, fact('warn', 'Some websites may not work')];
+const UNPROTECTED = [fact('off', 'This browser isn’t protected')];
 
 const COPY = {
   [CONNECTION.CHECKING]: { title: 'Checking…', text: '', primary: OPEN },
   [CONNECTION.CONNECTED]: {
     title: 'Connected to Locke',
-    text: 'Works with your Locke desktop app.',
+    text: 'Works with your desktop app',
     primary: OPEN, secondary: ACCOUNT
   },
   [CONNECTION.NEW]: {
     title: 'Get the Locke app',
-    text: 'This extension needs it to work.',
+    text: 'This extension needs it to work',
     primary: DOWNLOAD, secondary: OPEN, facts: UNPROTECTED
   },
   [CONNECTION.REMOVED]: {
     title: DISCONNECTED,
-    text: 'It’s no longer on this computer.',
-    primary: DOWNLOAD, secondary: OPEN, facts: UNTIL_THEN
+    text: 'It’s no longer on this computer',
+    primary: DOWNLOAD, secondary: OPEN, facts: HOLDING
   },
   [CONNECTION.CLOSED]: {
     title: DISCONNECTED,
-    text: 'Open the app to reconnect.',
-    primary: OPEN, secondary: DOWNLOAD, facts: UNTIL_THEN
+    text: 'Open the app to reconnect',
+    primary: OPEN, secondary: DOWNLOAD, facts: HOLDING
   },
   [CONNECTION.STUCK]: {
     title: DISCONNECTED,
-    text: 'Quit Locke, then open it again.',
-    primary: OPEN, facts: UNTIL_THEN
+    text: 'Quit Locke, then open it again',
+    primary: OPEN, facts: HOLDING
   },
   [CONNECTION.APPROVE]: {
     title: DISCONNECTED,
-    text: 'Open Locke and select Allow.',
-    primary: OPEN, facts: UNTIL_THEN
+    text: 'Open Locke and select Allow',
+    primary: OPEN, facts: HOLDING
   },
   // Ordinary websites are not held in this state, so it does not say they are.
   [CONNECTION.SIGNED_OUT]: {
     title: 'Locke is signed out',
-    text: 'Open Locke and sign in.',
-    primary: OPEN, facts: facts('Until then', HELD)
+    text: 'Open Locke and sign in',
+    primary: OPEN, facts: [HELD]
   },
   [CONNECTION.UPDATE]: {
     title: DISCONNECTED,
-    text: 'Update Locke, then open it again.',
-    primary: OPEN, secondary: DOWNLOAD, facts: UNTIL_THEN
+    text: 'Update Locke, then open it again',
+    primary: OPEN, secondary: DOWNLOAD, facts: HOLDING
   },
   [CONNECTION.EXTENSION]: {
     title: DISCONNECTED,
-    text: 'Close this and open it again.',
-    primary: OPEN, facts: facts('Still disconnected?', fact('reload', 'Reload this extension'))
+    text: 'Close this and open it again',
+    primary: OPEN, facts: [fact('reload', 'Or reload this extension')]
   }
 };
 
 const consentCopy = (notSetUp) => ({
   title: 'Allow Locke to work here',
-  text: 'It needs your OK to check messages.',
+  text: 'It needs your OK to check messages',
   primary: ALLOW,
-  facts: notSetUp ? UNPROTECTED : UNTIL_THEN,
+  facts: notSetUp ? UNPROTECTED : HOLDING,
   ...(notSetUp ? { secondary: DOWNLOAD } : {})
 });
 
-const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
-
-// This session's counts, one entry each; empty when nothing happened. All five come from real answers by the app
-// (shared/screening.js `tallyFromReceipt`). "Sent" and "held back" are opposite
-// outcomes and never share a word.
+// This session's counts, one number and a word or two each; empty when nothing
+// happened. All five come from real answers by the app (shared/screening.js
+// `tallyFromReceipt`). "Sent" and "held back" are opposite outcomes and never
+// share a word.
+const COUNTS = [
+  ['redactedItems', 'good', 'masked'],
+  ['blockedSends', 'stop', 'blocked'],
+  ['uncheckedSends', 'warn', 'sent, not fully checked'],
+  ['pausedSends', 'warn', 'sent while paused'],
+  ['withheldItems', 'stop', 'held back (files)']
+];
 export function sessionFor(state) {
-  const count = (key) => Number(state?.[key]) || 0;
-  const parts = [];
-  if (count('blockedSends')) parts.push(`${count('blockedSends')} blocked`);
-  if (count('redactedItems')) parts.push(`${plural(count('redactedItems'), 'detail', 'details')} masked`);
-  if (count('uncheckedSends')) parts.push(`${count('uncheckedSends')} sent without a full check`);
-  if (count('pausedSends')) parts.push(`${count('pausedSends')} sent while Locke was paused`);
-  if (count('withheldItems')) parts.push(`${plural(count('withheldItems'), 'attachment', 'attachments')} held back`);
-  return parts;
+  return COUNTS.map(([key, kind, label]) => ({ count: Number(state?.[key]) || 0, kind, label })).filter(({ count }) => count > 0);
 }
 
 // Something that just happened to one message, while Locke is connected. The
@@ -112,34 +110,41 @@ function recentFor(state) {
   const failure = state?.lastCaptureFailure;
   if (!failure || typeof failure !== 'object' || typeof failure.at !== 'number') {
     return state.screening === SCREENING.AVAILABLE
-      ? null : facts('Pages already open?', fact('reload', 'Reload them once'));
+      ? null : [fact('reload', 'Reload pages already open')];
   }
   if (failure.code === 'sent-paused') {
-    return facts('A recent message', fact('warn', 'Sent without a check'), fact('hold', 'Locke is paused'));
+    return [fact('warn', 'A message was sent unchecked'), fact('hold', 'Locke is paused')];
   }
   if (failure.code === 'sent-unscreened') {
-    return facts('A recent message', fact('warn', 'Sent without a full check'), fact('off', 'Locke is set to allow this'));
+    return [fact('warn', 'A message was not fully checked'), fact('off', 'Locke is set to allow this')];
   }
-  return facts('A recent message', fact('hold', 'Not sent: Locke couldn’t check it'), fact('reload', 'Reload the page and try again'));
+  return [fact('hold', 'Message not sent: couldn’t check it'), fact('reload', 'Reload the page and try again')];
 }
 
 // The private-windows hint: on a team-locked PC where this extension is not
 // allowed in private windows, those are not covered. Only the person can switch
 // it on, so these are their browser's own words for the switch.
 const PRIVATE_STEPS = {
-  chrome: ['Open Extensions, choose Locke, then Details.', 'Turn on “Allow in Incognito”.'],
-  edge: ['Open Extensions, choose Locke, then Details.', 'Turn on “Allow in InPrivate”.'],
-  firefox: ['Open Add-ons and themes, then choose Locke.', 'Next to “Run in Private Windows”, choose Allow.']
+  chrome: ['Extensions, then Locke, then Details', 'Turn on “Allow in Incognito”'],
+  edge: ['Extensions, then Locke, then Details', 'Turn on “Allow in InPrivate”'],
+  firefox: ['Add-ons and themes, then Locke', 'Next to “Run in Private Windows”, choose Allow']
 };
 
 export function privateHintFor(state) {
   const hint = state?.privateWindows;
   if (!hint || typeof hint !== 'object') return null;
   return {
-    title: 'Private windows aren’t covered yet',
-    body: 'AI sites may not load properly until you allow Locke there.',
+    title: 'Private windows aren’t covered',
+    body: 'AI sites may not load there until you allow Locke.',
     steps: PRIVATE_STEPS[hint.browser] ?? PRIVATE_STEPS.chrome
   };
+}
+
+// The picture beside the words (shared/theme.css `.link`).
+function signFor(connection) {
+  if (connection === CONNECTION.CHECKING) return 'wait';
+  if (connection === CONNECTION.NEW || connection === CONNECTION.REMOVED) return 'none';
+  return isDisconnected(connection) ? 'off' : 'ok';
 }
 
 // Everything the popup renders, from one state object.
@@ -152,6 +157,7 @@ export function copyFor(state) {
     text: copy.text,
     primary: copy.primary,
     secondary: copy.secondary ?? null,
+    sign: signFor(connection),
     facts: connection === CONNECTION.CONNECTED ? recentFor(state) : copy.facts ?? null,
     session: sessionFor(state)
   };

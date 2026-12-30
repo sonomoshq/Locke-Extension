@@ -12,7 +12,7 @@ const { copyFor, sessionFor } = await import('../popup/copy.js');
 const { isAppMissing } = await import('../shared/health-client.js');
 
 const NOW = Date.now();
-const factsOf = (state) => (copyFor(state).facts?.items ?? []).map((f) => f.text).join(' | ');
+const factsOf = (state) => (copyFor(state).facts ?? []).map((f) => f.text).join(' | ');
 const down = { status: 'disconnected', screening: 'unavailable' };
 const noHost = { status: 'no-bridge', screening: 'unavailable' };
 const up = { status: 'connected', screening: 'unconfirmed' };
@@ -89,8 +89,8 @@ test('popup: no blocks of text: one short line, then facts of a few words', () =
   for (const [key, state] of [...Object.entries(STATES), ['connected', up], ...recent]) {
     const copy = copyFor(state);
     assert.ok(copy.text.length <= 36, `${key}: ${copy.text}`);
-    for (const { text } of copy.facts.items) assert.ok(text.length <= 36, `${key}: ${text}`);
-    assert.ok(copy.facts.items.length <= 2, key);
+    for (const { text } of copy.facts) assert.ok(text.length <= 36, `${key}: ${text}`);
+    assert.ok(copy.facts.length <= 2, key);
   }
 });
 
@@ -103,22 +103,39 @@ test('popup: connected claims a connection, never protection', () => {
 });
 
 test('popup: a message that was held and one that went out unchecked are opposite sentences', () => {
-  assert.match(factsOf({ ...up, ...failed('bridge-error') }), /^Not sent/);
-  assert.match(factsOf({ ...up, ...failed('sent-unscreened') }), /^Sent without a full check/);
-  assert.match(factsOf({ ...up, ...failed('sent-paused') }), /^Sent without a check.*paused/);
+  assert.match(factsOf({ ...up, ...failed('bridge-error') }), /^Message not sent/);
+  assert.match(factsOf({ ...up, ...failed('sent-unscreened') }), /^A message was not fully checked/);
+  assert.match(factsOf({ ...up, ...failed('sent-paused') }), /^A message was sent unchecked.*paused/);
   for (const lastCaptureFailure of [null, undefined, {}, 'bridge-error', { code: 'x' }, 42]) {
-    assert.equal(factsOf({ ...up, lastCaptureFailure }), 'Reload them once');
+    assert.equal(factsOf({ ...up, lastCaptureFailure }), 'Reload pages already open');
   }
 });
 
 test('popup: the session counts list only what happened, in plain counts', () => {
   assert.deepEqual(sessionFor({}), []);
   assert.deepEqual(sessionFor(null), []);
-  assert.deepEqual(sessionFor({ redactedItems: 1 }), ['1 detail masked']);
+  const said = (state) => sessionFor(state).map(({ count, label }) => `${count} ${label}`);
+  assert.deepEqual(said({ redactedItems: 1 }), ['1 masked']);
   assert.deepEqual(
-    sessionFor({ blockedSends: 2, redactedItems: 3, uncheckedSends: 1, pausedSends: 4, withheldItems: 1 }),
-    ['2 blocked', '3 details masked', '1 sent without a full check', '4 sent while Locke was paused', '1 attachment held back']
+    said({ blockedSends: 2, redactedItems: 3, uncheckedSends: 1, pausedSends: 4, withheldItems: 1 }),
+    ['3 masked', '2 blocked', '1 sent, not fully checked', '4 sent while paused', '1 held back (files)']
   );
+});
+
+test('popup: the picture never looks better than the words', () => {
+  assert.equal(copyFor(up).sign, 'ok');
+  assert.equal(copyFor(null).sign, 'wait');
+  for (const [key, state] of Object.entries(STATES)) {
+    assert.equal(copyFor(state).sign, key === 'new' || key === 'removed' ? 'none' : 'off', key);
+  }
+});
+
+test('pages: every one has the shared look', () => {
+  for (const name of ['popup/popup.html', 'popup/open.html', 'popup/welcome.html', 'popup/added.html', 'popup/consent.html', 'screen/navigation.html']) {
+    const html = readFileSync(new URL(`../${name}`, import.meta.url), 'utf8');
+    assert.match(html, /shared\/theme\.css/, name);
+    assert.match(html, /theme-init\.js/, name);
+  }
 });
 
 test('popup: no page calls Locke free', () => {
@@ -135,5 +152,5 @@ test('popup: each page opens the app and links the fixed downloads page', () => 
   for (const name of ['popup.html', 'welcome.html']) assert.match(page(name), /href="open\.html"/, name);
   for (const address of ['support/ticket/', 'support/ticket/?about=missed', 'support/']) assert.ok(page('popup.html').includes(`href="https://sonomos.ai/${address}"`), address);
   for (const name of ['open.html', 'added.html']) assert.match(page(name), /href="sonomos:\/\/open"/, name);
-  assert.match(page('popup.html'), /data-connection="checking">Checking…</, 'the placeholder claims nothing');
+  assert.match(page('popup.html'), /id="statusTitle"[^>]*>Checking…</, 'the placeholder claims nothing');
 });

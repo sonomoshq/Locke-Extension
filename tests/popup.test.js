@@ -43,7 +43,7 @@ test('popup makes an unavailable worker actionable instead of retaining the conn
   await import('../popup/popup.js?restart');
   await flush();
   assert.equal(elements.get('statusTitle').textContent, 'Locke is disconnected');
-  assert.match(elements.get('factsList').children[0].textContent, /reload/i);
+  assert.match(elements.get('facts').children[0].textContent, /reload/i);
 });
 
 
@@ -60,5 +60,5 @@ test('screening changes during a pending check trigger a fresh follow-up, never 
   assert.equal(elements.get('statusTitle').textContent, 'Checking…');
   responses[1]({ state: { status: 'connected', screening: 'unconfirmed', lastCaptureFailure: { code: 'native-timeout', at: Date.now() } } });
   await flush();
-  assert.match(elements.get('factsList').children[0].textContent, /^Not sent/);
+  assert.match(elements.get('facts').children[0].textContent, /^Message not sent/);
 });

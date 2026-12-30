@@ -7,7 +7,14 @@
 import { ext } from '../shared/browser.js';
 import { MSG } from '../shared/constants.js';
 
-const status = document.getElementById('status');
+// Nothing left the browser: say so, and why.
+function stop(title, text) {
+  document.getElementById('link').dataset.sign = 'off';
+  document.getElementById('status').textContent = title;
+  const detail = document.getElementById('detail');
+  detail.textContent = text;
+  detail.hidden = !text;
+}
 // Not decoded: the fragment is the URL exactly as requested, query encoding
 // and all.
 const original = location.hash.slice(1);
@@ -16,7 +23,7 @@ history.replaceState(null, '', location.pathname);
 
 async function run() {
   if (!original) {
-    status.textContent = 'Nothing to check.';
+    stop('Nothing to check', '');
     return;
   }
   let reply = null;
@@ -30,14 +37,14 @@ async function run() {
     return;
   }
   if (reply && reply.block) {
-    status.textContent = reply.block === 'decision-block'
-      ? 'Locke blocked this search: it contains information your settings do not allow to be sent.'
-      : 'Locke found personal information in this search but could not remove it, so it was not sent.';
+    stop('Search not sent', reply.block === 'decision-block'
+      ? 'Your settings don’t allow something in it'
+      : 'Locke found personal information it couldn’t mask');
     return;
   }
   // The service worker did not answer. Only it can let the URL past the
   // redirect rule, so going there would land right back here: say so instead.
-  status.textContent = 'Locke could not check this search. Reload the page to try again.';
+  stop('Search not sent', 'Locke couldn’t check it. Reload to try again.');
 }
 
 run();

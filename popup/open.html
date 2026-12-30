@@ -10,18 +10,24 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Locke Extension · Open Locke</title>
-  <link rel="stylesheet" href="consent.css">
+  <script src="theme-init.js"></script>
+  <link rel="stylesheet" href="../shared/theme.css">
+  <link rel="stylesheet" href="page.css">
 </head>
 <body>
-  <main class="short">
-    <p class="eyebrow">LOCKE EXTENSION</p>
+  <main class="stage panel">
+    <div class="link" id="link" data-sign="wait" aria-hidden="true">
+      <span class="tile"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M14 4v4"/><path d="M18 4v4"/><path d="M2 8h20"/></svg></span>
+      <span class="wire"><span class="badge"></span></span>
+      <span class="tile"><img src="../shared/logos/locke.svg" alt=""></span>
+    </div>
     <div aria-live="polite">
       <h1 id="openTitle">Opening Locke…</h1>
-      <p id="openText">If your browser asks, choose to open Locke.</p>
+      <p class="sub" id="openText">If your browser asks, choose Open</p>
     </div>
     <div id="openActions" class="actions">
-      <a id="openApp" class="button" href="sonomos://open">Open Locke</a>
-      <a class="button quiet" href="https://sonomos.ai/downloads/" target="_blank" rel="noopener noreferrer">Nothing opened? Download Locke</a>
+      <a id="openApp" class="btn" href="sonomos://open">Open Locke</a>
+      <a class="btn glass" href="https://sonomos.ai/downloads/" target="_blank" rel="noopener noreferrer">Download Locke</a>
     </div>
   </main>
   <script type="module" src="open.js"></script>

@@ -16,8 +16,9 @@ async function check() {
     ({ state } = await ext.runtime.sendMessage({ type: MSG.REQUEST_CHECK }));
   } catch { /* the background is restarting: ask again */ }
   if (state && connectionFor(state) === CONNECTION.CONNECTED) {
+    document.getElementById('link').dataset.sign = 'ok';
     document.getElementById('openTitle').textContent = 'Connected to Locke';
-    document.getElementById('openText').textContent = 'You can close this tab.';
+    document.getElementById('openText').textContent = 'You can close this tab';
     document.getElementById('openActions').hidden = true;
     return;
   }

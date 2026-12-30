@@ -6,7 +6,7 @@ import { readDataConsent, requiresDataConsent } from '../shared/data-consent.js'
 
 const el = Object.fromEntries([
   'statusTitle', 'statusText', 'primaryAction', 'secondaryAction',
-  'facts', 'factsLabel', 'factsList', 'session', 'sessionList',
+  'link', 'facts', 'session', 'sessionList',
   'privateHint', 'privateHintTitle', 'privateHintBody', 'privateHintSteps'
 ].map((id) => [id, document.getElementById(id)]));
 
@@ -14,13 +14,14 @@ const el = Object.fromEntries([
 function render(state) {
   const copy = copyFor(state);
   el.statusTitle.dataset.connection = copy.connection;
+  el.link.dataset.sign = copy.sign;
   el.statusTitle.textContent = copy.title;
   showText(el.statusText, copy.text);
   showLink(el.primaryAction, copy.primary);
   showLink(el.secondaryAction, copy.secondary);
   renderFacts(copy.facts);
   el.session.hidden = copy.session.length === 0;
-  el.sessionList.replaceChildren(...copy.session.map(listItem));
+  el.sessionList.replaceChildren(...copy.session.map(countItem));
   renderPrivateHint(privateHintFor(state));
 }
 
@@ -42,10 +43,18 @@ function listItem(text) {
   return item;
 }
 
+function countItem({ count, kind, label }) {
+  const item = listItem('');
+  const number = document.createElement('b');
+  number.textContent = count.toLocaleString();
+  item.dataset.kind = kind;
+  item.replaceChildren(number, label);
+  return item;
+}
+
 function renderFacts(facts) {
   el.facts.hidden = facts === null;
-  el.factsLabel.textContent = facts?.label ?? '';
-  el.factsList.replaceChildren(...(facts?.items ?? []).map(({ kind, text }) => {
+  el.facts.replaceChildren(...(facts ?? []).map(({ kind, text }) => {
     const item = listItem(text);
     item.dataset.kind = kind;
     return item;

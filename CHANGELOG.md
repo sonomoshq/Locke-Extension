@@ -8,6 +8,20 @@ strict SemVer.
 
 ## [Unreleased]
 
+**Changed — the extension looks like the Locke app**
+- The popup, the setup and data-sharing pages and the "checking this search"
+  page share the app's colours, typeface, buttons and dark green panel, in
+  light and dark. The Geist typeface is in the package (`shared/fonts/`);
+  nothing is downloaded. The pages' content security policy gained
+  `font-src 'self'` for it.
+- The popup shows the connection as a picture: this browser, a green tick or a
+  red cross, and the Locke app. Sentences became icons with a few words, and
+  the session's counts became numbers. **Something not masked?** is now **Not
+  masked?**. What the popup reports is unchanged.
+- The data-sharing page's text is unchanged.
+- Highlights in a chat use the app's own red, yellow and green, with dark text
+  so they read on dark pages.
+
 - **A way back to Locke after installing.** When the Locke app is already on
   the computer, a fresh install opens one tab that says Locke is in the browser,
   with a button back to the app, which also comes forward by itself. It opens
