@@ -10,7 +10,7 @@
       "items": {
         "type": "string",
         "enum": [
-          "openai", "anthropic", "google", "xai", "meta",
+          "openai", "anthropic", "google", "xai", "meta", "muse",
           "deepseek", "perplexity", "mistral", "qwen",
           "microsoft", "duckduckgo", "kagi", "search"
         ]

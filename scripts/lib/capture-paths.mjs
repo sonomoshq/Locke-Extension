@@ -45,7 +45,7 @@
 // that is a build error rather than a guess, because the two readings of "not
 // screened" — hold everything (fail closed) and hold nothing (passthrough) —
 // are opposite capture decisions, and a generator must not pick one silently.
-export const WEB_SCREENING_MODES = Object.freeze(['body', 'none']);
+export const WEB_SCREENING_MODES = Object.freeze(['body', 'sealed', 'none']);
 
 export function webScreeningOf(provider) {
   const mode = provider.web_screening === undefined ? 'body' : provider.web_screening;
@@ -152,4 +152,26 @@ export function capturePathsFor(surfaces) {
   const table = explicitAllowlists(surfaces);
   for (const host of unscreenedWebHosts(surfaces).narrowed) table[host] = [];
   return Object.fromEntries(Object.keys(table).sort().map((h) => [h, table[h]]));
+}
+
+/**
+ * The web_hosts of every `web_screening: "sealed"` provider: pages that encrypt
+ * their own requests, so content/shim.js screens the message before the page
+ * encrypts it (`SONOMOS_SEALED_HOSTS`). The provider must name the inner
+ * request in a `capture_path_allowlist`, or the shim would hold nothing while
+ * the catalog says the site is screened.
+ */
+export function sealedWebHosts(surfaces) {
+  const explicit = explicitAllowlists(surfaces);
+  const out = [];
+  for (const p of surfaces.providers) {
+    if (webScreeningOf(p) !== 'sealed') continue;
+    for (const host of (p.web_hosts || []).map(lower)) {
+      if (longestKeyFor(explicit, host) === null) {
+        throw new Error(`ai-surfaces.json: sealed host ${host} ("${p.id}") names no capture path`);
+      }
+      out.push(host);
+    }
+  }
+  return [...new Set(out)].sort();
 }

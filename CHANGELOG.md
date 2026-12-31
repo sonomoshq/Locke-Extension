@@ -13,6 +13,12 @@ strict SemVer.
   page shows: its title, headings, button labels, the hints inside its boxes. The
   app uses it to recognise AI tools it has never heard of. It never sends what
   was typed or the page's text this way, and the consent page says so.
+**Added: Muse**
+- muse.ai is an AI service of its own. Muse encrypts its messages inside the
+  page, so the extension screens a typed message just before that. Attachments,
+  dictation and voice calls are not screened (HONEST.md).
+- The manifest names muse.ai among the AI sites the extension may reload. The
+  extension already runs on every site, so browsers ask for nothing new.
 
 **Changed — the wordmark is LOCKE**
 - Beside the logo, at the top of the popup and of every page of the extension,
