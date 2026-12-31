@@ -668,8 +668,8 @@ verdict means no send. The residuals we accept and document:
   box of the Mac app.
   **Images are not screened.** Images and screenshots you send to an AI
   service aren't screened, and NSFW filtering isn't in this release. An
-  image is sent as it is unless you or your Teams admin set images to
-  Block. We plan to add this in a future release.
+  image is sent as it is, with a notice from the desktop app, unless you or
+  your Teams admin set images to Block. We plan to add this in a future release.
   **Photo metadata is not removed.** Photo metadata, such as location,
   isn't removed from pictures you send. We plan to add this in a future
   release.
@@ -814,12 +814,16 @@ verdict means no send. The residuals we accept and document:
   disclose").** Locke cannot screen audio until V2. The extension still
   holds and relays an audio upload (dictation, a voice clip) like any
   other file, and obeys the desktop app's answer: by default the app
-  allows it, so a voice upload leaves **unscreened**; if the device
-  setting (Controls, File types) or a Teams policy says Block, the app
-  blocks it and the extension refuses it. Video and every other format
-  Locke cannot read are blocked as before. The extension never decides
+  allows it with a notice, so a voice upload leaves **unscreened**; if the
+  device setting (Controls) or a Teams policy says Block, the app
+  blocks it and the extension refuses it. Video, archives and unknown
+  formats are always blocked. The extension never decides
   this itself, and when the desktop app cannot answer, audio is blocked
   like everything else.
+  **PDF, Word, Excel, PowerPoint and iWork files are the same (decided
+  2026-12-30).** Locke cannot read them yet, so by default they leave
+  **unscreened**, with a notice from the desktop app; set to Block, they
+  are refused. Desktop apps before 1.0.4 always block them.
   **Images are the same (decided 2026-10-06, images and NSFW are V1.X).**
   Locke cannot screen images in this release (no text reading, no NSFW
   filtering). The extension relays an image upload like any file and obeys
