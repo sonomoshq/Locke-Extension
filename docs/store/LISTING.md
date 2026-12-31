@@ -87,8 +87,9 @@ is failing). MV3 service workers cannot use timers for this.
 ### `nativeMessaging`
 The core capability: held requests travel to the local Locke desktop app
 through the OS native-messaging channel (host `ai.sonomos.desktop`), not
-over the network. This transfers content and request metadata outside the
-browser to a native app on the same device. Allowed/redacted page requests
+over the network. This transfers content, request metadata and, on sites Locke
+doesn't know, what the page shows (title, headings, button labels, box hints)
+outside the browser to a native app on the same device. Allowed/redacted page requests
 subsequently travel to their original remote destinations.
 
 ### Host permission `http://127.0.0.1/*`

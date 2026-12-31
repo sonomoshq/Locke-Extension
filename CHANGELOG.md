@@ -8,6 +8,12 @@ strict SemVer.
 
 ## [Unreleased]
 
+**Added — AI tools that are on no list**
+- On a site Locke doesn't know, the extension now tells the desktop app what the
+  page shows: its title, headings, button labels, the hints inside its boxes. The
+  app uses it to recognise AI tools it has never heard of. It never sends what
+  was typed or the page's text this way, and the consent page says so.
+
 **Changed — the wordmark is LOCKE**
 - Beside the logo, at the top of the popup and of every page of the extension,
   the name is in capitals, in the lettering of SONOMOS, with the logo exactly as

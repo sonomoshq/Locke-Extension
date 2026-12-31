@@ -228,6 +228,97 @@
     });
   }
 
+  // ── what the page shows ─────────────────────────────────────────────────
+  //
+  // `{"message": "..."}` looks the same going to an AI tool nobody has listed
+  // and to a support form, so the request alone can't settle whether to screen
+  // it. The page can: the guard scores this object with a small local model.
+  // It holds the page's address without its query, its title, description and
+  // headings, the hints inside its boxes, its button labels and a few counts.
+  // It never holds what is in a box, or the page's text. It goes to the Locke
+  // desktop app with the request and nowhere else, and is not kept there.
+  //
+  // Read here and not in the shim, so page scripts can't change it. The
+  // selectors and the limits must stay as they are: the model was trained on
+  // pages read exactly this way.
+  const PAGE_READ_AFTER_MS = [1000, 5000];
+  const PAGE_REREAD_MS = 2000;
+  const TYPED_IN = 'textarea,[contenteditable="true"],[role=textbox]';
+  let pageSeen = null;
+  let pageSeenAt = 0;
+  let pageTimer = 0;
+
+  const pageSite = () => location.hostname + (location.pathname === '/' ? '' : location.pathname);
+
+  function readPage() {
+    // Half of a character pair, left by cutting text short, is not valid in
+    // the message the desktop app reads and would cost the request.
+    const cut = (s, n) => String(s || '').slice(0, n)
+      .replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '');
+    const shown = (e) => {
+      const r = e.getBoundingClientRect();
+      if (r.width <= 30 || r.height <= 8) return false;
+      const style = getComputedStyle(e);
+      return style.visibility !== 'hidden' && style.display !== 'none';
+    };
+    const find = (selector, max) => {
+      const out = [];
+      for (const e of document.querySelectorAll(selector)) {
+        if (out.length >= max) break;
+        if (shown(e)) out.push(e);
+      }
+      return out;
+    };
+    const meta = (name) => cut(document.querySelector(`meta[name="${name}"],meta[property="${name}"]`)?.content, 400);
+    const hint = (e) => cut(e.getAttribute('placeholder') || e.getAttribute('aria-label') || e.getAttribute('data-placeholder'), 80);
+    const boxes = find(TYPED_IN, 4);
+    return {
+      site: cut(pageSite(), 400),
+      title: cut(document.title, 200),
+      desc: meta('description'),
+      og: meta('og:description'),
+      ogt: meta('og:title'),
+      kw: meta('keywords'),
+      // A heading inside a box is something the person wrote.
+      h: find('h1,h2', 8).filter((e) => !e.closest(TYPED_IN)).map((e) => cut(e.innerText.trim(), 120)).filter(Boolean),
+      ph_big: boxes.map(hint).filter(Boolean),
+      ph_in: find('input[type=text],input[type=search],input:not([type])', 6).map(hint).filter(Boolean),
+      btn: find('button,[role=button]', 40)
+        .map((e) => cut((e.innerText || e.getAttribute('aria-label') || '').trim(), 30)).filter(Boolean).slice(0, 25),
+      n_textarea: boxes.length,
+      n_search: find('input[type=search],[role=searchbox],input[name=q]', 1).length,
+      n_pw: find('input[type=password]', 1).length,
+      n_email: find('input[type=email]', 1).length,
+      n_links: document.querySelectorAll('a[href]').length
+    };
+  }
+
+  function seePage() {
+    if (!dataSharingAllowed || !location.hostname) return;
+    pageSeenAt = Date.now();
+    try { pageSeen = readPage(); } catch { /* this read is skipped; the request still goes */ }
+  }
+
+  // The page as it was before the send, when there is one: sending the first
+  // message is often what replaces the page that said it was an AI tool.
+  function pageForCapture() {
+    if (!pageSeen) seePage();
+    else if (pageSeen.site !== pageSite() && !pageTimer) {
+      pageTimer = setTimeout(() => { pageTimer = 0; seePage(); }, PAGE_READ_AFTER_MS[0]);
+    }
+    return pageSeen;
+  }
+
+  try {
+    const later = () => { for (const ms of PAGE_READ_AFTER_MS) setTimeout(seePage, ms); };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', later, { once: true });
+    else later();
+    document.addEventListener('focusin', (event) => {
+      if (Date.now() - pageSeenAt < PAGE_REREAD_MS) return;
+      if (event.target?.matches?.(`input,${TYPED_IN}`)) seePage();
+    }, true);
+  } catch { /* no page to read: requests go as they did before */ }
+
   // One message from the shim, received on the private port `port` (never on
   // `window`: a page can post there, so nothing on it is trusted or read).
   function handleShimMessage(port, data) {
@@ -269,6 +360,10 @@
       return;
     }
 
+    // On a site the catalog doesn't know, what the page shows is what tells an
+    // AI tool from a form. It can only make the guard screen more.
+    const page = coverage === 'open_web' ? pageForCapture() : null;
+
     // Relay to the service worker and answer the shim with its verdict. Any
     // failure (context invalidated, no receiving end during an SW restart)
     // blocks the request: a null verdict, or — for the one cause whose remedy
@@ -281,7 +376,8 @@
         type: 'capture',
         requestB64: data.requestB64,
         ...(provider ? { provider } : {}),
-        ...(coverage ? { coverage } : {})
+        ...(coverage ? { coverage } : {}),
+        ...(page ? { page } : {})
       });
       if (resp && typeof resp.then === 'function') {
         resp.then((v) => reply(v ?? null), (e) => {
