@@ -753,10 +753,11 @@
       providers: copy(g.SONOMOS_WEB_PROVIDERS, {}),
       capturePaths: copy(g.SONOMOS_CAPTURE_PATHS, {}),
       skipSegments: copy(g.SONOMOS_SKIP_PATH_SEGMENTS, []),
-      apiHosts: copy(g.SONOMOS_API_HOSTS, undefined)
+      apiHosts: copy(g.SONOMOS_API_HOSTS, undefined),
+      sealedHosts: copy(g.SONOMOS_SEALED_HOSTS, [])
     };
     for (let _i1 = 0, _a1 = ['SONOMOS_WEB_HOSTS', 'SONOMOS_WEB_PROVIDERS', 'SONOMOS_CAPTURE_PATHS',
-      'SONOMOS_SKIP_PATH_SEGMENTS', 'SONOMOS_API_HOSTS']; _i1 < _a1.length; _i1++) { const name = _a1[_i1];
+      'SONOMOS_SKIP_PATH_SEGMENTS', 'SONOMOS_API_HOSTS', 'SONOMOS_SEALED_HOSTS']; _i1 < _a1.length; _i1++) { const name = _a1[_i1];
       try { delete g[name]; } catch { /* non-configurable: the private copy is what we use */ }
      }
     return snap;
@@ -4256,7 +4257,7 @@
     // Fail-open lets plain text through when screening is down; a request that
     // may carry a file is held instead (zh#370). Nothing was sent.
     'fail-open-file-held': ['unavailable',
-      'Locke couldn’t screen this request. With fail-open on, Locke only sends plain chat messages to AI sites it recognises, so this one was held. Remove any attachment to send now, or wait until screening is back.'],
+      'Locke couldn’t screen this request. With fail-open on, Locke only sends plain chat messages to AI sites it recognizes, so this one was held. Remove any attachment to send now, or wait until screening is back.'],
 
     'verdict-timeout': ['unavailable',
       'the on-device screener did not answer in time, so nothing was checked — this is NOT a sensitive-data block. Check that the Locke desktop app is running, then try again.'],
@@ -6350,6 +6351,283 @@
     } catch { /* fetchLater not writable here — nothing to install */ }
   }
 
+  // ── pages that encrypt their own requests ───────────────────────────────
+  //
+  // Muse (catalog `web_screening: "sealed"`) runs its whole API over one
+  // WebSocket and encrypts every frame in the page (Noise, AES-GCM through
+  // WebCrypto), so the fetch and WebSocket hooks see only ciphertext. The one
+  // place its requests can be read is the page's own `crypto.subtle.encrypt`
+  // call. On a sealed page that call is held: a request the catalog's
+  // capture path names goes to the guard as an ordinary POST to the page's
+  // host, and the page then encrypts the answer. Everything else in the
+  // channel (history, settings, uploads) is encrypted as the page wrote it.
+  //
+  // THE FRAME, protobuf (public client code: nikships/muse-cli PROTOCOL.md,
+  // gpt4free Muse.py). Field numbers in brackets:
+  //   transport { chunk id [1], index [2], total [3], payload [4] }
+  //     payload = service { service [1], frame [2] }
+  //       frame = { stream id [1], request [2] }
+  //         request = { verb [1], path [2], header [3]*, body [4], end [5] }
+  //
+  // FAIL CLOSED, three ways. A refused request is sent with an EMPTY body, so
+  // Muse answers it with an error and the channel stays usable. A named
+  // request this cannot read (the frame changed shape, or was split because it
+  // is over 64 KB) is refused by failing the encryption. And a large frame on
+  // the encrypted channel that did not come out of this hook is refused in the
+  // WebSocket hook below: Muse would have moved its encryption out of reach.
+  //
+  // ORDER. The receiver decrypts frames strictly in order, so calls on one key
+  // finish in the order they were made, however long one is held.
+  const SEALED_PAGE = ArrSome(CATALOG.sealedHosts, (h) => PAGE_HOST === h || StrEndsWith(PAGE_HOST, `.${h}`));
+  const SEALED_CHANNEL = /\/noise$/;
+  // Above the handshake's own messages, which this hook need not have seen.
+  const SEALED_FRAME_MIN = 256;
+  const SEALED_TAGS_KEPT = 512;
+  const sealedTags = [];
+
+  // The last 16 bytes of a sealed frame: AES-GCM's tag, unique per frame.
+  function sealedTagOf(bytes) {
+    let tag = '';
+    const size = TaByteLength(bytes);
+    for (let i = MathMax(0, size - 16); i < size; i++) tag += `${bytes[i]}.`;
+    return tag;
+  }
+
+  function isSealedFrame(url, snap) {
+    return SEALED_PAGE && snap.bytes !== null && snap.text === null && snap.size > 16 &&
+      ReTest(SEALED_CHANNEL, url.pathname) && Includes(sealedTags, sealedTagOf(snap.bytes));
+  }
+
+  function isUnseenSealedFrame(url, snap) {
+    return SEALED_PAGE && snap.text === null && snap.size >= SEALED_FRAME_MIN &&
+      isScreenedHost(PAGE_HOST) && ReTest(SEALED_CHANNEL, url.pathname) && !isSealedFrame(url, snap);
+  }
+
+  // One protobuf message in b[from, to), as a list of fields, or null when it
+  // is not one. `at` is the field's first byte, `len` its length prefix (wire
+  // type 2), [from, to) its value.
+  function pbFields(b, from, to) {
+    const out = [];
+    let i = from;
+    const varint = () => {
+      let v = 0;
+      for (let n = 0, scale = 1; n < 10 && i < to; n++, scale *= 128) {
+        const byte = b[i++];
+        v += (byte & 127) * scale;
+        if (byte < 128) return v;
+      }
+      return -1;
+    };
+    while (i < to) {
+      const at = i;
+      const key = varint();
+      if (key < 8) return null;
+      const wire = key % 8;
+      const f = rec({ no: (key - wire) / 8, wire, at, len: i, from: i, to: i, value: 0 });
+      if (wire === 0) {
+        f.value = varint();
+        if (f.value < 0) return null;
+      } else if (wire === 1 || wire === 5) {
+        i += wire === 1 ? 8 : 4;
+      } else if (wire === 2) {
+        const n = varint();
+        if (n < 0) return null;
+        f.from = i;
+        i += n;
+      } else {
+        return null;
+      }
+      if (i > to) return null;
+      f.to = i;
+      ArrPush(out, f);
+    }
+    return out;
+  }
+
+  function pbField(fields, no, wire) {
+    if (fields) for (let i = 0; i < fields.length; i++) if (fields[i].no === no && fields[i].wire === wire) return fields[i];
+    return null;
+  }
+
+  // `b` with the value of the innermost field of `chain` replaced and every
+  // enclosing length corrected.
+  function pbReplace(b, chain, value) {
+    let inner = value;
+    for (let c = chain.length - 1; c >= 0; c--) {
+      const f = chain[c];
+      const from = c > 0 ? chain[c - 1].from : 0;
+      const to = c > 0 ? chain[c - 1].to : TaByteLength(b);
+      const len = [];
+      let n = TaByteLength(inner);
+      while (n > 127) { ArrPush(len, (n % 128) + 128); n = MathFloor(n / 128); }
+      ArrPush(len, n);
+      const head = f.len - from;
+      const next = new Uint8Array(head + len.length + TaByteLength(inner) + (to - f.to));
+      TaSet(next, Subarray(b, from, f.len), 0);
+      TaSet(next, BytesFrom(len), head);
+      TaSet(next, inner, head + len.length);
+      TaSet(next, Subarray(b, f.to, to), head + len.length + TaByteLength(inner));
+      inner = next;
+    }
+    return inner;
+  }
+
+  // Does b[from, to) hold the text of a path the catalog names?
+  function namesSealedPath(b, from, to) {
+    const text = TextDec(textDecoder, Subarray(b, from, to));
+    return ArrSome(allowlistFor(PAGE_HOST) || [], (p) => Includes(text, p));
+  }
+
+  // What one plaintext frame is: null (nothing to screen), { refuse } or the
+  // request { path, headers, body, chain }.
+  const sealedSplit = newSet([]);
+  function sealedRequest(b) {
+    const size = TaByteLength(b);
+    const outer = pbFields(b, 0, size);
+    const payload = pbField(outer, 4, 2);
+    const total = pbField(outer, 3, 0);
+    if (payload && total && total.value > 1) {
+      const id = pbField(outer, 1, 0);
+      const key = `c${id ? id.value : 0}`;
+      const first = pbField(outer, 2, 0);
+      if ((!first || first.value === 0) && namesSealedPath(b, payload.from, payload.to)) SetAdd(sealedSplit, key);
+      return SetHas(sealedSplit, key) ? rec({ refuse: 'uncapturable-oversize' }) : null;
+    }
+    const frame = payload && pbField(pbFields(b, payload.from, payload.to), 2, 2);
+    const request = frame && pbField(pbFields(b, frame.from, frame.to), 2, 2);
+    const fields = request && pbFields(b, request.from, request.to);
+    const path = pbField(fields, 2, 2);
+    if (!path) return namesSealedPath(b, 0, size) ? rec({ refuse: 'uncapturable-unreadable' }) : null;
+    const target = TextDec(textDecoder, Subarray(b, path.from, path.to));
+    let url = null;
+    try { url = parseUrl(target, location.href); } catch { /* not a path */ }
+    if (!url || !isScreenedPath(PAGE_HOST, url.pathname)) return null;
+    const body = pbField(fields, 4, 2);
+    if (!body || body.from === body.to) return rec({ refuse: 'uncapturable-unreadable' });
+    const headers = {};
+    for (let i = 0; i < fields.length; i++) {
+      const h = fields[i];
+      if (h.no !== 3 || h.wire !== 2) continue;
+      const pair = pbFields(b, h.from, h.to);
+      const name = pbField(pair, 1, 2);
+      const value = pbField(pair, 2, 2);
+      if (!name || !value) continue;
+      const k = StrLower(TextDec(textDecoder, Subarray(b, name.from, name.to)));
+      if (k === 'content-type' || k === 'content-encoding') headers[k] = TextDec(textDecoder, Subarray(b, value.from, value.to));
+    }
+    const bytes = Slice(b, body.from, body.to);
+    // Half a body would leave the rest to a frame with nothing to know it by.
+    if (!headers['content-encoding']) {
+      try { JSON.parse(TextDec(textDecoder, bytes)); } catch { return rec({ refuse: 'uncapturable-unreadable' }); }
+    }
+    return rec({ refuse: null, url, headers, body: bytes, chain: [payload, frame, request, body] });
+  }
+
+  // The bytes to encrypt in place of `b`. Mirrors the fetch hook; see there
+  // for the reasoning. Throws when the frame must not be encrypted at all.
+  async function sealedScreen(b, req) {
+    const shape = newShape('sealed');
+    shape.host = PAGE_HOST;
+    shape.method = 'POST';
+    shape.bytes = TaByteLength(b);
+    const say = reporter(shape, Date.now());
+    if (!configArrived) {
+      await waitForFirstConfig();
+      if (lockeNotSetUp || !isScreenedHost(PAGE_HOST)) return b;
+    }
+    if (req.refuse) {
+      say('warn', req.refuse, { action: 'block' });
+      throw new TypeError(blockMessage(req.refuse, null));
+    }
+    fillUrl(shape, req.url);
+    shape.bytes = TaByteLength(req.body);
+    const consentGeneration = dataConsentGeneration;
+    const consentGone = () => !dataSharingAllowed || consentGeneration !== dataConsentGeneration;
+    let action = 'block';
+    let reason = 'data-consent-required';
+    let extra = {};
+    let out = null;
+    try {
+      if (!consentGone()) {
+        const heldAt = perfNow();
+        const raw = synthesizeRequest('POST', req.url, req.headers, 'application/json', req.body, false);
+        const coverage = coverageFor(req.url, SCOPE.AI);
+        const res = await enforce(b64FromBytes(raw), providerFor(req.url, SCOPE.AI), consentGeneration, coverage);
+        const d = decide(consentGone()
+          ? { outcome: 'verdict', verdict: { ok: false, code: 'data-consent-required' } } : res,
+        coverage, SCOPE.AI, req.url, releasableUnderFailOpen(raw));
+        action = d.action;
+        reason = d.reason;
+        extra = d.fields;
+        if (action !== 'block' && action !== 'redact') out = b;
+        if (action === 'redact') {
+          const built = rebuildFrom(res.verdict.receipt.requestB64);
+          if (built.rebuilt) {
+            await showRedactionSwap(req.body, built.rebuilt.body, heldAt, swapsOf(res.verdict.receipt));
+            out = pbReplace(b, req.chain, Slice(built.rebuilt.body));
+          } else {
+            action = 'block';
+            reason = built.reason;
+          }
+        }
+      }
+    } catch (e) {
+      out = null;
+      action = 'block';
+      reason = 'internal-error';
+      extra = { detail: clip(e && e.message) };
+    }
+    say(levelFor(action, reason), reason, { action, ...extra });
+    return out || pbReplace(b, req.chain, new Uint8Array(0));
+  }
+
+  const subtleProto = SEALED_PAGE && typeof window.SubtleCrypto === 'function' ? window.SubtleCrypto.prototype : null;
+  if (subtleProto && typeof subtleProto.encrypt === 'function') {
+    const origEncrypt = subtleProto.encrypt;
+    const lastByKey = new WeakMap();
+    // Copies, as the browser takes them: the page may reuse its buffers while
+    // this call is held.
+    const copyOf = (data) => {
+      if (!IsView(data)) return Slice(new Uint8Array(data));
+      return Slice(new Uint8Array(ViewBuffer(data), ViewOffset(data), ViewLength(data)));
+    };
+    subtleProto.encrypt = function encrypt(algorithm, key, data) {
+      if (!algorithm || StrUpper(String(algorithm.name)) !== 'AES-GCM' || !key || typeof key !== 'object') {
+        return reflectApply(origEncrypt, this, arguments);
+      }
+      let alg;
+      let bytes;
+      try {
+        alg = { name: 'AES-GCM', iv: copyOf(algorithm.iv) };
+        if (algorithm.additionalData !== undefined) alg.additionalData = copyOf(algorithm.additionalData);
+        if (algorithm.tagLength !== undefined) alg.tagLength = algorithm.tagLength;
+        bytes = copyOf(data);
+      } catch {
+        return reflectApply(origEncrypt, this, arguments); // the browser's own error
+      }
+      const subtle = this;
+      const before = weakGet(lastByKey, key);
+      let held = null;
+      if (!lockeNotSetUp && isScreenedHost(PAGE_HOST)) {
+        const req = sealedRequest(bytes);
+        if (req) held = sealedScreen(bytes, req);
+      }
+      const run = (async () => {
+        try {
+          if (held) bytes = await pin(held);
+        } finally {
+          if (before) await pin(before);
+        }
+        const sealed = await pin(reflectApply(origEncrypt, subtle, [alg, key, bytes]));
+        if (sealedTags.length >= SEALED_TAGS_KEPT) ArrShift(sealedTags);
+        ArrPush(sealedTags, sealedTagOf(new Uint8Array(sealed)));
+        return sealed;
+      })();
+      weakSet(lastByKey, key, (async () => { try { await pin(run); } catch { /* the page's to handle */ } })());
+      return run;
+    };
+  }
+
   // ── WebSocket hook (outgoing frames) ────────────────────────────────────
   //
   // Grok web sends every chat prompt as a WebSocket TEXT FRAME on
@@ -6604,6 +6882,12 @@
             warn('scope-unresolvable', { via: 'websocket', action: 'block' });
             decision = resolved(rec({ action: 'block', reason: 'scope-unresolvable' }));
           }
+        } else if (isSealedFrame(url, snap)) {
+          // Screened before the page encrypted it: nothing readable is left.
+        } else if (isUnseenSealedFrame(url, snap)) {
+          warn('uncapturable-unreadable', { via: 'websocket', host: url.hostname, action: 'block' });
+          announceBlock('uncapturable-unreadable', {});
+          decision = resolved(rec({ action: 'block', reason: 'uncapturable-unreadable' }));
         } else if (isScreenedUrl(url) && snap.size > 0) {
           const shape = newShape('websocket');
           fillUrl(shape, url);

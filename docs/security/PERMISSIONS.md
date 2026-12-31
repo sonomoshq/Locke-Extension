@@ -52,7 +52,8 @@ native-messaging channel (stdin/stdout JSON frames), which relays it
 to the Sonomos desktop app for scanning and returns the verdict the
 shim enforces. The transfer includes body/file bytes and request metadata
 (method, destination, path/query and page-set headers), plus a provider ID
-when available. It crosses the browser-process boundary on the same device;
+when available and, on a site the catalog doesn't know, what the page shows
+(address, title, description, headings, button labels, box hints, counts). It crosses the browser-process boundary on the same device;
 it is still data handling and must be disclosed. The
 `ai.sonomos.desktop` host name is pinned across the manifest
 templates, the host, `shared/constants.js`, and

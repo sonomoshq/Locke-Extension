@@ -75,13 +75,13 @@ function checkManifest(report) {
 // the Locke desktop app. The check now lives with the native messaging host;
 // it is not verifiable from here, so it is not claimed here either.
 
-// Store listing assets are human-produced (screenshots of a real running
-// browser). Nothing here can generate them; the check exists so their absence
-// is stated at release time rather than discovered in a submission form.
+// Store listing assets are drawn by docs/store/art/render.mjs and committed.
+// The check exists so a missing one is stated at release time rather than
+// discovered in a submission form.
 const REQUIRED_ASSETS = [
-  { path: 'docs/store/assets/screenshot-1280x800-1.png', why: 'all three stores require at least one 1280x800 screenshot' },
-  { path: 'docs/store/assets/promo-tile-440x280.png', why: 'Chrome Web Store small promo tile' },
-  { path: 'docs/store/assets/edge-logo-300x300.png', why: 'Edge Add-ons requires a 300x300 store logo per language' }
+  { path: 'docs/store/assets/chrome-edge-firefox/1-privacy-layer.png', why: 'the Chrome Web Store requires at least one 1280x800 screenshot' },
+  { path: 'docs/store/assets/chrome-edge-firefox/promo-small-440x280.png', why: 'Chrome Web Store small promo tile' },
+  { path: 'docs/store/assets/icons/edge-300.png', why: 'Edge Add-ons requires a store logo per language' }
 ];
 
 function checkAssets(report) {

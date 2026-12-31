@@ -1,0 +1,46 @@
+/* Copyright © 2026 Sonomos, Inc. All rights reserved. */
+/* Store pictures. Flat, and made of what sonomos.ai and the app are made of:
+   the site's horizon and headline face, the app's white cards and greens. */
+@font-face { font-family: Schibsted; src: url(schibsted-grotesk.woff2); font-weight: 400 900; }
+@font-face { font-family: Jost; src: url(/shared/fonts/jost-locke.woff2); font-weight: 700; }
+:root { --ink: #14181a; --mute: #5f676b; --line: #e2e5e3; --canvas: #f3f5f4; --green: #0c7146; --mark: #b9ecca; }
+* { box-sizing: border-box; margin: 0; }
+html, body { overflow: hidden; }
+body { font-family: Schibsted, sans-serif; color: var(--ink); -webkit-font-smoothing: antialiased; }
+#art { position: relative; overflow: hidden; }
+#art > * { position: absolute; }
+iframe, img { display: block; border: 0; }
+
+/* sonomos.ai's horizon (Website src/components/home/dawn.ts). --top is where
+   its edge is, --k how deep it runs, --r how round it is. */
+.dawn {
+  --k: 1; --r: 1700px; color: #f3f4f1;
+  background: radial-gradient(circle at 50% calc(var(--top) + var(--r)),
+    #c6e6d5 calc(var(--r) - 440px * var(--k)), #a3d7bd calc(var(--r) - 310px * var(--k)),
+    #88c7a9 calc(var(--r) - 200px * var(--k)), #70b595 calc(var(--r) - 125px * var(--k)),
+    #509978 calc(var(--r) - 70px * var(--k)), #31795b calc(var(--r) - 25px * var(--k)),
+    #1a563f calc(var(--r) + 15px * var(--k)), #0e3729 calc(var(--r) + 55px * var(--k)),
+    #0a2119 calc(var(--r) + 100px * var(--k)), #091310 calc(var(--r) + 150px * var(--k)),
+    #090a0c calc(var(--r) + 210px * var(--k)));
+}
+.day { background: var(--canvas); }
+
+h1 { font-weight: 700; letter-spacing: -0.045em; line-height: 1.04; }
+.sub { font-weight: 500; letter-spacing: -0.015em; line-height: 1.4; }
+.mid { left: 0; right: 0; text-align: center; }
+/* The name, set as SONOMOS is on sonomos.ai. The logo is exactly as tall as the
+   L (--l; Jost's capitals are .7 of its size), as in the app and the popup. The tracking is taken off the end. */
+.brand { --l: 24px; display: flex; align-items: baseline; gap: .3em; font: 700 calc(var(--l) / .7)/1.15 Jost; letter-spacing: .1em; white-space: nowrap; }
+.brand span { margin-right: -.1em; }
+.brand.mid { justify-content: center; }
+.brand svg { height: var(--l); }
+
+/* A chat box, as on sonomos.ai. */
+.box { background: #fff; color: var(--ink); border-radius: 26px; box-shadow: 0 0 0 1px rgb(6 40 27 / .1), 0 24px 48px -32px rgb(4 40 26 / .55); }
+.words { font-weight: 450; letter-spacing: -0.02em; text-wrap: balance; }
+mark { padding: .06em .24em .09em; margin: 0 -.04em; border-radius: .24em; color: inherit; white-space: nowrap; background: var(--mark); }
+mark.red { background: #ffcfc9; }
+mark.yellow { background: #ffe596; }
+.send { position: absolute; display: grid; place-items: center; border-radius: 50%; background: var(--green); }
+.clip { position: absolute; }
+.pop { overflow: hidden; border-radius: 15px; background: var(--canvas); transform-origin: 0 0; box-shadow: 0 0 0 1px #d9deda, 0 18px 40px -26px rgb(4 40 26 / .5); }

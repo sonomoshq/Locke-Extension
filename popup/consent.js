@@ -112,7 +112,7 @@ decline.addEventListener('click', async () => {
     // uninstallSelf does not require the broad management permission.
     await ext.management.uninstallSelf({ showConfirmDialog: true });
   } catch {
-    status.textContent = 'The uninstall was cancelled or Locke could not uninstall itself. Disable or remove Locke in your browser’s extension settings, then reload affected tabs. Check Data sharing before assuming your choice was saved.';
+    status.textContent = 'The uninstall was canceled or Locke could not uninstall itself. Disable or remove Locke in your browser’s extension settings, then reload affected tabs. Check Data sharing before assuming your choice was saved.';
   } finally { lock(false); }
 });
 onDataConsentChanged(() => { if (!busy) void refresh(); });

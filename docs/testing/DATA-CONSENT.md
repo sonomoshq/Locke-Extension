@@ -30,8 +30,8 @@ Firefox required categories cover what a supported request can actually contain:
 | authenticationInfo | Credentials in page-set headers or submitted content |
 | personalCommunications | Chat messages and uploaded communications |
 | locationInfo | Location information in submitted content |
-| browsingActivity | Request destination, path/query |
-| websiteContent | Request body, page-set headers and supported upload content |
+| browsingActivity | Request destination, path/query; the page's own address without its query |
+| websiteContent | Request body, page-set headers and supported upload content; on unknown sites, the page's title, description, headings, button labels, box hints and counts |
 | searchTerms | Search terms in supported request payloads |
 | technicalAndInteraction (optional) | Presence browser/version, Edge registration ID and applied disabled-site acknowledgement |
 

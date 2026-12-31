@@ -1,0 +1,44 @@
+The Privacy Layer for AI.
+
+Locke hides private details in your messages before they reach AI chats like ChatGPT, Claude and Gemini.
+
+You type: Email Maria Lopez about the charge on 4111 1111 1111 1111.
+AI sees: Email [Name] about the charge on [Card number].
+
+**You need the app**
+
+This extension can't protect you without the Locke app. The app finds and hides your private details. The extension connects it to your browser.
+
+Get the app at https://sonomos.ai/downloads/. It's free for individuals and runs on Windows and Linux.
+
+**How it works**
+
+1. You press send. The extension holds your message for a moment.
+2. The app checks it on your computer and swaps private details for labels.
+3. The message goes to the AI with the labels in it.
+
+It looks for things like names, contact details, card and bank numbers, ID numbers, health details, passwords and keys.
+
+**Why it runs on every website**
+
+AI is built into all kinds of websites, not just the famous ones. So the extension hands what you send on any website to the app on your computer. That can include messages, forms, files and sign-in details. The app works out whether it's going to an AI. If it isn't, it's sent on unchanged. The extension asks for your permission before it does any of this.
+
+**Your privacy**
+
+- The checking happens on your computer. The copy that gets checked is not sent to us.
+- The extension has no ads and no analytics.
+- The extension doesn't save your messages. It keeps your settings and a short technical log, which can include web addresses.
+- What you send still goes to the website you're using. An AI chat gets the version with the labels.
+
+Privacy policy: https://sonomos.ai/locke/privacy/
+
+**Good to know**
+
+- Keep the app open. Once it's connected, closing it stops you sending things on any website, including logins and checkouts, until you open it again. It holds things back rather than send them unchecked.
+- The AI's reply shows the labels too, not the real details.
+- Pictures and voice aren't checked. Neither are most searches typed in the address bar.
+- PDF, Word and Excel files can't be checked yet, so they're usually blocked.
+- No tool catches everything. Look over anything really sensitive before you send it.
+
+Everything it can't do yet: https://sonomos.ai/known-limitations/
+Help: https://sonomos.ai/support/

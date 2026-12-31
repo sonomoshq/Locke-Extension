@@ -108,7 +108,7 @@ and the app starts the same native messaging host
 |---|---|---|
 | User keystroke → page DOM | yes | This is where the user typed it. |
 | `shim.js` page-world | yes | Holds the outbound request; synthesizes method, destination, path/query, page-set headers and body/file bytes as base64. |
-| `content-script.js` → service worker | yes | Relays `requestB64` via `chrome.runtime.sendMessage` and returns the verdict. |
+| `content-script.js` → service worker | yes | Relays `requestB64` via `chrome.runtime.sendMessage` and returns the verdict. On a site the catalog doesn't know, adds what the page shows (`page`, below). |
 | `service-worker.js` | yes (passes through) | Relays `requestB64` to the native host. Never logs bodies — only the receipt metadata and shape-only audit events. |
 | Native messaging host | yes | Receives the base64 request, optional provider ID and `coverage` hint for the desktop app. Host implementation and retention are outside this repository. |
 | Locke desktop app | yes | Classification, then parse + scan + redaction, happen here — never in the extension. A request classified not-AI is answered `allow` without being scanned. |
@@ -132,8 +132,13 @@ handling, and [RETENTION.md](../legal/RETENTION.md) for browser-side storage.
 
 ## What the record carries
 
-`captureViaHost` sends `{ type: "capture", requestB64, provider? }` to the
-native host. `requestB64` contains a synthesized HTTP/1.1 request:
+`captureViaHost` sends `{ type: "capture", requestB64, provider?, coverage?, page? }`
+to the native host. `page` goes only with a request on a site the catalog
+doesn't know (`coverage: "open_web"`): the page's host and path without the
+query, title, description, keywords, first headings, button labels, the hints
+(placeholders) of its boxes, and counts of boxes and links. The app uses it to
+tell an AI tool from an ordinary site. It never holds what was typed or the
+page's text, but a title or heading can itself name a conversation. `requestB64` contains a synthesized HTTP/1.1 request:
 
 `<METHOD> <path+query> HTTP/1.1`, `Host: <destination>`, page-set headers
 (including effective Content-Type), then the exact body bytes. Content can

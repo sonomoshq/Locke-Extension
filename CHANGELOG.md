@@ -8,22 +8,32 @@ strict SemVer.
 
 ## [Unreleased]
 
-## [2.3.0] — 2026-12-30
+## [2.3.0] — 2026-12-31
 
 **Summary.** 2.3.0 makes the toolbar icon and popup simpler, and closes gaps in
-what is screened on claude.ai, Google AI Mode and already open tabs.
+what is screened on claude.ai, Muse, Google AI Mode and already open tabs.
 
 - **Clearer toolbar icon.** No more count. The only alert is a red flashing `!`
   when the extension is not connected to the Locke app.
 - **Shorter popup, with the Locke app's look.** It shows the connection, one
   thing to know and one button. On an AI site it says whether the page is
-  connected, and offers a reload if not. It never reads the page's address.
+  connected, and offers a reload if not.
 - **After a fresh install**, one tab leads back to the Locke app if the app is
   already on the computer.
 - **Highlights by severity.** Before it is masked, the most sensitive data shows
   in red, and names and contact details in yellow. Both turn green once masked.
   A switch in the Locke app turns highlighting off.
 - **More of claude.ai is screened:** project chats and Code sessions.
+- **Muse, by Meta:** typed messages on muse.ai are screened. Attachments,
+  dictation and voice calls are not.
+- **AI tools Locke doesn't know yet.** On such a site the extension tells the
+  Locke app on the same computer what the page shows: its address without the
+  search part, title, description, headings, button labels and the hints inside
+  its text boxes. This helps the app recognize an AI tool. It never includes
+  what you typed.
+- **PDF, Office, image and audio files** are sent as they are, with a notice from
+  the Locke app, because Locke cannot read them yet. Locke's Controls can block
+  them instead. This needs Locke 1.0.4.
 - **Google AI Mode:** a masked question no longer stays readable in the page's
   own address.
 - **AI tabs that were already open** when the extension is switched on reload
@@ -36,9 +46,44 @@ what is screened on claude.ai, Google AI Mode and already open tabs.
 
 <!-- store-notes-end -->
 
+**Added — AI tools that are on no list**
+- On a site Locke doesn't know, the extension now tells the desktop app what the
+  page shows: its title, headings, button labels, the hints inside its boxes. The
+  app uses it to recognize AI tools it has never heard of. It never sends what
+  was typed or the page's text this way, and the consent page says so.
+
+**Added: Muse**
+- muse.ai is an AI service of its own. Muse encrypts its messages inside the
+  page, so the extension screens a typed message just before that. Attachments,
+  dictation and voice calls are not screened (HONEST.md).
+- The manifest names muse.ai among the AI sites the extension may reload. The
+  extension already runs on every site, so browsers ask for nothing new.
+
+**Changed — the wordmark is LOCKE**
+- Beside the logo, at the top of the popup and of every page of the extension,
+  the name is in capitals, in the lettering of SONOMOS, with the logo exactly as
+  tall as the L. In sentences it is still Locke.
+
+**Changed — plain store descriptions**
+- The short description in the manifest and the text for each store
+  (`docs/store/listing/`) are rewritten in plain words. They say that the
+  extension runs on every website, which the published text gets wrong, and that
+  closing the app stops sending on every website.
+
+**Added — new store pictures**
+- Four simple screenshots, promo tiles and icons for Chrome, Edge, Firefox and
+  Safari, in `docs/store/assets/`. They carry only the Sonomos traffic light and
+  say that the extension needs the Locke app. `docs/store/art/render.mjs` draws
+  them.
+
+**Fixed — red stays with the text it marks**
+- ChatGPT clears its message box and draws the sent message while Locke is
+  showing what it found. The red mark went with the box and left only its label
+  floating, then green appeared. Red now moves to the sent message.
+
 **Changed — the extension looks like the Locke app**
 - The popup, the setup and data-sharing pages and the "checking this search"
-  page share the app's colours, typeface and buttons, in light and dark. The
+  page share the app's colors, typeface and buttons, in light and dark. The
   Geist typeface is in the package (`shared/fonts/`); nothing is downloaded.
   The pages' content security policy gained `font-src 'self'` for it.
 - The popup says **Locke by Sonomos** and the connection at the top, then one
