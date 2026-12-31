@@ -13,6 +13,7 @@ strict SemVer.
   page shows: its title, headings, button labels, the hints inside its boxes. The
   app uses it to recognise AI tools it has never heard of. It never sends what
   was typed or the page's text this way, and the consent page says so.
+
 **Added: Muse**
 - muse.ai is an AI service of its own. Muse encrypts its messages inside the
   page, so the extension screens a typed message just before that. Attachments,
