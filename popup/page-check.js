@@ -28,6 +28,7 @@ export const SITE_NAMES = Object.freeze({
   'gemini.google.com': 'Gemini',
   'grok.com': 'Grok',
   'meta.ai': 'Meta AI',
+  'muse.ai': 'Muse',
   'perplexity.ai': 'Perplexity',
   'platform.openai.com': 'OpenAI Platform',
   'you.com': 'You.com'

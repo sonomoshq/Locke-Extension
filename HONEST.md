@@ -189,13 +189,14 @@ verdict means no send. The residuals we accept and document:
   still held. A host **with** an entry is narrowed to exactly the paths
   listed, matched segment-by-segment with `*` as a single-segment
   wildcard (no prefix matching, no trailing-slash tolerance). As of this
-  release four hosts are narrowed:
+  release these hosts are narrowed:
 
   | Host | Paths screened — and nothing else on that host |
   | --- | --- |
   | `chatgpt.com` | `/backend-api/conversation`, `/backend-api/f/conversation`, `/backend-anon/conversation`, `/backend-anon/f/conversation`, `/unauth-mweb/conversation/updates`, `/backend-api/codex/responses`, `/backend-api/files` |
   | `claude.ai` | `/api/organizations/*/chat_conversations/*/completion`, `/api/organizations/*/chat_conversations/*/retry_completion`, `/api/*/upload`, `/api/organizations/*/convert_document`, `/api/organizations/*/conversations/*/wiggle/upload-file`, `/api/organizations/*/chat_conversations/*/title`, `/claudeai-rpc/*/performaction`, `/v1/code/channels/*/messages`, `/v1/code/channels/*/messages/*`, `/v1/code/channels/*/draft`, `/v1/code/sessions`, `/v1/code/sessions/*/events` |
   | `copilot.microsoft.com` | `/c/api/chat` |
+  | `muse.ai` | `/chat/stream` (inside Muse's own encrypted channel; see "Muse" below) |
   | `www.google.com` | `/async/folif`, `/async/folwr`, `/search?udm=50` (Google AI Mode; the last is the search-bar navigation, screened before it leaves) |
 | `www.perplexity.ai` | `/rest/sse/perplexity_ask` |
 
@@ -653,6 +654,18 @@ verdict means no send. The residuals we accept and document:
   desktop app is screened by the Locke desktop app, subject to supported
   request types, platform and settings. GitHub Copilot in VS Code and
   Visual Studio is a different product and is screened too.
+  **Muse is screened inside the page, for typed messages only.** Muse
+  (muse.ai) encrypts everything it sends inside the page, so the `fetch` and
+  WebSocket hooks see nothing readable. On muse.ai the extension therefore
+  also holds the page's own `crypto.subtle.encrypt` call: a message you type
+  is screened there, and the page encrypts the masked text. A message Locke
+  refuses is sent empty, so Muse shows an error. One over 64 KB, or one whose
+  format Locke does not recognise, is not sent. **Not screened on Muse:**
+  files and images you attach, dictation, voice calls, and anything else in
+  the channel that is not a chat message. This was built from public
+  descriptions of Muse's format and tested on a stand-in page. The Muse apps
+  are not reached by this extension; the Locke desktop app masks the message
+  box of the Mac app.
   **Images are not screened.** Images and screenshots you send to an AI
   service aren't screened, and NSFW filtering isn't in this release. An
   image is sent as it is unless you or your Teams admin set images to

@@ -17,7 +17,7 @@ import { dirname, join } from 'node:path';
 // manifest.json is edited in place, never reserialised — see the module doc
 // for why, and scripts/lib/version.mjs for the convention it follows.
 import { spliceValue, writeIfChanged } from './lib/manifest-splice.mjs';
-import { capturePathsFor, unscreenedWebHosts } from './lib/capture-paths.mjs';
+import { capturePathsFor, sealedWebHosts, unscreenedWebHosts } from './lib/capture-paths.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -121,6 +121,7 @@ const matches = ['http://*/*', 'https://*/*'];
 // scripts/lib/capture-paths.mjs.
 const capturePaths = capturePathsFor(surfaces);
 const unscreened = unscreenedWebHosts(surfaces);
+const sealed = sealedWebHosts(surfaces);
 const skipSegments = (surfaces.skip_path_segments || {}).segments || [];
 
 // The copyright header leads, in the same one-line form
@@ -143,7 +144,8 @@ writeIfChanged(
     `globalThis.SONOMOS_WEB_PROVIDERS = ${JSON.stringify(providers)};\n` +
     `globalThis.SONOMOS_CAPTURE_PATHS = ${JSON.stringify(capturePaths)};\n` +
     `globalThis.SONOMOS_SKIP_PATH_SEGMENTS = ${JSON.stringify(skipSegments)};\n` +
-    `globalThis.SONOMOS_API_HOSTS = ${JSON.stringify(apiHosts)};\n`
+    `globalThis.SONOMOS_API_HOSTS = ${JSON.stringify(apiHosts)};\n` +
+    `globalThis.SONOMOS_SEALED_HOSTS = ${JSON.stringify(sealed)};\n`
 );
 
 // Module form, for the service worker. It needs the same list to answer one

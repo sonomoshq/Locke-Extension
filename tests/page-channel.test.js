@@ -486,7 +486,7 @@ test('a page that poisons Object.prototype cannot fill in a field a real config 
 test('the catalog globals are private: removed after the shim copies them, replacing them changes nothing', async () => {
   const page = makePage();
   await page.ready();
-  for (const name of ['SONOMOS_CAPTURE_PATHS', 'SONOMOS_SKIP_PATH_SEGMENTS', 'SONOMOS_WEB_HOSTS', 'SONOMOS_WEB_PROVIDERS', 'SONOMOS_API_HOSTS']) {
+  for (const name of ['SONOMOS_CAPTURE_PATHS', 'SONOMOS_SKIP_PATH_SEGMENTS', 'SONOMOS_WEB_HOSTS', 'SONOMOS_WEB_PROVIDERS', 'SONOMOS_API_HOSTS', 'SONOMOS_SEALED_HOSTS']) {
     assert.equal(page.runInPage(`typeof ${name}`), 'undefined', `${name} is gone from the page's world`);
   }
 
