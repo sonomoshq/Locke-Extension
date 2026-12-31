@@ -4257,7 +4257,7 @@
     // Fail-open lets plain text through when screening is down; a request that
     // may carry a file is held instead (zh#370). Nothing was sent.
     'fail-open-file-held': ['unavailable',
-      'Locke couldn’t screen this request. With fail-open on, Locke only sends plain chat messages to AI sites it recognises, so this one was held. Remove any attachment to send now, or wait until screening is back.'],
+      'Locke couldn’t screen this request. With fail-open on, Locke only sends plain chat messages to AI sites it recognizes, so this one was held. Remove any attachment to send now, or wait until screening is back.'],
 
     'verdict-timeout': ['unavailable',
       'the on-device screener did not answer in time, so nothing was checked — this is NOT a sensitive-data block. Check that the Locke desktop app is running, then try again.'],

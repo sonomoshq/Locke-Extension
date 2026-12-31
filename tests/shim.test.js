@@ -6451,7 +6451,7 @@ test('fail-open: the held copy says default deny in plain words', async () => {
   const { w } = await foRun(FO_OUTAGES['relay no-bridge'], CC_URL, { method: 'POST', headers: { 'content-type': 'image/svg+xml' }, body: '<svg/>' });
   let msg = '';
   try { await w.sandbox.fetch(CC_URL, { method: 'POST', headers: { 'content-type': 'image/svg+xml' }, body: '<svg/>' }); } catch (e) { msg = e.message; }
-  assert.match(msg, /With fail-open on, Locke only sends plain chat messages to AI sites it recognises, so this one was held\. Remove any attachment to send now, or wait until screening is back\./);
+  assert.match(msg, /With fail-open on, Locke only sends plain chat messages to AI sites it recognizes, so this one was held\. Remove any attachment to send now, or wait until screening is back\./);
   assert.ok(!/may include a file/.test(msg));
 });
 

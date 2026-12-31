@@ -44,12 +44,12 @@
     "orgDataConsent": {
       "type": "boolean",
       "default": false,
-      "description": "The organisation grants, on its users' behalf, the data-sharing consent the extension otherwise asks each user for: sending request data to the local Locke desktop app for screening. Honoured ONLY when delivered through managed storage (enterprise policy), ONLY on Firefox today (Mozilla Add-on Policies 6.2 allows enterprise-policy installs to bypass the consent step; Microsoft Edge Add-ons policy has no equivalent, so Edge keeps asking its users). Anything other than an explicit true leaves the normal consent flow in place. Does not grant the optional connection indicators; see orgTechnicalConsent. Tied to the disclosure version: see orgDataConsentVersion. Set it only where the organisation has the authority to consent for its users."
+      "description": "The organization grants, on its users' behalf, the data-sharing consent the extension otherwise asks each user for: sending request data to the local Locke desktop app for screening. Honored ONLY when delivered through managed storage (enterprise policy), ONLY on Firefox today (Mozilla Add-on Policies 6.2 allows enterprise-policy installs to bypass the consent step; Microsoft Edge Add-ons policy has no equivalent, so Edge keeps asking its users). Anything other than an explicit true leaves the normal consent flow in place. Does not grant the optional connection indicators; see orgTechnicalConsent. Tied to the disclosure version: see orgDataConsentVersion. Set it only where the organization has the authority to consent for its users."
     },
     "orgDataConsentVersion": {
       "type": "integer",
       "minimum": 1,
-      "description": "Which version of the extension's data-sharing disclosure the organisation is consenting to. Optional: absent means version 1. When the extension ships a changed disclosure it raises its required version, and an org grant below it is no longer honoured (users see the normal consent flow) until the organisation sets this to the new version."
+      "description": "Which version of the extension's data-sharing disclosure the organization is consenting to. Optional: absent means version 1. When the extension ships a changed disclosure it raises its required version, and an org grant below it is no longer honoured (users see the normal consent flow) until the organization sets this to the new version."
     },
     "orgTechnicalConsent": {
       "type": "boolean",
@@ -59,7 +59,7 @@
     "lockedSettings": {
       "type": "array",
       "items": { "type": "string" },
-      "description": "ACCEPTED AND INERT — do not cite it as a control. This once described a popup that rendered listed names as read-only with a 'managed by your organisation' hint. There is no such UI: popup/popup.html contains no form controls at all, it only reports connection and screening status, so there is nothing for this key to lock. Nothing reads it. It is still declared here, and still in MANAGED_KEYS, so a fleet that already pushes it is not rejected; wiring it or removing it is a separate decision. Note that managed values already win over local ones wherever a setting IS enforced (DEFAULTS < storage.local < storage.managed), which is the protection this key reads as offering."
+      "description": "ACCEPTED AND INERT — do not cite it as a control. This once described a popup that rendered listed names as read-only with a 'managed by your organization' hint. There is no such UI: popup/popup.html contains no form controls at all, it only reports connection and screening status, so there is nothing for this key to lock. Nothing reads it. It is still declared here, and still in MANAGED_KEYS, so a fleet that already pushes it is not rejected; wiring it or removing it is a separate decision. Note that managed values already win over local ones wherever a setting IS enforced (DEFAULTS < storage.local < storage.managed), which is the protection this key reads as offering."
     }
   }
 }
