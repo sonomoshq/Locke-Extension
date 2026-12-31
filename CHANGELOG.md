@@ -11,7 +11,7 @@ strict SemVer.
 **Added — AI tools that are on no list**
 - On a site Locke doesn't know, the extension now tells the desktop app what the
   page shows: its title, headings, button labels, the hints inside its boxes. The
-  app uses it to recognise AI tools it has never heard of. It never sends what
+  app uses it to recognize AI tools it has never heard of. It never sends what
   was typed or the page's text this way, and the consent page says so.
 
 **Added: Muse**
@@ -45,7 +45,7 @@ strict SemVer.
 
 **Changed — the extension looks like the Locke app**
 - The popup, the setup and data-sharing pages and the "checking this search"
-  page share the app's colours, typeface and buttons, in light and dark. The
+  page share the app's colors, typeface and buttons, in light and dark. The
   Geist typeface is in the package (`shared/fonts/`); nothing is downloaded.
   The pages' content security policy gained `font-src 'self'` for it.
 - The popup says **Locke by Sonomos** and the connection at the top, then one
