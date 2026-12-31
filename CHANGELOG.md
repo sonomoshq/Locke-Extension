@@ -8,6 +8,13 @@ strict SemVer.
 
 ## [Unreleased]
 
+**Added: Muse**
+- muse.ai is an AI service of its own. Muse encrypts its messages inside the
+  page, so the extension screens a typed message just before that. Attachments,
+  dictation and voice calls are not screened (HONEST.md).
+- The manifest names muse.ai among the AI sites the extension may reload. The
+  extension already runs on every site, so browsers ask for nothing new.
+
 **Changed — the wordmark is LOCKE**
 - Beside the logo, at the top of the popup and of every page of the extension,
   the name is in capitals, in the lettering of SONOMOS, with the logo exactly as
