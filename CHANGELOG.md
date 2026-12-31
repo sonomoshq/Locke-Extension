@@ -8,6 +8,44 @@ strict SemVer.
 
 ## [Unreleased]
 
+## [2.3.0] — 2026-12-31
+
+**Summary.** 2.3.0 makes the toolbar icon and popup simpler, and closes gaps in
+what is screened on claude.ai, Muse, Google AI Mode and already open tabs.
+
+- **Clearer toolbar icon.** No more count. The only alert is a red flashing `!`
+  when the extension is not connected to the Locke app.
+- **Shorter popup, with the Locke app's look.** It shows the connection, one
+  thing to know and one button. On an AI site it says whether the page is
+  connected, and offers a reload if not.
+- **After a fresh install**, one tab leads back to the Locke app if the app is
+  already on the computer.
+- **Highlights by severity.** Before it is masked, the most sensitive data shows
+  in red, and names and contact details in yellow. Both turn green once masked.
+  A switch in the Locke app turns highlighting off.
+- **More of claude.ai is screened:** project chats and Code sessions.
+- **Muse, by Meta:** typed messages on muse.ai are screened. Attachments,
+  dictation and voice calls are not.
+- **AI tools Locke doesn't know yet.** On such a site the extension tells the
+  Locke app on the same computer what the page shows: its address without the
+  search part, title, description, headings, button labels and the hints inside
+  its text boxes. This helps the app recognize an AI tool. It never includes
+  what you typed.
+- **PDF, Office, image and audio files** are sent as they are, with a notice from
+  the Locke app, because Locke cannot read them yet. Locke's Controls can block
+  them instead. This needs Locke 1.0.4.
+- **Google AI Mode:** a masked question no longer stays readable in the page's
+  own address.
+- **AI tabs that were already open** when the extension is switched on reload
+  once, so they are screened too.
+- **Host permissions now name the AI sites** already covered by the content
+  scripts. They are used only to find those open tabs. There are no new
+  permission warnings. Request content still goes only to the Locke app on the
+  same computer.
+- **New logo and typeface.** The Geist font is bundled; nothing is downloaded.
+
+<!-- store-notes-end -->
+
 **Added — AI tools that are on no list**
 - On a site Locke doesn't know, the extension now tells the desktop app what the
   page shows: its title, headings, button labels, the hints inside its boxes. The
