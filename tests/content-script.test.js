@@ -189,6 +189,7 @@ function makeWorld({ dialect = 'chromium', relay, local = {}, session = {}, mana
     MessageChannel: class { constructor() { [this.port1, this.port2] = MessagePort.pair(); this.port1.receiveIn((v) => cloneIntoRealm(sandbox, v)); } },
     setTimeout,
     clearTimeout,
+    getComputedStyle: () => ({ visibility: 'visible', display: 'block' }),
     ...namespace
   };
   function bind(port) {
@@ -950,4 +951,73 @@ test('on www.google.com, and nowhere else, the page sends Google only its origin
   };
   assert.deepEqual(policyOn('www.google.com'), [{ tag: 'meta', name: 'referrer', content: 'strict-origin' }]);
   for (const host of ['claude.ai', 'mail.google.com', 'www.google.com.example.net']) assert.deepEqual(policyOn(host), []);
+});
+
+// ── what the page shows (readPage) ───────────────────────────────────────
+
+const element = ({ text = '', attrs = {}, size = [200, 40], inBox = false } = {}) => ({
+  innerText: text,
+  content: attrs.content,
+  getAttribute: (name) => attrs[name] ?? null,
+  getBoundingClientRect: () => ({ width: size[0], height: size[1] }),
+  closest: () => (inBox ? {} : null)
+});
+
+function pageDocument(title, found) {
+  const pick = (selector) => found[selector] || [];
+  return {
+    readyState: 'loading',
+    title,
+    addEventListener() {},
+    querySelector: (selector) => pick(selector)[0] ?? null,
+    querySelectorAll: pick
+  };
+}
+
+const BOX = 'textarea,[contenteditable="true"],[role=textbox]';
+const toolPage = () => pageDocument('Quillmoth 🦋', {
+  [BOX]: [element({ text: 'MY TYPED SECRET', attrs: { placeholder: 'Ask me anything...' } })],
+  'h1,h2': [
+    element({ text: ' What can I help with? ' }),
+    element({ text: 'MY TYPED SECRET', inBox: true }),
+    element({ text: 'hidden', size: [0, 0] }),
+    element({ text: `${'x'.repeat(119)}🦋` })
+  ],
+  'button,[role=button]': [element({ text: 'Send' })]
+});
+const toolLocation = { origin: 'https://quillmoth.dev', href: 'https://quillmoth.dev/?q=MY+TYPED+SECRET', hostname: 'quillmoth.dev', pathname: '/' };
+
+test('content-script: a capture off the catalog carries what the page shows, never what was typed', async () => {
+  const w = makeWorld({ location: toolLocation, document: toolPage() });
+  await settle();
+  w.fromPage({ ...capture(), coverage: 'open_web' });
+  await settle();
+  const { page } = plain(w.relayed[0]);
+  assert.equal(page.site, 'quillmoth.dev');
+  assert.equal(page.title, 'Quillmoth 🦋');
+  assert.deepEqual(page.ph_big, ['Ask me anything...']);
+  assert.deepEqual(page.btn, ['Send']);
+  assert.equal(page.n_textarea, 1);
+  // The last heading is cut through its emoji: no half of it is left, because
+  // the desktop app would refuse the whole message.
+  assert.deepEqual(page.h, ['What can I help with?', 'x'.repeat(119)]);
+  assert.ok(!JSON.stringify(page).includes('SECRET'));
+});
+
+test('content-script: a page is sent only off the catalog, and one that cannot be read costs nothing', async () => {
+  for (const coverage of ['capture_path', 'catalog_host', undefined]) {
+    const w = makeWorld({ location: toolLocation, document: toolPage() });
+    await settle();
+    w.fromPage({ ...capture(), coverage });
+    await settle();
+    assert.ok(!('page' in w.relayed[0]), String(coverage));
+  }
+  const broken = { ...toolPage(), querySelectorAll() { throw new Error('no'); } };
+  const w = makeWorld({ location: toolLocation, document: broken });
+  await settle();
+  w.fromPage({ ...capture(), coverage: 'open_web' });
+  await settle();
+  assert.equal(w.relayed.length, 1);
+  assert.ok(!('page' in w.relayed[0]));
+  assert.deepEqual(plain(w.verdicts()[0].data.verdict), VERDICT);
 });

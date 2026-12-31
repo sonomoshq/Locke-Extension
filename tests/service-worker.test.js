@@ -940,12 +940,14 @@ test('capture: a known coverage hint rides the native frame; anything else is om
     return { type: 'receipt', receipt: { decision: 'allow', redactedCount: 0 } };
   };
 
-  await deliver({ ...captureMsg, coverage: 'open_web' }, TRUSTED);
+  await deliver({ ...captureMsg, coverage: 'open_web', page: { site: 'quillmoth.dev' } }, TRUSTED);
   await deliver({ ...captureMsg, coverage: 'screen-nothing' }, TRUSTED);
   await deliver(captureMsg, TRUSTED);
 
   assert.equal(frames.length, 3);
   assert.equal(frames[0].coverage, 'open_web');
+  assert.deepEqual(frames[0].page, { site: 'quillmoth.dev' });
+  assert.ok(!('page' in frames[1]), 'no page, no key');
   assert.ok(!('coverage' in frames[1]), 'an unknown word must not reach the native host');
   assert.ok(!('coverage' in frames[2]), 'an absent hint must not become a null one');
 });

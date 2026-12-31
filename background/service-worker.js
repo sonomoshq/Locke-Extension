@@ -1200,7 +1200,9 @@ async function refreshDebugFlag() {
 // shim's catalog hint for the guard's discovery gate (capture_path |
 // catalog_host | open_web), relayed the same way: verbatim when it is one of
 // the known words, omitted otherwise — and omitted means "screen regardless".
-async function captureViaHost(requestB64, provider, coverage) {
+// `page` is what the page shows (content/content-script.js readPage), for the
+// guard's page model. It is optional all the way down.
+async function captureViaHost(requestB64, provider, coverage, page) {
   const startedAt = Date.now();
   // Base64 length, not the payload: enough to tell "a 4 MB upload timed out"
   // from "a 2 KB prompt was rejected".
@@ -1210,7 +1212,8 @@ async function captureViaHost(requestB64, provider, coverage) {
       type: BRIDGE_MSG.CAPTURE,
       requestB64,
       ...(provider ? { provider } : {}),
-      ...(COVERAGE_WORDS.has(coverage) ? { coverage } : {})
+      ...(COVERAGE_WORDS.has(coverage) ? { coverage } : {}),
+      ...(page && typeof page === 'object' ? { page } : {})
     }, NATIVE_CALL_TIMEOUT_MS, 'native-timeout');
     const ms = Date.now() - startedAt;
     if (!response || typeof response !== 'object') {
@@ -1419,7 +1422,8 @@ ext.runtime.onMessage.addListener((message, sender, sendResponse) => {
     captureViaHost(
       message.requestB64,
       typeof message.provider === 'string' && message.provider ? message.provider : null,
-      message.coverage
+      message.coverage,
+      message.page
     )
       .then(sendResponse)
       .catch((e) => {
