@@ -6500,7 +6500,7 @@
     if (!path) return namesSealedPath(b, 0, size) ? rec({ refuse: 'uncapturable-unreadable' }) : null;
     const target = TextDec(textDecoder, Subarray(b, path.from, path.to));
     let url = null;
-    try { url = parseUrl(target, `https://${PAGE_HOST}`); } catch { /* not a path */ }
+    try { url = parseUrl(target, location.href); } catch { /* not a path */ }
     if (!url || !isScreenedPath(PAGE_HOST, url.pathname)) return null;
     const body = pbField(fields, 4, 2);
     if (!body || body.from === body.to) return rec({ refuse: 'uncapturable-unreadable' });
