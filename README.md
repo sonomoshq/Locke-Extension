@@ -97,7 +97,8 @@ popup that says whether it is connected and, if not, the one button that fixes i
   in [`DATA-FLOW.md`](docs/architecture/DATA-FLOW.md#scope-and-minimization-follow-up).
   `navigator.sendBeacon` is also wrapped, but a beacon cannot be held at all, so
   one carrying data to a catalog prompt path is refused rather than let
-  through; elsewhere it cannot be classified and is sent. What the
+  through. Elsewhere on a screened AI host its data is re-sent through the
+  `fetch` wrapper and screened there; to any other site it is sent. What the
   extension does **not** cover — incoming `WebSocket` frames, unrecognised upload shapes,
   prompts carried in a query string — is catalogued in
   [`HONEST.md`](HONEST.md).

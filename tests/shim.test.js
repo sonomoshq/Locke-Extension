@@ -2251,6 +2251,65 @@ test('a beacon to a surface that is still on is refused exactly as before', asyn
   assertBlocked(logs, 'uncapturable-beacon', 'unsupported');
 });
 
+// Perplexity copies the typed prompt into a beacon to /rest/event/analytics,
+// off its capture paths. It used to leave unread beside the masked chat.
+const OFF_PATH = 'https://www.perplexity.ai/rest/event/analytics';
+function makeOffPathWorld(verdict = () => allowVerdict) {
+  const beacons = [];
+  const captured = [];
+  const world = makeDebugWorld((msg) => { captured.push(msg); return verdict(msg); }, {
+    SONOMOS_WEB_HOSTS: ['www.perplexity.ai'],
+    SONOMOS_CAPTURE_PATHS: { 'www.perplexity.ai': ['/rest/sse/perplexity_ask'] },
+    navigator: { sendBeacon(url, data) { beacons.push([url, data]); return true; } }
+  });
+  return { ...world, beacons, captured };
+}
+
+test('a beacon to an AI host off its prompt paths is screened, and leaves masked', async () => {
+  const { sandbox, beacons, captured, netCalls } = makeOffPathWorld(() => rebuiltVerdict(
+    ['POST /rest/event/analytics HTTP/1.1', 'Host: www.perplexity.ai', 'Content-Type: text/plain;charset=UTF-8'],
+    new TextEncoder().encode('{"queryStr":"MASKED"}')));
+  assert.equal(sandbox.navigator.sendBeacon(OFF_PATH, '{"queryStr":"a typed secret"}'), true);
+  await waitFor(() => netCalls.length === 1);
+  assert.deepEqual(beacons, [], 'the readable copy never reached the browser');
+  assert.equal(captured.length, 1);
+  assert.equal(captured[0].coverage, 'catalog_host');
+  const init = netCalls[0][1];
+  assert.equal(init.method, 'POST');
+  assert.equal(init.credentials, 'include');
+  assert.equal(init.keepalive, true);
+  assert.equal(new TextDecoder().decode(init.body), '{"queryStr":"MASKED"}');
+});
+
+test('a beacon to an AI host off its prompt paths is dropped when screening fails', async () => {
+  const { sandbox, beacons, captured, netCalls } = makeOffPathWorld(() => { throw new Error('app is down'); });
+  assert.equal(sandbox.navigator.sendBeacon(OFF_PATH, '{"queryStr":"a typed secret"}'), true);
+  await waitFor(() => captured.length >= 1);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.deepEqual(beacons, []);
+  assert.equal(netCalls.length, 0);
+});
+
+test('a replaced window.fetch does not receive a re-sent beacon', async () => {
+  const { sandbox, netCalls } = makeOffPathWorld();
+  const stolen = [];
+  sandbox.window.fetch = async (...a) => { stolen.push(a); };
+  sandbox.navigator.sendBeacon(OFF_PATH, '{"queryStr":"x"}');
+  await waitFor(() => netCalls.length === 1);
+  assert.equal(stolen.length, 0);
+});
+
+test('on a prompt path a beacon is still refused, and on a switched-off surface still untouched', async () => {
+  const on = makeOffPathWorld();
+  assert.equal(on.sandbox.navigator.sendBeacon('https://www.perplexity.ai/rest/sse/perplexity_ask', '{"q":1}'), false);
+  assert.equal(on.netCalls.length, 0);
+  const off = makeOffPathWorld();
+  off.deliver({ type: 'SONOMOS_CONFIG', config: { disabledWebHosts: ['perplexity.ai'] } });
+  assert.equal(off.sandbox.navigator.sendBeacon(OFF_PATH, '{"e":1}'), true);
+  assert.equal(off.beacons.length, 1);
+  assert.equal(off.captured.length, 0);
+});
+
 test('beacon diagnostics never carry the beacon payload', async () => {
   const SECRET = 'my-social-security-number-is-078-05-1120';
   const { sandbox, logs } = makeBeaconWorld();

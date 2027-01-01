@@ -268,7 +268,9 @@ user's disabled-site list and an admin's `allowedProviders` policy still take
 catalog sites out; where the browser requires data-sharing consent, nothing
 off a catalog prompt path is relayed until it is given; and the unholdable
 transports (`sendBeacon`, `fetchLater`, synchronous XHR) are refused only on
-catalog prompt paths — elsewhere they cannot be classified, so they pass.
+catalog prompt paths — elsewhere they cannot be classified, so they pass,
+except a beacon to a screened AI host, which is re-sent through the `fetch`
+hook and screened.
 
 **Which frames?** `all_frames` injects into every frame whose *own* url
 matches — not every frame of a matching tab. `match_about_blank` and
