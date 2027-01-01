@@ -998,6 +998,20 @@
     }
   }
 
+  // A beacon to a screened AI host, off its capture paths: not refused, and not
+  // let through unread either. See the beacon hook's RE-SENT note. Only the
+  // allow-list's own "not this path" counts: the deny-list (sign-in, telemetry
+  // segments) and a surface the catalog screens nothing on stay as they were.
+  function isOffPathAiUrl(url) {
+    try {
+      return !!url && (url.protocol === 'https:' || url.protocol === 'http:') &&
+        isCatalogSurface(url.hostname) && isScreenedHost(url.hostname) &&
+        pathDeclinedBy(url.hostname, url.pathname) === 'paths';
+    } catch {
+      return false;
+    }
+  }
+
   // ── which surface a capture belongs to ──────────────────────────────────
   //
   // The catalog id ("google", "anthropic", …) for a host, from the same
@@ -6162,8 +6176,19 @@
   // handed to the guard's classifier, but a beacon cannot be held, so it
   // cannot be classified either — and refusing every data-bearing beacon on
   // every site would break analytics and unload-saves across the whole web.
-  // So beacons off the catalog's capture paths are a residual (HONEST.md), as
-  // they always were. Bodyless beacons (a bare ping) are delegated untouched —
+  // So a beacon to any other site is a residual (HONEST.md), as it always was.
+  //
+  // RE-SENT, NOT REFUSED, off the capture paths of a screened AI host. Those
+  // used to be let through unread, and Perplexity copies the typed prompt into
+  // a beacon to `/rest/event/analytics`: the chat left masked and the copy left
+  // readable (seen 2026-12-31). Refusing them all would drop every telemetry
+  // beacon an AI page sends, so the data goes out through this file's own
+  // `fetch` hook instead, which holds it, screens it and sends the masked body.
+  // The page gets `true`, the API's "queued", because the answer is not known
+  // yet. The cost: a beacon fired as the page closes can be lost, because the
+  // page that would send it is gone before the verdict. Lost, never readable.
+  //
+  // Bodyless beacons (a bare ping) are delegated untouched —
   // the hard rule about out-of-scope traffic applies here as everywhere. A beacon is always a POST
   // and cannot carry a request header, so it can never be a DECLARED object
   // write, and refusing every beacon would refuse the ordinary third-party
@@ -6179,6 +6204,29 @@
         : null;
   if (beaconOwner) {
     const origSendBeacon = beaconOwner.sendBeacon;
+    // The hook installed above, kept now: a page that replaces `window.fetch`
+    // later does not get these. Null when it could not be installed.
+    const screenedFetch = typeof origFetch === 'function' && window.fetch !== origFetch ? window.fetch : null;
+    // What a beacon is on the wire: a credentialed POST nobody reads the answer
+    // to. Across origins, `no-cors` for the three form types, as a beacon does;
+    // any other type needs `cors`, or the browser drops its Content-Type.
+    const sendBeaconScreened = async (href, payload, target) => {
+      try {
+        const init = { method: 'POST', body: payload, credentials: 'include' };
+        if (target.origin !== location.origin) {
+          let type = '';
+          if (typeof Blob === 'function' && payload instanceof Blob) type = StrLower(String(payload.type));
+          init.mode = type === '' || /^(?:text\/plain|application\/x-www-form-urlencoded|multipart\/form-data)\b/.test(type)
+            ? 'no-cors' : 'cors';
+        }
+        // `keepalive` lets the released request outlive the page, and the
+        // browser refuses it above 64 KB. Above a safe size it goes without.
+        const size = typeof payload === 'string' ? payload.length * 3
+          : (payload.size ?? payload.byteLength ?? Infinity);
+        if (size <= 48 * 1024) init.keepalive = true;
+        await reflectApply(screenedFetch, window, [href, init]);
+      } catch { /* blocked or failed: the fetch hook has said why, and a beacon has no reader */ }
+    };
     try {
       beaconOwner.sendBeacon = function (url, data) {
         if (lockeNotSetUp || arguments.length === 0) return reflectApply(origSendBeacon, this, arguments);
@@ -6248,6 +6296,13 @@
             // state.
             say('warn', 'scope-unresolvable', { action: 'block' });
             return false;
+          }
+          // Without data-sharing consent nothing off a capture path is relayed,
+          // here as in the fetch hook: it is sent as it is.
+          if (screenedFetch && dataSharingAllowed && isOffPathAiUrl(target)) {
+            say('debug', 'beacon-rescreened', { action: 'hold' });
+            sendBeaconScreened(args[0], payload, target);
+            return true;
           }
         }
         say('debug', hasData ? 'not-in-scope' : 'no-body', { action: 'send' });

@@ -8,6 +8,15 @@ strict SemVer.
 
 ## [Unreleased]
 
+**Fixed**
+- Perplexity copies the typed question into a background beacon
+  (`navigator.sendBeacon` to `/rest/event/analytics`), and that copy left
+  readable while the question itself was masked. A beacon to a screened AI host
+  off its prompt paths is now held, screened and sent masked, through the same
+  path as `fetch`. Beacons on prompt paths are still refused, and beacons to
+  other sites are still sent untouched. A beacon fired as the page closes can be
+  lost.
+
 ## [2.3.0] — 2026-12-31
 
 **Summary.** 2.3.0 makes the toolbar icon and popup simpler, and closes gaps in

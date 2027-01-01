@@ -75,7 +75,9 @@ and the app starts the same native messaging host
 > `WebSocket` or `EventSource` hooks. `navigator.sendBeacon` is hooked but
 > cannot be held (it answers synchronously), so a beacon carrying data to a
 > catalog prompt path is **refused** — it returns `false` and nothing is sent;
-> anywhere else it cannot be classified and is sent. Bodies are
+> off those paths on a screened AI host its data is re-sent through the `fetch`
+> hook, held and screened there (one fired as the page closes can be lost); to
+> any other site it cannot be classified and is sent. Bodies are
 > captured as **exact bytes**: strings as UTF-8; Blob / ArrayBuffer /
 > TypedArray / URLSearchParams / FormData serialized once via
 > `new Response(body)` (for FormData the generated multipart boundary and its
@@ -94,8 +96,9 @@ and the app starts the same native messaging host
 > by a catalog page (HTTPS bodied PUT, or POST with recognized object-write
 > headers) and always claims `capture_path`. It needs no new destination host
 > permission. Requests the classifier gets wrong, prompts sent by navigation,
-> WebSockets, workers, and unholdable sends (`fetchLater`, beacons, sync XHR)
-> off catalog prompt paths remain coverage gaps. See
+> WebSockets, workers, and unholdable sends off catalog prompt paths
+> (`fetchLater`, sync XHR, and beacons to a site that is not a screened AI
+> host) remain coverage gaps. See
 > [`HONEST.md`](../../HONEST.md).
 >
 > **Without data-sharing consent** (where the browser requires it), nothing
@@ -200,7 +203,8 @@ above).
   round-trip — the desktop app never saw it, so it doesn't leave.
 - **Unholdable transport** (synchronous XHR, `navigator.sendBeacon` with data)
   on a catalog prompt path: refused without a round-trip. Elsewhere it is
-  sent, because it cannot be classified. There is no point at which a verdict could be
+  sent, because it cannot be classified, except a beacon to a screened AI host,
+  which is re-sent through the `fetch` hook and screened. There is no point at which a verdict could be
   applied, so there is nothing to wait for.
 - **Unresolvable target** (a bodied request whose URL will not parse): blocked.
   The shim treats every page as in scope, so a request we cannot even

@@ -158,7 +158,12 @@ verdict means no send. The residuals we accept and document:
     refused on catalog prompt paths, and sent untouched everywhere else —
     refusing them on every site would break analytics and unload-saves
     across the web. An AI request riding one of those off a catalog path
-    leaves unscreened.
+    leaves unscreened. *Except a beacon to a screened AI host*: off the prompt
+    paths it is re-sent through the `fetch` hook, held and screened, because
+    Perplexity copies the typed prompt into one (`/rest/event/analytics`). A
+    beacon fired as the page closes can be lost that way, never sent readable.
+    Beacons to other sites, `fetchLater()` and synchronous XHR are unchanged,
+    and so is an AI host's deny-listed path (sign-in, telemetry).
   - *Without data-sharing consent* (where the browser requires it) nothing
     is relayed: catalog prompt paths are refused as before, and every other
     request leaves untouched and unclassified.
